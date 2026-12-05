@@ -55,7 +55,7 @@ final class GameTouchInput {
 
     private static final float PANEL_SWIPE_DP = 40;
     private static final int CLICK_HOLD_MS = 40, CLICK_GAP_MS = 60;
-    private boolean edgeDownRight, edgeDownTop;
+    private boolean edgeDownRight, edgeDownTop, edgeDownMiddle;
     // Each corner zone: this share of the screen's width in from its side, and of its height from its top or bottom.
     private static final float EDGE_ZONE_WIDTH_SHARE = 0.25f, EDGE_ZONE_HEIGHT_SHARE = 0.4f;
     // The top-right zone, which shows the keyboard, is taller.
@@ -788,7 +788,7 @@ final class GameTouchInput {
     /**
      * A finger landing in a corner zone waits here until it swipes in from its side: top left shows or hides the PC
      * keyboard, bottom left the bar, top right shows the keyboard until a few seconds pass without typing, bottom
-     * right shows or hides it;
+     * right shows or hides it, and the middle of either side opens the stream menu;
      * anything else then reaches the stream from its first event.
      */
     private boolean routeEdgeSwipe(View view, MotionEvent event, View area, boolean external) {
@@ -810,8 +810,10 @@ final class GameTouchInput {
             boolean bottom = y > parent.getHeight() * (1 - EDGE_ZONE_HEIGHT_SHARE);
             boolean left = x < parent.getWidth() * EDGE_ZONE_WIDTH_SHARE;
             edgeDownTop = top;
-            // The middle of each side stays the system's: its Back gesture there opens the stream menu.
-            if ((left || edgeDownRight) && (top || bottom)) {
+            // The middle of each side opens the stream menu: Android's own Back gesture there may not reach the stream,
+            // and an external touch monitor has none.
+            edgeDownMiddle = !top && !bottom;
+            if (left || edgeDownRight) {
                 edgeDown = MotionEvent.obtain(event);
                 return true;
             }
@@ -824,7 +826,8 @@ final class GameTouchInput {
                 edgeDown.recycle();
                 edgeDown = null;
                 panelSwallowsGesture = true;
-                if (edgeDownRight && edgeDownTop) game.keyboardInput.showKeyboardBriefly();
+                if (edgeDownMiddle) game.showStreamMenu();
+                else if (edgeDownRight && edgeDownTop) game.keyboardInput.showKeyboardBriefly();
                 else if (edgeDownRight) game.keyboardInput.toggleKeyboardFromSwipe();
                 else if (edgeDownTop) game.keyboardInput.togglePcKeyboard();
                 else panel.toggle();
