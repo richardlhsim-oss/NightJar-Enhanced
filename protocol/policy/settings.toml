@@ -1634,7 +1634,7 @@ value = false
 name = "DEFAULT_ENABLE_PIP"
 vis = "package"
 type = "boolean"
-value = false
+value = true
 
 [[android_const]]
 name = "DEFAULT_AUTO_RECONNECT"
@@ -3328,7 +3328,7 @@ key = "checkbox_enable_pip"
 category = "category_streaming"
 tier = "more"
 kind = "bool"
-xml_default = "false"
+xml_default = "true"
 scope = "global"
 advice = "Enable to keep a small video window when leaving the app. Input and overlay are hidden there; requires device support."
 

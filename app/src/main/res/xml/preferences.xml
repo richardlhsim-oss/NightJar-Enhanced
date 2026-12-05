@@ -949,7 +949,7 @@
             android:key="checkbox_enable_pip"
             android:title="@string/title_checkbox_enable_pip"
             android:dialogMessage="@string/summary_checkbox_enable_pip"
-            android:defaultValue="false" />
+            android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_input_only_any_host"
             android:title="@string/title_checkbox_input_only_any_host"

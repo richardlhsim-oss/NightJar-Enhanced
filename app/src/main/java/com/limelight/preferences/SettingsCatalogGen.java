@@ -183,7 +183,7 @@ public class SettingsCatalogGen {
     static final boolean OSC_STEAM_CONTROLS_DEFAULT = false;
     static final boolean DEFAULT_ENABLE_HDR = false;
     static final boolean DEFAULT_ENABLE_SDR10 = false;
-    static final boolean DEFAULT_ENABLE_PIP = false;
+    static final boolean DEFAULT_ENABLE_PIP = true;
     static final boolean DEFAULT_AUTO_RECONNECT = true;
     static final boolean DEFAULT_ENABLE_PERF_OVERLAY = false;
     static final boolean DEFAULT_BIND_ALL_USB = false;

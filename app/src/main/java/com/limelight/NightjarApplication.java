@@ -42,6 +42,10 @@ public class NightjarApplication extends Application {
             }
             editor.apply();
         }
+        // Picture-in-picture keeps the stream connected while another app is in front.
+        if (!prefs.getBoolean("enhanced_pip_default", false)) {
+            prefs.edit().putBoolean("enhanced_pip_default", true).putBoolean("checkbox_enable_pip", true).apply();
+        }
         if (!prefs.getBoolean("enhanced_mic_button_hidden", false)) {
             prefs.edit().putBoolean("enhanced_mic_button_hidden", true)
                     .putBoolean(com.limelight.preferences.PreferenceConfiguration.MIC_BUTTON_PREF_STRING, false).apply();
