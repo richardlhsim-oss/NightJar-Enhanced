@@ -2706,6 +2706,15 @@ shown_only = "on a device with a touch screen (in every touch mode: an external 
 advice = "Adjust how far a swipe moves the pointer in the Trackpad touch modes and on the on-screen touchpad, and how far it turns the camera in that touchpad’s Camera mode; 100% is normal speed."
 
 [[android_setting]]
+key = "seekbar_two_finger_scroll_speed"
+category = "category_input_settings"
+tier = "more"
+kind = "int"
+xml_default = "100"
+scope = "global"
+advice = "NightJar Enhanced: how far a two-finger swipe scrolls the PC; 100% is the default speed."
+
+[[android_setting]]
 key = "seekbar_local_cursor_speed"
 category = "category_input_settings"
 tier = "more"

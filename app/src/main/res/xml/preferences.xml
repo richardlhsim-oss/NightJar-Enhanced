@@ -350,6 +350,14 @@
             android:max="400"
             android:text="%" />
         <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_two_finger_scroll_speed"
+            android:title="@string/title_two_finger_scroll_speed"
+            android:dialogMessage="@string/hint_two_finger_scroll_speed"
+            android:defaultValue="100"
+            seekbar:min="25"
+            android:max="400"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_local_cursor_speed"
             android:title="@string/title_local_cursor_speed"
             android:dialogMessage="@string/hint_local_cursor_speed"

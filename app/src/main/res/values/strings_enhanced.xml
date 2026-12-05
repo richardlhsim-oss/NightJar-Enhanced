@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="title_two_finger_scroll_speed" translatable="false">Two-finger scroll speed</string>
+    <string name="hint_two_finger_scroll_speed" translatable="false">How far a two-finger swipe scrolls the PC. 100% is the default; raise it to scroll faster.</string>
     <string name="shortcut_panel_title" translatable="false">Shortcuts</string>
     <string name="shortcut_panel_hold" translatable="false">Hold</string>
     <string name="shortcut_panel_input" translatable="false">Input</string>

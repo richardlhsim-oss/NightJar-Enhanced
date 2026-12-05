@@ -239,6 +239,7 @@ final class PreferenceReader {
         config.playHostAudio = prefs.getBoolean(HOST_AUDIO_PREF_STRING, DEFAULT_HOST_AUDIO);
         config.enableMic = prefs.getBoolean(ENABLE_MIC_PREF_STRING, DEFAULT_ENABLE_MIC);
         config.remoteBitrate = RemoteConnection.bitrateKbps(prefs);
+        config.twoFingerScrollSpeed = prefs.getInt("seekbar_two_finger_scroll_speed", 100);
         config.micEcho = MicProcessing.Echo.of(prefs.getString(MIC_ECHO_PREF_STRING, null)).key;
         config.micEchoEngine = MicProcessing.EchoEngine.of(prefs.getString(MIC_ECHO_ENGINE_PREF_STRING, null)).key;
         config.micNoiseSuppression = prefs.getBoolean(MIC_NOISE_PREF_STRING, true);

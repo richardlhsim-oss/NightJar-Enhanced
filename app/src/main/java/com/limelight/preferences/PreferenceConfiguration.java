@@ -64,6 +64,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean enableMic;
     // The bitrate for a PC outside this network (RemoteConnection).
     public int remoteBitrate;
+    // How far a two-finger swipe scrolls, in percent of the default.
+    public int twoFingerScrollSpeed = 100;
     public String micEcho = MicProcessing.Echo.AUTO.key;
     public String micEchoEngine = MicProcessing.EchoEngine.OWN.key;
     public boolean micNoiseSuppression = true, micAutoGain;
