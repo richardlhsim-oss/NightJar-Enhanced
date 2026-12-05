@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">Profile</string>
     <string name="profiles_subtitle">Profil</string>
-    <string name="profiles_summary_none">Keins: Streams nutzen die Haupteinstellungen</string>
+    <string name="profiles_summary_none">Keines (Haupteinstellungen aktiv)</string>
     <string name="profiles_summary_in_use">Aktiv: %1$s</string>
     <string name="profiles_summary_auto">Beim Streamstart nach Netzwerk gewählt</string>
     <string name="profiles_section_list">Deine Profile</string>
@@ -61,13 +61,13 @@
     <string name="profiles_location_continue">Weiter</string>
     <string name="profiles_location_denied">Kein Standortzugriff: Jedes WLAN zählt als anderes WLAN. Du kannst ihn später in den App-Einstellungen von Android erlauben.</string>
     <string name="profiles_wifi_unreadable">WLAN-Name kann nicht gelesen werden. Prüfe, ob dieses Gerät mit WLAN verbunden und der Standort an ist, oder gib den Namen ein.</string>
-    <string name="profiles_order">Beim Streamstart kommt jeder Wert aus der ersten Ebene, die ihn setzt: dieses Spiel, dieser PC, das Profil, dann die Haupteinstellungen. Bei mobilen Daten begrenzt danach „Bitrate bei mobilen Daten“ die Bitrate. Änderungen gelten nie für einen bereits laufenden Stream.</string>
+    <string name="profiles_order">Einstellungen greifen in dieser Reihenfolge: Spiel, PC, Profil, dann Haupteinstellungen. Bei mobilen Daten begrenzt Bitratenlimit für mobile Daten die Bitrate. Änderungen gelten ab dem nächsten Stream.</string>
     <string name="profiles_order_no_mobile">Beim Streamstart kommt jeder Wert aus der ersten Ebene, die ihn setzt: dieses Spiel, dieser PC, das Profil, dann die Haupteinstellungen. Änderungen gelten nie für einen bereits laufenden Stream.</string>
     <string name="profiles_privacy">Heim-WLAN-Namen bleiben auf diesem Gerät und werden nie gesendet oder protokolliert.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Bitrate bei mobilen Daten</string>
-    <string name="summary_mobile_bitrate">Begrenzt die Bitrate, wenn ein Stream über mobile Daten oder ein WLAN startet, das Android als getaktet markiert, etwa ein Handy-Hotspot. Die Grenze gilt auch für alle Profil-, PC- und Spielwerte. Aus nutzt dieselbe Bitrate wie in anderen Netzwerken.</string>
+    <string name="title_mobile_bitrate">Bitratenlimit für mobile Daten</string>
+    <string name="summary_mobile_bitrate">Maximale Bitrate über mobile Daten oder getaktete Hotspots zum Datensparen. Aus nutzt in allen Netzen die normale Bitrate.</string>
     <string name="mobile_bitrate_off">Aus</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -97,7 +97,7 @@
     <string name="layers_from_pc">für diesen PC gesetzt</string>
     <string name="layers_from_game">für dieses Spiel gesetzt</string>
     <string name="layers_from_mobile_limit">Grenze für mobile Daten</string>
-    <string name="layers_pacing_vrr">Adaptive Bildwiederholrate ist an, daher nutzt der Stream Niedrigste Latenz.</string>
+    <string name="layers_pacing_vrr">„Variable Bildwiederholrate“ ist an, daher nutzt der Stream „Niedrigste Latenz“.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Einstellungen: %1$s</string>
@@ -119,7 +119,14 @@
     <string name="game_preset_smoothness">Flüssigkeit</string>
     <string name="game_preset_smoothness_summary">Setzt das flüssigste Frame-Pacing, das Bilder zurückhält und die Verzögerung erhöht, und schaltet die adaptive Bildwiederholrate für dieses Spiel aus. Die Bitrate bleibt unverändert.</string>
     <string name="game_preset_quality">Qualität</string>
-    <string name="game_preset_quality_summary" formatted="false">Setzt die Bitrate auf 150 % der Bitrate des PCs, oder der Haupteinstellungen, wenn der PC keine hat, höchstens bis zum Host-Limit. Frame-Pacing und adaptive Bildwiederholrate bleiben unverändert; bei schwacher Verbindung können die größeren Bilder die Verzögerung erhöhen.</string>
+    <string name="game_preset_quality_summary" formatted="false">Setzt die Bitrate auf 150 % der Bitrate des PCs, oder der Haupteinstellungen, wenn der PC keine hat, höchstens bis zum Limit des PCs. Frame-Pacing und adaptive Bildwiederholrate bleiben unverändert; bei schwacher Verbindung können die größeren Bilder die Verzögerung erhöhen.</string>
     <string name="game_preset_custom">Benutzerdefiniert</string>
     <string name="game_preset_custom_summary">Deine eigenen Werte, unten eingestellt.</string>
+    <string name="profiles_screen">Profil für diesen Bildschirm</string>
+    <string name="profiles_screen_none">Kein Profil für diesen Bildschirm</string>
+    <string name="profiles_screen_summary">Nightjar ist auf %1$s. Ein Stream, der dort startet, nutzt dieses Profil, noch vor dem Netzwerk und dem verwendeten Profil.</string>
+    <string name="profiles_screen_built_in">Bildschirm dieses Geräts</string>
+    <string name="profiles_marker_screen">Für %1$s gemerkt</string>
+    <string name="profiles_screen_forget">Bildschirm vergessen</string>
+    <string name="layers_part_profile_screen">Profil %1$s, für diesen Bildschirm gemerkt</string>
 </resources>

@@ -1,11 +1,14 @@
 #pragma once
 
-// Vulkan is loaded at runtime (libvulkan.so is not in the API 21 sysroot we link against),
+// Vulkan is loaded at runtime (not every device has a Vulkan driver, and the app also runs on API 25),
 // so every entry point is called through these function pointers.
 
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
+
+#include <cstdint>
+#include <string>
 
 #define VK_GLOBAL_FUNCTIONS(X) \
     X(vkCreateInstance) \
@@ -101,6 +104,7 @@
 #define VK_OPTIONAL_DEVICE_FUNCTIONS(X) \
     X(vkSetHdrMetadataEXT) \
     X(vkGetPastPresentationTimingGOOGLE) \
+    X(vkImportSemaphoreFdKHR) \
     X(vkWaitSemaphores) \
     X(vkGetFenceStatus) \
     X(vkCreateQueryPool) \
@@ -114,19 +118,60 @@
     X(vkGetBufferMemoryRequirements) \
     X(vkBindBufferMemory) \
     X(vkCreateComputePipelines) \
-    X(vkCmdDispatch)
+    X(vkCmdDispatch) \
+    X(vkMapMemory) \
+    X(vkUnmapMemory) \
+    X(vkCmdCopyBufferToImage)
 
 #define VK_DECLARE_FUNCTION(name) PFN_##name name = nullptr;
 
+// Shared custom Vulkan driver loader opened on demand via libadrenotools.so (arm64 only).
+// Kept alive for the life of the process and shared with libpyrowave-renderer.so so namespaces
+// and ICD handles are never duplicated or unloaded while in use.
+struct CustomVulkanDriver {
+    void* library = nullptr;
+    uint32_t* loaded = nullptr;
+    const char* error = nullptr;
+    char openError[512] = {};
+
+    bool usingRequestedDriver() const {
+        return loaded != nullptr && __atomic_load_n(loaded, __ATOMIC_ACQUIRE) == 1u;
+    }
+
+    bool customNotVulkan() const {
+        return loaded != nullptr && __atomic_load_n(loaded, __ATOMIC_ACQUIRE) == 2u;
+    }
+
+    const char* errorMessage() const {
+        return (error != nullptr && error[0] != '\0') ? error : openError;
+    }
+};
+
+// Opens or reuses the process-wide cached custom Vulkan loader. Never dlopens libadrenotools.so
+// when callers use the system driver (custom == nullptr).
+CustomVulkanDriver* openCustomVulkanDriver(const std::string& hooks,
+                                           const std::string& directory,
+                                           const std::string& name);
+
 struct VkApi {
+    CustomVulkanDriver* custom = nullptr;
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
     VK_GLOBAL_FUNCTIONS(VK_DECLARE_FUNCTION)
     VK_INSTANCE_FUNCTIONS(VK_DECLARE_FUNCTION)
     VK_DEVICE_FUNCTIONS(VK_DECLARE_FUNCTION)
     VK_OPTIONAL_DEVICE_FUNCTIONS(VK_DECLARE_FUNCTION)
 
-    // Loads libvulkan.so and the global functions
-    bool loadGlobal();
+    // Loads libvulkan.so, or the custom driver's hooked loader when customDriver != nullptr
+    bool loadGlobal(CustomVulkanDriver* customDriver = nullptr);
+    bool usingRequestedDriver() const {
+        return custom == nullptr || custom->usingRequestedDriver();
+    }
+    bool customNotVulkan() const {
+        return custom != nullptr && custom->customNotVulkan();
+    }
+    const char* customDriverError() const {
+        return custom != nullptr ? custom->errorMessage() : "";
+    }
     bool loadInstance(VkInstance instance);
     bool loadDevice(VkDevice device);
 };

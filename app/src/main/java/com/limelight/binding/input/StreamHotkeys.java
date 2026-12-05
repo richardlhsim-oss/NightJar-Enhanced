@@ -32,6 +32,10 @@ public final class StreamHotkeys {
     public static final String OVERLAY = "overlay";
     public static final String PC_KEYBOARD = "pc_keyboard";
     public static final String CURSOR = "cursor";
+    /** Automatic mouse mode: switch to the other mode and lock it. */
+    public static final String MOUSE_MODE = "mouse_mode";
+    /** Automatic mouse mode: lock the current mode, or return to automatic. */
+    public static final String MOUSE_MODE_LOCK = "mouse_mode_lock";
 
     private StreamHotkeys() { }
 

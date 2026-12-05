@@ -4,10 +4,12 @@
         <item>@string/pc_keyboard_layout_auto</item>
         <item>@string/pc_keyboard_layout_us</item>
         <item>@string/pc_keyboard_layout_de</item>
+        <item>@string/pc_keyboard_layout_fr</item>
     </string-array>
     <string-array name="pc_keyboard_layout_values" translatable="false">
         <item>auto</item>
         <item>us</item>
         <item>de</item>
+        <item>fr</item>
     </string-array>
 </resources>

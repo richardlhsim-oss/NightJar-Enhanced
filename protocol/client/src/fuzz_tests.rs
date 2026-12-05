@@ -8,19 +8,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use butterpollo_core::packet;
 use proptest::collection::vec;
 use proptest::prelude::*;
-use proptest::sample::{select, Index};
+use proptest::sample::{Index, select};
 use rubylight_protocol::usbip::{self as wire, Base, Header, IsoPacket};
+use rubylight_wire::packet;
 
 use crate::control::events::{self, CursorShape};
 use crate::control::haptics;
-use crate::control::negotiation::{encryption, HostCapabilities};
+use crate::control::negotiation::{HostCapabilities, encryption};
 use crate::control::session::{ControlSession, SessionOptions};
-use crate::control::wire::{ptype, OpenError, Opener, Sealer};
+use crate::control::wire::{OpenError, Opener, Sealer, ptype};
 use crate::crypto::Key;
-use crate::usb::{serve, Completion, Direction, Reply, Transfer, Tunnel, UsbDevice};
+use crate::usb::{Completion, Direction, Reply, Transfer, Tunnel, UsbDevice, serve};
 
 const KEY: Key = *b"0011223344556677";
 
@@ -64,6 +64,8 @@ fn rubylight() -> HostCapabilities {
             0x5530, 0x5531, 0x5532, 0x5533, 0x5534, 0x5535, 0x5536, 0x5537, 0x5538, 0x553D, 0x5540,
         ],
         client_roaming: true,
+        cursor_shape_large: false,
+        cursor_state: false,
     }
 }
 
@@ -98,6 +100,7 @@ fn message_type() -> impl Strategy<Value = u16> {
             ptype::RATE_CHANGE,
             ptype::CURSOR_SHAPE_REQUEST,
             ptype::CURSOR_SHAPE,
+            ptype::CURSOR_POSITION,
             ptype::USB,
         ]),
         1 => any::<u16>(),

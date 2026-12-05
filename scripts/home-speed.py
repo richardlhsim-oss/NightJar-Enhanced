@@ -2,7 +2,7 @@
 """A/B of Home's speed on a device: cold start, frame times of a scripted D-pad walk, and press to moved-focus frame.
 
 Build each side from the debug sources but not debuggable, side by side:
-  gradlew :app:assembleNonRootDebug -PdebugNotDebuggable -PdebugIdSuffix=.njglass -PabiFilters=armeabi-v7a,arm64-v8a
+  gradlew :app:assembleDebug -PdebugNotDebuggable -PdebugIdSuffix=.njglass -PabiFilters=armeabi-v7a,arm64-v8a
 
   python scripts/home-speed.py --serial 192.168.4.116:5555 --package com.butterpollo.client.njglass --glass baked --label baked --out out/speed
   python scripts/home-speed.py --serial e24bb88e --package com.butterpollo.client.njbase --label base --swipes 12 --out out/speed

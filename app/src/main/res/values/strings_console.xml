@@ -20,7 +20,7 @@
     <string name="console_badge_running">Running</string>
     <string name="console_badge_suspended">Suspended</string>
     <string name="console_card_on_host">On %1$s</string>
-    <string name="console_card_on_hosts">On %1$d hosts</string>
+    <string name="console_card_on_hosts">On %1$d PCs</string>
     <string name="console_host_games">Games: %1$d</string>
     <string name="console_host_saved_games">Offline. Saved games: %1$d</string>
     <string name="console_host_offline">Offline</string>
@@ -32,8 +32,6 @@
     <string name="console_detail_replaces">%1$s is running. Playing this game closes it.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Main settings</string>
-    <string name="console_home_setting_title">Open on Home</string>
-    <string name="console_home_setting_summary">Start on the games to continue and your library. Off starts on the list of PCs.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Recently played</string>
     <string name="console_row_other">Other apps</string>
@@ -42,9 +40,9 @@
     <string name="console_chip_not_added">Not added</string>
     <string name="console_add_on_pc">Add it on the PC</string>
     <string name="console_adding">Adding %1$s…</string>
-    <string name="console_add_failed">Couldn\'t add %1$s</string>
+    <string name="console_add_failed">Couldn’t add %1$s</string>
     <string name="console_detail_not_installed">Not installed on %1$s</string>
-    <string name="console_detail_not_launchable">%1$s can\'t start this game</string>
+    <string name="console_detail_not_launchable">%1$s can’t start this game</string>
     <string name="console_filter_all">All</string>
     <string name="console_filter_installed">Installed</string>
     <string name="console_all_games_title">All games</string>
@@ -72,5 +70,8 @@
     <string name="console_badge_asleep">PC asleep</string>
     <string name="pc_status_online">Online</string>
     <string name="pc_status_not_paired">Not paired</string>
-    <string name="pc_action_wake">Wake</string>
+    <string name="pc_action_wake">Wake up</string>
+    <!-- Home's PC capsule: its options show one PC's games or every PC's again. -->
+    <string name="console_filter_only_pc">Show only this PC’s games</string>
+    <string name="console_filter_all_pcs">Show all PCs’ games</string>
 </resources>

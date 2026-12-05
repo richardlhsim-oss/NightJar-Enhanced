@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ajustes › Controles › Asignación del giroscopio (GyroProfileEditor) -->
+    <string name="title_gyro_mapping">Asignación del giroscopio</string>
+    <string name="summary_gyro_mapping">Ajusta los ejes y sensibilidad de apuntado por movimiento por mando. Déjalo en Estándar salvo que apunte al revés o muy rápido/lento.</string>
+    <string name="gyro_mapping_device_row">%1$s: %2$s</string>
+    <string name="gyro_mapping_choice_title">Giroscopio de %1$s</string>
+    <string name="gyro_choice_standard">Estándar</string>
+    <string name="gyro_choice_flydigi">Flydigi Apex 4 y Vader 4 Pro (modo Switch)</string>
+    <string name="gyro_choice_custom">%1$s (personalizado)</string>
+    <string name="gyro_choice_new">Nuevo perfil personalizado…</string>
+    <string name="gyro_mapping_saved">Guardado. Se aplica desde la próxima transmisión.</string>
+    <string name="gyro_profiles_title">Perfiles personalizados</string>
+    <string name="gyro_profile_new">Nuevo perfil…</string>
+    <string name="gyro_profile_edit">Editar</string>
+    <string name="gyro_profile_duplicate">Duplicar</string>
+    <string name="gyro_profile_delete">Eliminar</string>
+    <string name="gyro_profile_copy_name">Copia de %1$s</string>
+    <string name="gyro_profile_delete_title">¿Eliminar este perfil?</string>
+    <string name="gyro_profile_delete_message">Los mandos que usan %1$s vuelven a Estándar.</string>
+    <string name="gyro_profile_deleted">Perfil eliminado</string>
+    <string name="gyro_profile_create_title">Nuevo perfil de giroscopio</string>
+    <string name="gyro_profile_edit_title">Editar perfil de giroscopio</string>
+    <string name="gyro_profile_help">Para cada dirección que lee un juego, elige el eje del mando que la controla e inviértelo si va al revés. Usa cada eje una vez. Las sensibilidades aceleran o frenan la puntería con movimiento.</string>
+    <string name="gyro_profile_name">Nombre del perfil</string>
+    <string name="gyro_profile_name_required">Escribe un nombre</string>
+    <string name="gyro_profile_axes_unique">Usa X, Y y Z una vez cada uno.</string>
+    <string name="gyro_profile_axis_x">Arriba y abajo (X)</string>
+    <string name="gyro_profile_axis_y">Izquierda y derecha (Y)</string>
+    <string name="gyro_profile_axis_z">Inclinación (Z)</string>
+    <string name="gyro_profile_source_axis">%1$s con %2$s</string>
+    <string name="gyro_profile_invert">Invertir</string>
+    <string name="gyro_profile_horizontal">Sensibilidad izquierda y derecha</string>
+    <string name="gyro_profile_vertical">Sensibilidad arriba y abajo</string>
+    <string name="gyro_profile_saved">Perfil guardado. Se aplica desde la próxima transmisión.</string>
+
+    <!-- Ajustes › Avanzado › Diagnóstico › Mostrar lecturas de movimiento (GyroDiagnosticOverlay) -->
+    <string name="title_show_gyro_diagnostics">Mostrar lecturas de movimiento</string>
+    <string name="summary_show_gyro_diagnostics">Superpone lecturas en directo del giroscopio del mando con grabación CSV en la esquina superior izquierda. Actívalo solo al diagnosticar el apuntado por movimiento.</string>
+    <string name="gyro_diag_title">Lecturas de movimiento</string>
+    <string name="gyro_diag_waiting">Esperando movimiento del mando…</string>
+    <string name="gyro_diag_record">Grabar</string>
+    <string name="gyro_diag_stop">Detener</string>
+    <string name="gyro_diag_recording">Grabando</string>
+    <string name="gyro_diag_mapping_settings">Asignación: ajustes</string>
+    <string name="gyro_diag_mapping_flydigi">Asignación: Flydigi</string>
+    <string name="gyro_diag_identify">Mandos</string>
+    <string name="gyro_diag_devices">Mandos conectados</string>
+    <string name="gyro_diag_share">Compartir CSV</string>
+    <string name="gyro_diag_share_title">Compartir lecturas de movimiento</string>
+    <string name="gyro_diag_hide">Ocultar</string>
+    <string name="gyro_diag_show">Mostrar</string>
+    <string name="gyro_diag_cap_reached">Grabación detenida en %1$d filas.</string>
+</resources>

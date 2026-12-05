@@ -74,4 +74,113 @@ public class MicrophoneCaptureTest {
         assertFalse(capture.isCapturing());
         assertEquals(0, reports.get());
     }
+
+    /** Muting stops the recorder from the capture thread and unmuting starts it again. */
+    @Test public void mutingStopsTheRecorderAndUnmutingStartsItAgain() throws Exception {
+        AtomicInteger frames = new AtomicInteger();
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                try {
+                    Thread.sleep(MicrophoneCapture.FRAME_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return size;
+            }
+        });
+        MicrophoneCapture capture = new MicrophoneCapture((pcm, samples) -> {
+            frames.incrementAndGet();
+            return 0;
+        }, false);
+        capture.start();
+        try {
+            until(() -> frames.get() >= 2);
+
+            capture.setMuted(true);
+            int afterMute = frames.get();
+            Thread.sleep(3L * MicrophoneCapture.FRAME_MS);
+            // Only a frame already past its mute check may still go out.
+            assertTrue("frames stop while muted", frames.get() - afterMute <= 2);
+            assertTrue(capture.isMuted());
+
+            capture.setMuted(false);
+            int atUnmute = frames.get();
+            until(() -> frames.get() > atUnmute + 1);
+        } finally {
+            capture.stop();
+        }
+        assertFalse(capture.isCapturing());
+    }
+
+    private static void until(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(5);
+        }
+        assertTrue("the capture did not get there in time", condition.getAsBoolean());
+    }
+
+    @Test
+    public void zeroReadBackoffWaitWakesImmediatelyWhenMutedOrStopped() throws Exception {
+        MicrophoneCapture capture = new MicrophoneCapture((pcm, samples) -> 0, false);
+        org.robolectric.util.ReflectionHelpers.setField(capture, "running", true);
+        Object lock = org.robolectric.util.ReflectionHelpers.getField(capture, "lock");
+
+        java.util.concurrent.CountDownLatch waited = new java.util.concurrent.CountDownLatch(1);
+        long startNs = System.nanoTime();
+        Thread sleeper = new Thread(() -> {
+            try {
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod(capture, "awaitZeroReadBackoff",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(int.class, 2000));
+                waited.countDown();
+            } catch (Exception ignored) {
+            }
+        });
+        sleeper.start();
+        Thread.sleep(30);
+        capture.setMuted(true);
+        assertTrue("awaitZeroReadBackoff must wake immediately on mute/stop",
+                waited.await(1, java.util.concurrent.TimeUnit.SECONDS));
+        assertTrue((System.nanoTime() - startNs) < 1_000_000_000L);
+        assertNotNull(lock);
+    }
+
+    @Test
+    public void zeroReadBackoffRampsTwoFiveTenAndResetsAfterFullFrame() throws Exception {
+        java.util.List<Integer> observedBackoffs = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicInteger readStep = new AtomicInteger();
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override
+            public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                switch (readStep.getAndIncrement()) {
+                    case 0:
+                    case 1:
+                    case 2:
+                    case 3:
+                        return 0;
+                    case 4:
+                        return size;
+                    case 5:
+                        return 0;
+                    default:
+                        return AudioRecord.ERROR_DEAD_OBJECT;
+                }
+            }
+        });
+        AtomicInteger sentFrames = new AtomicInteger();
+        MicrophoneCapture capture = new MicrophoneCapture((pcm, samples) -> {
+            sentFrames.incrementAndGet();
+            return 0;
+        }, false, MicProcessing.DEFAULT, null, null, which -> finished.countDown()) {
+            @Override
+            void awaitZeroReadBackoff(int backoffMs) {
+                observedBackoffs.add(backoffMs);
+            }
+        };
+        capture.start();
+        assertTrue("Capture loop did not finish sequence", finished.await(5, TimeUnit.SECONDS));
+        assertEquals(1, sentFrames.get());
+        assertEquals(java.util.Arrays.asList(2, 5, 10, 10, 2), observedBackoffs);
+    }
 }

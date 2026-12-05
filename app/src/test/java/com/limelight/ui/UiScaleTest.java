@@ -197,4 +197,41 @@ public class UiScaleTest {
             assertFitsAndKeepsTouchTargets("Settings", settings.get());
         }
     }
+
+    @Test
+    public void controlCenterScaleFollowsUiScaleOnAutoAndOverridesIndependently() {
+        scale("130");
+        assertEquals(130, AppTheme.controlCenterScalePercent(context));
+
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(AppTheme.CONTROL_CENTER_SCALE, "75").commit();
+        assertEquals(75, AppTheme.controlCenterScalePercent(context));
+        assertEquals(130, AppTheme.uiScalePercent(context));
+
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(AppTheme.CONTROL_CENTER_SCALE, "auto").commit();
+        assertEquals(130, AppTheme.controlCenterScalePercent(context));
+
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(AppTheme.CONTROL_CENTER_SCALE, "999").commit();
+        assertEquals(130, AppTheme.controlCenterScalePercent(context));
+    }
+
+    @Test
+    public void wrapControlCenterScalesDensityWhileKeepingGameActivityUnscaled() {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(AppTheme.UI_SCALE, "100")
+                .putString(AppTheme.CONTROL_CENTER_SCALE, "75").commit();
+        com.limelight.Game game = Robolectric.buildActivity(com.limelight.Game.class).get();
+        Configuration base = game.getResources().getConfiguration();
+        Context wrapped = AppTheme.wrapControlCenter(game, com.limelight.R.style.ControlCenterWindow);
+        Configuration cc = wrapped.getResources().getConfiguration();
+        assertEquals(Math.round(base.densityDpi * 0.75f), cc.densityDpi);
+        assertEquals(Math.round(base.screenWidthDp / 0.75f), cc.screenWidthDp);
+        assertEquals("Activity WindowManager is preserved for Dialog attachment",
+                game.getSystemService(Context.WINDOW_SERVICE),
+                wrapped.getSystemService(Context.WINDOW_SERVICE));
+        assertEquals("Game activity itself stays unscaled",
+                base.densityDpi, game.getResources().getConfiguration().densityDpi);
+    }
 }

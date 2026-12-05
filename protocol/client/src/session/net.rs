@@ -6,6 +6,12 @@
 //! recvUdpSocket, isPrivateNetworkAddress with Nightjar's `android_sockets.h` prefix fix,
 //! isNat64SynthesizedAddress) and the ping threads of `VideoStream.c` and `AudioStream.c`.
 
+mod batch;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod mmsg;
+#[cfg(windows)]
+mod uro;
+
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
+pub use batch::{BatchReceiver, RECEIVE_BATCH};
+
 use crate::priority::{self, Qos};
 
 /// How long a media receive waits before checking for shutdown and timeouts.
@@ -23,14 +31,19 @@ pub const UDP_RECV_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 /// session: the rebind follows the route poll, which runs every second.
 pub const REBIND_WAIT: Duration = Duration::from_secs(1);
 const TEST_PORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Addresses of a name tested at most, the first in the resolver's order (`probeAddressPorts` in
+/// the C core's resolve-probe patch).
+const PROBED_ADDRESSES: usize = 8;
+/// Once an address answers, how much longer an address the resolver put before it may take.
+const PREFERENCE_WAIT: Duration = Duration::from_millis(250);
 const RCV_BUFFER_SIZE_MIN: usize = 32767;
 const RCV_BUFFER_SIZE_STEP: usize = 16384;
 const PING_INTERVAL: Duration = Duration::from_millis(500);
 const LEGACY_PING: [u8; 4] = *b"PING";
 
 /// Resolves `host` (a name or literal, IPv6 with or without brackets). With several
-/// addresses, the first that accepts a TCP connection on one of `test_ports` wins, as the C
-/// core does; otherwise the first address.
+/// addresses, the most preferred one that accepts a TCP connection on one of `test_ports`
+/// wins ([`probe`]), as the C core does; a single address is taken untested.
 pub fn resolve(host: &str, test_ports: &[u16]) -> io::Result<SocketAddr> {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let addresses: Vec<SocketAddr> = (host, 0).to_socket_addrs()?.collect();
@@ -40,19 +53,75 @@ pub fn resolve(host: &str, test_ports: &[u16]) -> io::Result<SocketAddr> {
     if addresses.len() == 1 {
         return Ok(first);
     }
-    for address in &addresses {
-        for &port in test_ports {
-            let mut candidate = *address;
-            candidate.set_port(port);
-            if TcpStream::connect_timeout(&candidate, TEST_PORT_TIMEOUT).is_ok() {
-                return Ok(*address);
+    probe(
+        &addresses,
+        test_ports,
+        TEST_PORT_TIMEOUT,
+        PREFERENCE_WAIT,
+        |candidate, timeout| TcpStream::connect_timeout(&candidate, timeout).is_ok(),
+    )
+    .ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "no working address for host",
+        )
+    })
+}
+
+/// Tests every port of the first [`PROBED_ADDRESSES`] addresses at once, each pair with
+/// `connect` on a thread of its own, so dead addresses cost one `timeout` in all rather than
+/// one each. Returns the most preferred address that answered on one of its ports, the
+/// earliest in `addresses` (the resolver's order): once one answers, an earlier address still
+/// trying gets `preference` more. `None` when none answers within `timeout`. Attempts still
+/// running then end at their own timeout, and their answers go nowhere.
+fn probe(
+    addresses: &[SocketAddr],
+    ports: &[u16],
+    timeout: Duration,
+    preference: Duration,
+    connect: impl Fn(SocketAddr, Duration) -> bool + Clone + Send + 'static,
+) -> Option<SocketAddr> {
+    let addresses = &addresses[..addresses.len().min(PROBED_ADDRESSES)];
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Attempts still running for each address.
+    let mut trying = vec![0usize; addresses.len()];
+    for (index, address) in addresses.iter().enumerate() {
+        for &port in ports {
+            let (tx, connect, candidate) = (tx.clone(), connect.clone(), with_port(*address, port));
+            let spawned = std::thread::Builder::new()
+                .name("ResolveProbe".into())
+                .spawn(move || {
+                    let _ = tx.send((index, connect(candidate, timeout)));
+                });
+            if spawned.is_ok() {
+                trying[index] += 1;
             }
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::ConnectionRefused,
-        "no working address for host",
-    ))
+    drop(tx);
+    let mut answered = vec![false; addresses.len()];
+    let mut until = Instant::now() + timeout;
+    let mut waiting_for_earlier = false;
+    loop {
+        let best = answered.iter().position(|&a| a);
+        if !trying[..best.unwrap_or(addresses.len())].iter().any(|&t| t > 0) {
+            return best.map(|i| addresses[i]);
+        }
+        if best.is_some() && !waiting_for_earlier {
+            waiting_for_earlier = true;
+            until = until.min(Instant::now() + preference);
+        }
+        let Some(left) = until.checked_duration_since(Instant::now()) else {
+            return best.map(|i| addresses[i]);
+        };
+        match rx.recv_timeout(left) {
+            Ok((index, ok)) => {
+                trying[index] -= 1;
+                answered[index] |= ok;
+            }
+            Err(_) => return best.map(|i| addresses[i]),
+        }
+    }
 }
 
 /// The local address the OS routes toward `remote`, found with a connected UDP socket. The
@@ -94,6 +163,10 @@ pub fn is_private(address: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             let o = v6.octets();
+            // Exclude Tailscale's fd7a:115c:a1e0::/48 overlay range from LAN classification.
+            if in_prefix(&o, &[0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0], 48) {
+                return false;
+            }
             in_prefix(&o, &[0xfe, 0x80], 10)
                 || in_prefix(&o, &[0xfe, 0xc0], 10)
                 || in_prefix(&o, &[0xfc, 0x00], 7)
@@ -156,6 +229,15 @@ impl ReceiveBuffer {
         self.granted < self.asked
     }
 
+    /// Usable granted receive buffer in KiB, rounded down conservatively (at least 1 when nonzero).
+    pub fn granted_kib(&self) -> u32 {
+        if self.granted == 0 {
+            0
+        } else {
+            (self.granted / 1024).clamp(1, u32::MAX as usize) as u32
+        }
+    }
+
     /// The log line for a socket that carries `what`; a short one says how to raise the cap.
     pub fn describe(&self, what: &str) -> String {
         let kib = |bytes: usize| bytes.div_ceil(1024);
@@ -208,6 +290,41 @@ pub fn bind_udp(
 
 static TOS_REFUSED: AtomicBool = AtomicBool::new(false);
 
+fn set_recv_buffer_stepped(socket: &Socket, buffer_size: usize) {
+    let mut size = buffer_size;
+    while size != 0 {
+        if socket.set_recv_buffer_size(size).is_ok() || size <= RCV_BUFFER_SIZE_MIN {
+            break;
+        }
+        size = if size - RCV_BUFFER_SIZE_STEP <= RCV_BUFFER_SIZE_MIN {
+            RCV_BUFFER_SIZE_MIN
+        } else {
+            size - RCV_BUFFER_SIZE_STEP
+        };
+    }
+}
+
+/// Probes the OS-granted UDP receive buffer for `local`'s address family without binding a port,
+/// so the client can announce `x-rl-video[0].recvBufKiB` in RTSP ANNOUNCE before binding the
+/// media socket. Returns `None` if `buffer_size` is 0 or the socket/option query fails.
+pub fn probe_udp_recv_buffer(local: SocketAddr, buffer_size: usize) -> Option<ReceiveBuffer> {
+    if buffer_size == 0 {
+        return None;
+    }
+    let socket = Socket::new(
+        Domain::for_address(local),
+        Type::DGRAM,
+        Some(Protocol::UDP),
+    )
+    .ok()?;
+    set_recv_buffer_stepped(&socket, buffer_size);
+    let granted = granted_receive_buffer(&socket).ok()?;
+    Some(ReceiveBuffer {
+        asked: buffer_size,
+        granted,
+    })
+}
+
 /// [`bind_udp`], returning the receive buffer the OS granted instead of warning about it (None
 /// with `buffer_size` 0, or when it cannot be read back, which `warn` hears).
 pub fn bind_udp_sized(
@@ -236,17 +353,7 @@ pub fn bind_udp_sized(
     if let Err(e) = priority::prioritize_socket(&socket, qos, network_priority) {
         warn(&format!("Could not set the {qos:?} socket priority: {e}"));
     }
-    let mut size = buffer_size;
-    while size != 0 {
-        if socket.set_recv_buffer_size(size).is_ok() || size <= RCV_BUFFER_SIZE_MIN {
-            break;
-        }
-        size = if size - RCV_BUFFER_SIZE_STEP <= RCV_BUFFER_SIZE_MIN {
-            RCV_BUFFER_SIZE_MIN
-        } else {
-            size - RCV_BUFFER_SIZE_STEP
-        };
-    }
+    set_recv_buffer_stepped(&socket, buffer_size);
     let buffer = match buffer_size {
         0 => None,
         asked => match granted_receive_buffer(&socket) {
@@ -280,12 +387,14 @@ fn failure(e: io::Error) -> Failure {
         io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionRefused => Failure::Retry,
         // WSA_IO_PENDING, which some Windows systems return instead of a timeout.
         _ if cfg!(windows) && e.raw_os_error() == Some(997) => Failure::Timeout,
+        // WSAENETRESET (10052): TTL expired / interface reset on a connected UDP socket.
+        _ if cfg!(windows) && e.raw_os_error() == Some(10052) => Failure::Retry,
         _ => Failure::Fatal(e),
     }
 }
 
-/// One receive: `Ok(None)` on the poll timeout. ICMP port-unreachable reports (a ping sent
-/// before the host bound its port) are skipped, as in recvUdpSocket.
+/// One receive (`Ok(None)` on timeout); skips ICMP port-unreachable as in `recvUdpSocket`.
+#[cfg(test)]
 pub fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Option<usize>> {
     loop {
         match socket.recv(buffer).map_err(failure) {
@@ -294,278 +403,6 @@ pub fn receive(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<Option<usize
             Err(Failure::Retry) => {}
             Err(Failure::Fatal(e)) => return Err(e),
         }
-    }
-}
-
-/// Datagrams one [`BatchReceiver::receive`] takes at most.
-pub const RECEIVE_BATCH: usize = 32;
-/// Large enough that no datagram is truncated: Windows fails a truncating receive.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const WHOLE_DATAGRAM: usize = 65536;
-
-/// Receives every datagram already queued on a media socket with one system call, so a high
-/// packet rate does not pay a call per datagram: `recvmmsg` with `MSG_WAITFORONE` on Linux and
-/// Android, which waits (up to the socket's poll timeout) for the first datagram only and
-/// returns at once with whatever else is queued. Elsewhere, and where the kernel refuses
-/// `recvmmsg`, one datagram per receive as [`receive`]. (Windows' Registered I/O takes batches,
-/// but its sockets refuse the plain sends and the clone the video socket needs.)
-pub struct BatchReceiver {
-    /// Bytes per datagram slot of `buffer`.
-    slot: usize,
-    buffer: Vec<u8>,
-    /// The length of each datagram of the last receive on the wire, which may exceed `slot`.
-    lengths: [usize; RECEIVE_BATCH],
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    batch: Option<mmsg::Batch>,
-    /// Why batching stopped, until the caller takes it.
-    fallback: Option<io::Error>,
-}
-
-impl BatchReceiver {
-    /// A receiver for `socket` and the sockets that replace it. With batches, a datagram longer
-    /// than `max_datagram` (the reader's own maximum) is cut to it; its length still counts in
-    /// full. Without, datagrams are read whole.
-    pub fn new(socket: &UdpSocket, max_datagram: usize) -> Self {
-        Self::with_batches(socket, max_datagram, true)
-    }
-
-    /// One datagram per receive, as where the kernel refuses batches.
-    #[cfg(test)]
-    pub fn unbatched(socket: &UdpSocket, max_datagram: usize) -> Self {
-        Self::with_batches(socket, max_datagram, false)
-    }
-
-    fn with_batches(socket: &UdpSocket, max_datagram: usize, batches: bool) -> Self {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        {
-            let slot = max_datagram.max(1).next_multiple_of(64);
-            let mut buffer = vec![0u8; slot * RECEIVE_BATCH];
-            // Points into `buffer`'s allocation, which is never resized and outlives it here.
-            let batch = mmsg::Batch::new(&mut buffer, slot);
-            let (batch, fallback) = match mmsg::probe(socket) {
-                Ok(()) => (batches.then_some(batch), None),
-                Err(e) => (None, Some(e)),
-            };
-            Self {
-                slot,
-                buffer,
-                lengths: [0; RECEIVE_BATCH],
-                batch,
-                fallback,
-            }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        {
-            let _ = (socket, max_datagram, batches);
-            Self {
-                slot: WHOLE_DATAGRAM,
-                buffer: vec![0u8; WHOLE_DATAGRAM],
-                lengths: [0; RECEIVE_BATCH],
-                fallback: None,
-            }
-        }
-    }
-
-    /// Whether receives take batches.
-    pub fn batched(&self) -> bool {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        return self.batch.is_some();
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        false
-    }
-
-    /// Why receives stopped taking batches, once: the kernel refused `recvmmsg`.
-    pub fn take_fallback(&mut self) -> Option<io::Error> {
-        self.fallback.take()
-    }
-
-    /// Waits up to the socket's poll timeout for a datagram and takes it with every other one
-    /// already queued, up to [`RECEIVE_BATCH`]: their count, 0 on the timeout. ICMP
-    /// port-unreachable reports are skipped as in [`receive`].
-    pub fn receive(&mut self, socket: &UdpSocket) -> io::Result<usize> {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        while let Some(batch) = self.batch.as_mut() {
-            match batch.receive(socket) {
-                Ok(count) => {
-                    for (i, length) in self.lengths[..count].iter_mut().enumerate() {
-                        *length = batch.length(i);
-                    }
-                    return Ok(count);
-                }
-                Err(e) if mmsg::unsupported(&e) => {
-                    self.batch = None;
-                    self.fallback = Some(e);
-                }
-                Err(e) => match failure(e) {
-                    Failure::Timeout => return Ok(0),
-                    Failure::Retry => {}
-                    Failure::Fatal(e) => return Err(e),
-                },
-            }
-        }
-        loop {
-            match self.receive_one(socket).map_err(failure) {
-                Ok(length) => {
-                    self.lengths[0] = length;
-                    return Ok(1);
-                }
-                Err(Failure::Timeout) => return Ok(0),
-                Err(Failure::Retry) => {}
-                Err(Failure::Fatal(e)) => return Err(e),
-            }
-        }
-    }
-
-    /// One datagram into the first slot: its length on the wire.
-    fn receive_one(&mut self, socket: &UdpSocket) -> io::Result<usize> {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        return mmsg::receive_one(socket, &mut self.buffer[..self.slot]);
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        socket.recv(&mut self.buffer[..self.slot])
-    }
-
-    /// Datagram `index` of the last receive, cut to the slot.
-    pub fn datagram(&self, index: usize) -> &[u8] {
-        let start = index * self.slot;
-        &self.buffer[start..start + self.lengths[index].min(self.slot)]
-    }
-
-    /// The length on the wire of datagram `index` of the last receive.
-    pub fn length(&self, index: usize) -> usize {
-        self.lengths[index]
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-mod mmsg {
-    use std::io;
-    use std::net::UdpSocket;
-    use std::os::fd::AsRawFd;
-
-    use super::RECEIVE_BATCH;
-
-    /// `recvmmsg` headers, one per slot of a buffer they point into.
-    pub struct Batch {
-        headers: Box<[libc::mmsghdr]>,
-        _iovecs: Box<[libc::iovec]>,
-    }
-
-    #[cfg(test)]
-    thread_local! {
-        /// Makes this thread's `recvmmsg` calls fail with `ENOSYS`, as a kernel without it.
-        pub static REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    #[cfg(test)]
-    fn refused() -> io::Result<()> {
-        if REFUSED.get() {
-            return Err(io::Error::from_raw_os_error(libc::ENOSYS));
-        }
-        Ok(())
-    }
-
-    impl Batch {
-        /// The headers for `buffer`'s slots of `slot` bytes. They hold pointers into it: the
-        /// caller keeps it alive and its allocation in place while they are used.
-        pub fn new(buffer: &mut [u8], slot: usize) -> Self {
-            let mut iovecs: Box<[libc::iovec]> = buffer
-                .chunks_exact_mut(slot)
-                .take(RECEIVE_BATCH)
-                .map(|slot| libc::iovec {
-                    iov_base: slot.as_mut_ptr().cast(),
-                    iov_len: slot.len(),
-                })
-                .collect();
-            let headers = iovecs
-                .iter_mut()
-                .map(|iovec| {
-                    // SAFETY: mmsghdr is plain data; all zero is an empty header.
-                    let mut header: libc::mmsghdr = unsafe { std::mem::zeroed() };
-                    header.msg_hdr.msg_iov = iovec;
-                    header.msg_hdr.msg_iovlen = 1;
-                    header
-                })
-                .collect();
-            Self {
-                headers,
-                _iovecs: iovecs,
-            }
-        }
-
-        /// Up to a batch: blocks for the first datagram only (`MSG_WAITFORONE`). `MSG_TRUNC`
-        /// reports a cut datagram's length on the wire.
-        pub fn receive(&mut self, socket: &UdpSocket) -> io::Result<usize> {
-            #[cfg(test)]
-            refused()?;
-            // SAFETY: the headers point at live iovecs and slots of their lengths.
-            let count = unsafe {
-                libc::recvmmsg(
-                    socket.as_raw_fd(),
-                    self.headers.as_mut_ptr(),
-                    self.headers.len() as libc::c_uint,
-                    libc::MSG_WAITFORONE | libc::MSG_TRUNC,
-                    std::ptr::null_mut(),
-                )
-            };
-            if count < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(count as usize)
-        }
-
-        pub fn length(&self, index: usize) -> usize {
-            self.headers[index].msg_len as usize
-        }
-    }
-
-    /// Whether the kernel can take batches: `recvmmsg` of no datagrams returns at once, or
-    /// fails where it is missing (before Linux 2.6.33) or filtered out.
-    pub fn probe(socket: &UdpSocket) -> io::Result<()> {
-        #[cfg(test)]
-        refused()?;
-        // SAFETY: no headers are read or written with a length of 0.
-        let result = unsafe {
-            libc::recvmmsg(
-                socket.as_raw_fd(),
-                std::ptr::null_mut(),
-                0,
-                libc::MSG_DONTWAIT,
-                std::ptr::null_mut(),
-            )
-        };
-        if result < 0 {
-            let e = io::Error::last_os_error();
-            // Any other error is a pending socket error (an ICMP report): batches work.
-            if unsupported(&e) {
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    /// An error that means `recvmmsg` itself does not work here.
-    pub fn unsupported(e: &io::Error) -> bool {
-        matches!(
-            e.raw_os_error(),
-            Some(libc::ENOSYS | libc::EPERM | libc::EOPNOTSUPP | libc::EINVAL)
-        )
-    }
-
-    /// One datagram; its length on the wire, even when `buffer` cut it (`MSG_TRUNC`).
-    pub fn receive_one(socket: &UdpSocket, buffer: &mut [u8]) -> io::Result<usize> {
-        // SAFETY: `buffer` is valid for its length.
-        let length = unsafe {
-            libc::recv(
-                socket.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                libc::MSG_TRUNC,
-            )
-        };
-        if length < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(length as usize)
     }
 }
 
@@ -701,9 +538,15 @@ impl Pinger {
             .name(name.into())
             .spawn(move || {
                 let mut count = 0u32;
+                let mut connected = socket.peer_addr().is_ok();
                 loop {
                     count = count.wrapping_add(1);
-                    let _ = socket.send_to(&ping_datagram(payload, count), target);
+                    let datagram = ping_datagram(payload, count);
+                    let _ = if connected {
+                        socket.send(&datagram)
+                    } else {
+                        socket.send_to(&datagram, target)
+                    };
                     let state = signal.state.lock().unwrap_or_else(|p| p.into_inner());
                     let (mut state, _) = signal
                         .wake
@@ -716,6 +559,7 @@ impl Pinger {
                     }
                     state.now = false;
                     if let Some(next) = state.next.take() {
+                        connected = next.peer_addr().is_ok();
                         socket = next;
                     }
                 }
@@ -753,497 +597,4 @@ impl Drop for Pinger {
 mod receive_bench;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn private_ranges_match_the_c() {
-        for private in ["10.1.2.3", "172.31.0.1", "192.168.1.1", "169.254.0.5"] {
-            assert!(is_private(private.parse().unwrap()), "{private}");
-        }
-        for public in ["8.8.8.8", "172.32.0.1", "100.64.0.1", "127.0.0.1"] {
-            assert!(!is_private(public.parse().unwrap()), "{public}");
-        }
-        for private in ["fe80::1", "fec0::1", "fd00::1", "fc12::1"] {
-            assert!(is_private(private.parse().unwrap()), "{private}");
-        }
-        for public in ["2001:db8::1", "::1", "fe00::1"] {
-            assert!(!is_private(public.parse().unwrap()), "{public}");
-        }
-    }
-
-    #[test]
-    fn nat64_prefixes_are_recognized() {
-        let well_known: Ipv6Addr = "64:ff9b::c000:aa".parse().unwrap();
-        assert!(is_nat64_with(
-            &"64:ff9b::808:808".parse().unwrap(),
-            &[well_known]
-        ));
-        assert!(!is_nat64_with(
-            &"2001:db8::808:808".parse().unwrap(),
-            &[well_known]
-        ));
-        // A /64 prefix: the IPv4 address sits after the reserved byte 8.
-        let slash64: Ipv6Addr = "2001:db8:1:2:c0:0:aa00:0".parse().unwrap();
-        assert!(is_nat64_with(
-            &"2001:db8:1:2:0808:0808::".parse().unwrap(),
-            &[slash64]
-        ));
-        assert!(!is_nat64_with(&"64:ff9b::808:808".parse().unwrap(), &[]));
-    }
-
-    #[test]
-    fn pings_carry_the_payload_and_a_sequence() {
-        let ping = ping_datagram(Some(*b"0123456789abcdef"), 2);
-        assert_eq!(&ping[..16], b"0123456789abcdef");
-        assert_eq!(&ping[16..], &[0, 0, 0, 2]);
-        assert_eq!(ping_datagram(None, 1), b"PING");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn media_sockets_are_bound_with_their_priority() {
-        use crate::priority::tests::read_priority;
-        let bind = |qos, network_priority| {
-            bind_udp(
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                0,
-                qos,
-                network_priority,
-                |_| {},
-            )
-            .unwrap()
-        };
-        for network_priority in [false, true] {
-            assert_eq!(read_priority(&bind(Qos::Video, network_priority)), 5);
-            // The audio class is the microphone's too.
-            assert_eq!(read_priority(&bind(Qos::Audio, network_priority)), 6);
-        }
-        assert_eq!(read_priority(&bind(Qos::BestEffort, false)), 0);
-        assert_eq!(read_priority(&bind(Qos::BestEffort, true)), 6);
-    }
-
-    // Moonlight V+'s DSCP marking, and the priority it must not reset (IP_TOS does on Linux).
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn media_sockets_are_marked_and_keep_their_priority() {
-        use crate::priority::tests::{read_option, read_priority};
-        let bind = |qos| bind_udp((Ipv4Addr::LOCALHOST, 0).into(), 0, qos, false, |_| {}).unwrap();
-        let audio = bind(Qos::Audio);
-        assert_eq!(read_option(&audio, libc::IPPROTO_IP, libc::IP_TOS), 0xB8);
-        assert_eq!(read_priority(&audio), 6);
-        let video = bind(Qos::Video);
-        assert_eq!(read_option(&video, libc::IPPROTO_IP, libc::IP_TOS), 0x88);
-        assert_eq!(read_priority(&video), 5);
-        let plain = bind(Qos::BestEffort);
-        assert_eq!(read_option(&plain, libc::IPPROTO_IP, libc::IP_TOS), 0);
-    }
-
-    #[test]
-    fn a_pinger_survives_a_closed_port_and_stops_without_waiting_out_the_interval() {
-        // Nothing listens: on loopback the sends draw ICMP port unreachable.
-        let target = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut pinger = Pinger::start("TestPing", &socket, target, None).unwrap();
-        std::thread::sleep(PING_INTERVAL + Duration::from_millis(200));
-        assert!(!pinger.thread.as_ref().unwrap().is_finished());
-        let stopping = std::time::Instant::now();
-        pinger.stop();
-        assert!(stopping.elapsed() < PING_INTERVAL, "stop waited for the next ping");
-        assert!(pinger.thread.is_none());
-    }
-
-    #[test]
-    fn a_rebound_pinger_pings_from_the_new_socket_at_once_and_counts_on() {
-        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
-        host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let old = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let new = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let payload = Some(*b"0123456789abcdef");
-        let mut pinger =
-            Pinger::start("TestPing", &old, host.local_addr().unwrap(), payload).unwrap();
-        let mut buffer = [0u8; 64];
-        let (n, from) = host.recv_from(&mut buffer).unwrap();
-        assert_eq!(from, old.local_addr().unwrap());
-        assert_eq!(&buffer[..n], ping_datagram(payload, 1));
-        let rebinding = std::time::Instant::now();
-        pinger.handle().rebind(new.try_clone().unwrap());
-        let (n, from) = host.recv_from(&mut buffer).unwrap();
-        assert!(
-            rebinding.elapsed() < PING_INTERVAL,
-            "the rebound pinger waited for its interval"
-        );
-        assert_eq!(from, new.local_addr().unwrap());
-        assert_eq!(&buffer[..n], ping_datagram(payload, 2));
-        pinger.stop();
-    }
-
-    #[test]
-    fn a_failed_receive_waits_a_while_for_the_next_socket_then_gives_up() {
-        let stop = AtomicBool::new(false);
-        let next = Arc::new(NextSocket::default());
-        // The rebind comes after the failure: the wait gets its socket when it is set.
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let address = socket.local_addr().unwrap();
-        let setter = {
-            let next = next.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                next.set(socket);
-            })
-        };
-        let waiting = Instant::now();
-        let moved = next.wait(REBIND_WAIT, &stop).expect("the socket set meanwhile");
-        assert_eq!(moved.local_addr().unwrap(), address);
-        assert!(waiting.elapsed() < REBIND_WAIT, "waited out the timeout");
-        setter.join().unwrap();
-        // No rebind: about REBIND_WAIT, not forever.
-        let waiting = Instant::now();
-        assert!(next.wait(REBIND_WAIT, &stop).is_none());
-        let waited = waiting.elapsed();
-        assert!(waited >= REBIND_WAIT && waited < 2 * REBIND_WAIT, "{waited:?}");
-        // A stopping session does not wait.
-        stop.store(true, Ordering::Release);
-        let waiting = Instant::now();
-        assert!(next.wait(REBIND_WAIT, &stop).is_none());
-        assert!(waiting.elapsed() < UDP_RECV_POLL_TIMEOUT * 2);
-    }
-
-    #[test]
-    fn a_port_rewrite_keeps_the_ipv6_scope() {
-        let scoped = SocketAddr::V6(std::net::SocketAddrV6::new(
-            "fe80::1".parse().unwrap(),
-            48010,
-            0,
-            7,
-        ));
-        let SocketAddr::V6(rewritten) = with_port(scoped, 47999) else {
-            panic!("an IPv6 address stays IPv6");
-        };
-        assert_eq!(rewritten.port(), 47999);
-        assert_eq!(rewritten.scope_id(), 7);
-    }
-
-    #[test]
-    fn the_local_address_toward_ipv6_loopback_is_ipv6() {
-        let Ok(probe) = UdpSocket::bind("[::1]:0") else {
-            eprintln!("skipped: no IPv6 loopback");
-            return;
-        };
-        let local = local_address_toward(probe.local_addr().unwrap()).unwrap();
-        assert_eq!(local, "[::1]:0".parse().unwrap());
-        bind_udp(local, 0, Qos::BestEffort, false, |_| {}).unwrap();
-    }
-
-    /// nightjar#38: a link-local host only works with its scope, through the connect to it
-    /// and the binds after.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_link_local_host_keeps_its_scope() {
-        let Some(local) = link_local_address() else {
-            eprintln!("skipped: no link-local IPv6 interface");
-            return;
-        };
-        // Our own address stands in for the host on the same link.
-        let host = UdpSocket::bind(local).unwrap();
-        let toward = local_address_toward(host.local_addr().unwrap()).unwrap();
-        let SocketAddr::V6(v6) = toward else {
-            panic!("{toward} is not IPv6");
-        };
-        assert_eq!(v6.scope_id(), local.scope_id());
-        let socket = bind_udp(toward, 0, Qos::BestEffort, false, |_| {}).unwrap();
-        socket
-            .send_to(b"hello", host.local_addr().unwrap())
-            .unwrap();
-    }
-
-    /// A usable link-local IPv6 address of this machine with its scope, from
-    /// /proc/net/if_inet6 (address, interface index, prefix, scope, flags, name).
-    #[cfg(target_os = "linux")]
-    fn link_local_address() -> Option<std::net::SocketAddrV6> {
-        // IFA_F_DADFAILED and IFA_F_TENTATIVE: not bindable.
-        const UNUSABLE: u32 = 0x08 | 0x40;
-        let table = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
-        table.lines().find_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let address = Ipv6Addr::from(u128::from_str_radix(fields.first()?, 16).ok()?);
-            let index = u32::from_str_radix(fields.get(1)?, 16).ok()?;
-            let flags = u32::from_str_radix(fields.get(4)?, 16).ok()?;
-            (address.segments()[0] & 0xffc0 == 0xfe80 && flags & UNUSABLE == 0)
-                .then(|| std::net::SocketAddrV6::new(address, 0, 0, index))
-        })
-    }
-
-    #[test]
-    fn the_granted_receive_buffer_is_read_back() {
-        let asked = 1 << 20;
-        let bind = |size| {
-            bind_udp_sized(
-                (Ipv4Addr::LOCALHOST, 0).into(),
-                size,
-                Qos::BestEffort,
-                false,
-                |m: &str| panic!("{m}"),
-            )
-            .unwrap()
-            .1
-        };
-        let buffer = bind(asked).expect("a size was asked for");
-        assert_eq!(buffer.asked, asked);
-        // Linux grants up to net.core.rmem_max, silently; Windows what was asked.
-        #[cfg(target_os = "linux")]
-        let expected = std::fs::read_to_string("/proc/sys/net/core/rmem_max")
-            .unwrap()
-            .trim()
-            .parse::<usize>()
-            .unwrap()
-            .min(asked);
-        #[cfg(not(target_os = "linux"))]
-        let expected = asked;
-        assert_eq!(buffer.granted, expected);
-        assert_eq!(bind(0), None, "the default is not read");
-    }
-
-    #[test]
-    fn a_short_receive_buffer_says_how_much_and_how_to_raise_it() {
-        let full = ReceiveBuffer {
-            asked: 4 << 20,
-            granted: 4 << 20,
-        };
-        assert!(!full.short());
-        assert_eq!(full.describe("Video"), "Video receive buffer: 4096 KiB, as asked");
-        let capped = ReceiveBuffer {
-            asked: 4 << 20,
-            granted: 212_992,
-        };
-        assert!(capped.short());
-        let text = capped.describe("Video");
-        assert!(
-            text.starts_with("Video receive buffer: the system granted 208 KiB of the 4096 KiB asked"),
-            "{text}"
-        );
-        assert_eq!(
-            text.contains("sudo sysctl -w net.core.rmem_max=4194304"),
-            cfg!(any(target_os = "linux", target_os = "android")),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn receive_times_out_without_data() {
-        let socket = bind_udp(
-            (Ipv4Addr::LOCALHOST, 0).into(),
-            1 << 20,
-            Qos::BestEffort,
-            false,
-            |_| {},
-        )
-        .unwrap();
-        let mut buffer = [0u8; 64];
-        assert!(receive(&socket, &mut buffer).unwrap().is_none());
-        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-        sender
-            .send_to(b"hello", socket.local_addr().unwrap())
-            .unwrap();
-        assert_eq!(receive(&socket, &mut buffer).unwrap(), Some(5));
-    }
-
-    /// A loopback media socket with a receive buffer that holds every test datagram.
-    fn media_socket() -> UdpSocket {
-        bind_udp((Ipv4Addr::LOCALHOST, 0).into(), 1 << 20, Qos::Video, false, |_| {}).unwrap()
-    }
-
-    /// `count` datagrams of `size` bytes, the last one `last` bytes, each starting with its
-    /// sequence number, sent to `to`.
-    fn send_numbered(to: &UdpSocket, count: u16, size: usize, last: usize) -> Vec<Vec<u8>> {
-        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let datagrams: Vec<Vec<u8>> = (0..count)
-            .map(|n| {
-                let length = if n + 1 == count { last } else { size };
-                let mut datagram: Vec<u8> = (0..length).map(|i| (i as u8) ^ (n as u8)).collect();
-                datagram[..2].copy_from_slice(&n.to_be_bytes());
-                datagram
-            })
-            .collect();
-        for datagram in &datagrams {
-            sender.send_to(datagram, to.local_addr().unwrap()).unwrap();
-        }
-        datagrams
-    }
-
-    /// Receives until `expected` datagrams came: them and the count of each receive.
-    fn receive_all(
-        batch: &mut BatchReceiver,
-        socket: &UdpSocket,
-        expected: usize,
-    ) -> (Vec<Vec<u8>>, Vec<usize>) {
-        let mut received = Vec::new();
-        let mut counts = Vec::new();
-        while received.len() < expected {
-            let count = batch.receive(socket).unwrap();
-            assert_ne!(count, 0, "timed out after {} datagrams", received.len());
-            for i in 0..count {
-                assert_eq!(batch.length(i), batch.datagram(i).len());
-                received.push(batch.datagram(i).to_vec());
-            }
-            counts.push(count);
-        }
-        (received, counts)
-    }
-
-    #[test]
-    fn a_batch_delivers_every_queued_datagram_in_order() {
-        let socket = media_socket();
-        let mut batch = BatchReceiver::new(&socket, 1500);
-        assert!(batch.take_fallback().is_none());
-        // More than a batch, all queued before the first receive, the last one short.
-        let sent = send_numbered(&socket, RECEIVE_BATCH as u16 * 2 + 5, 1392, 77);
-        let (received, counts) = receive_all(&mut batch, &socket, sent.len());
-        assert_eq!(received, sent);
-        assert!(counts.iter().all(|&count| count <= RECEIVE_BATCH), "{counts:?}");
-        if cfg!(any(target_os = "linux", target_os = "android")) {
-            assert!(batch.batched());
-            // Not necessarily all in the first call: under load the kernel may queue them late.
-            assert!(counts.iter().any(|&count| count > 1), "{counts:?}");
-        } else {
-            assert!(!batch.batched());
-            assert!(counts.iter().all(|&count| count == 1), "{counts:?}");
-        }
-        assert_eq!(batch.receive(&socket).unwrap(), 0, "then the poll timeout");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn a_kernel_without_batches_takes_one_datagram_per_call() {
-        let socket = media_socket();
-        mmsg::REFUSED.set(true);
-        let mut batch = BatchReceiver::new(&socket, 1500);
-        assert!(!batch.batched());
-        let refusal = batch.take_fallback().expect("the refusal");
-        assert_eq!(refusal.raw_os_error(), Some(libc::ENOSYS));
-        let sent = send_numbered(&socket, 5, 1392, 10);
-        let (received, counts) = receive_all(&mut batch, &socket, sent.len());
-        mmsg::REFUSED.set(false);
-        assert_eq!(received, sent);
-        assert_eq!(counts, [1; 5]);
-        assert!(batch.take_fallback().is_none(), "reported once");
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn a_refusal_mid_stream_is_reported_once_and_receives_go_on_one_at_a_time() {
-        let socket = media_socket();
-        let mut batch = BatchReceiver::new(&socket, 1500);
-        assert!(batch.batched());
-        let sent = send_numbered(&socket, 3, 1392, 10);
-        assert_eq!(receive_all(&mut batch, &socket, sent.len()).0, sent);
-        assert!(batch.take_fallback().is_none());
-        mmsg::REFUSED.set(true);
-        // Reported after the receive that met it, even when that one then timed out.
-        assert_eq!(batch.receive(&socket).unwrap(), 0);
-        let refusal = batch.take_fallback().expect("the refusal");
-        assert_eq!(refusal.raw_os_error(), Some(libc::ENOSYS));
-        assert!(!batch.batched());
-        let sent = send_numbered(&socket, 4, 1392, 10);
-        let (received, counts) = receive_all(&mut batch, &socket, sent.len());
-        mmsg::REFUSED.set(false);
-        assert_eq!(received, sent);
-        assert_eq!(counts, [1; 4]);
-        assert!(batch.take_fallback().is_none(), "reported once");
-    }
-
-    #[test]
-    fn without_batches_every_datagram_comes_in_a_call_of_its_own() {
-        let socket = media_socket();
-        let mut batch = BatchReceiver::unbatched(&socket, 1500);
-        assert!(!batch.batched());
-        let sent = send_numbered(&socket, 10, 1392, 3);
-        let (received, counts) = receive_all(&mut batch, &socket, sent.len());
-        assert_eq!(received, sent);
-        assert_eq!(counts, [1; 10]);
-        assert_eq!(batch.receive(&socket).unwrap(), 0);
-    }
-
-    #[test]
-    fn a_datagram_is_delivered_without_waiting_for_more() {
-        for batched in [true, false] {
-            let socket = media_socket();
-            // A receive that waited to fill its batch would wait this long.
-            socket.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-            let address = socket.local_addr().unwrap();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let receiver = std::thread::spawn(move || {
-                let mut batch = if batched {
-                    BatchReceiver::new(&socket, 1500)
-                } else {
-                    BatchReceiver::unbatched(&socket, 1500)
-                };
-                tx.send(()).unwrap();
-                let count = batch.receive(&socket).unwrap();
-                (count, batch.datagram(0).to_vec())
-            });
-            rx.recv().unwrap();
-            // The receiver is about to block, or already blocked: one datagram, then nothing.
-            std::thread::sleep(Duration::from_millis(50));
-            UdpSocket::bind("127.0.0.1:0")
-                .unwrap()
-                .send_to(b"alone", address)
-                .unwrap();
-            let waiting = Instant::now();
-            while !receiver.is_finished() {
-                assert!(waiting.elapsed() < Duration::from_secs(10), "the receive waited for more");
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            assert_eq!(receiver.join().unwrap(), (1, b"alone".to_vec()));
-        }
-    }
-
-    #[test]
-    fn a_long_datagram_counts_in_full() {
-        let socket = media_socket();
-        let mut batch = BatchReceiver::new(&socket, 100);
-        send_numbered(&socket, 2, 1000, 50);
-        let mut seen = Vec::new();
-        while seen.len() < 2 {
-            let count = batch.receive(&socket).unwrap();
-            assert_ne!(count, 0);
-            seen.extend((0..count).map(|i| (batch.length(i), batch.datagram(i).len())));
-        }
-        // Batches cut it to the reader's maximum (rounded up to the slot); elsewhere it is
-        // read whole.
-        let cut = if batch.batched() { 128 } else { 1000 };
-        assert_eq!(seen, [(1000, cut), (50, 50)]);
-        let mut fallback = BatchReceiver::unbatched(&socket, 100);
-        send_numbered(&socket, 1, 1000, 1000);
-        assert_eq!(fallback.receive(&socket).unwrap(), 1);
-        assert_eq!(fallback.length(0), 1000);
-    }
-
-    #[test]
-    fn a_batch_skips_icmp_reports() {
-        // Connected to a closed port, a send draws an ICMP port unreachable, which the next
-        // receive reports as an error.
-        let refused = || {
-            let socket = media_socket();
-            let closed = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-            socket.connect(closed).unwrap();
-            socket
-        };
-        let control = refused();
-        control.send(b"ping").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let error = control.recv(&mut [0; 16]).expect_err("an ICMP report");
-        assert!(matches!(failure(error), Failure::Retry));
-        for batched in [true, false] {
-            let socket = refused();
-            let mut batch = if batched {
-                BatchReceiver::new(&socket, 1500)
-            } else {
-                BatchReceiver::unbatched(&socket, 1500)
-            };
-            socket.send(b"ping").unwrap();
-            std::thread::sleep(Duration::from_millis(50));
-            assert_eq!(batch.receive(&socket).unwrap(), 0, "batched {batched}");
-        }
-    }
-}
+mod tests;

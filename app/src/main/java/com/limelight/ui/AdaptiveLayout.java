@@ -4,10 +4,13 @@ import android.app.Activity;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Build;
+import android.view.RoundedCorner;
 import android.view.View;
+import android.view.WindowInsets;
 
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
+import androidx.annotation.RequiresApi;
 import androidx.core.util.Consumer;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -26,6 +29,11 @@ import androidx.window.layout.WindowLayoutInfo;
 import com.limelight.R;
 
 public final class AdaptiveLayout {
+    /** Listener registered on the stream root to receive safe-area padding updates immediately. */
+    public interface SafeInsetsListener {
+        void onSafeInsetsChanged(int left, int top, int right, int bottom);
+    }
+
     private final Activity activity;
     private final View root;
     private final boolean streaming;
@@ -142,7 +150,7 @@ public final class AdaptiveLayout {
 
     private void update() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity.isInPictureInPictureMode()) {
-            root.setPadding(0, 0, 0, 0);
+            setRootPadding(0, 0, 0, 0);
             return;
         }
         // The TV margin is the screen's: a screen that is compact on a TV keeps it at the app's size.
@@ -164,6 +172,9 @@ public final class AdaptiveLayout {
             types = ((StreamWindow) activity).usesFullDisplayForVideo() ? 0 : WindowInsetsCompat.Type.displayCutout();
         }
         Insets insets = windowInsets.getInsets(types);
+        if (types == WindowInsetsCompat.Type.displayCutout() && ((StreamWindow) activity).keepsCornersClear()) {
+            insets = safeFitArea(insets);
+        }
         if (!handleSystemInsets) {
             // Material accounts for system bars, but a landscape camera cutout may extend farther.
             @SuppressWarnings("deprecation") int materialTop = windowInsets.getSystemWindowInsetTop();
@@ -171,8 +182,13 @@ public final class AdaptiveLayout {
                     windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()), materialTop);
         }
         int margin = television && !streaming ? Math.round(24 * density) : 0;
-        // A focused card scales up and draws its outline past its frame: let it use the margin, not be cut by it.
-        if (margin > 0 && root instanceof android.view.ViewGroup) ((android.view.ViewGroup) root).setClipToPadding(false);
+        // A focused card scales up and draws its outline past its frame, and a shifted/zoomed stream picture or
+        // local cursor can enter the Safe fit / cutout margin: let them draw there instead of clipping at padding.
+        if ((margin > 0 || streaming) && root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            group.setClipToPadding(false);
+            if (streaming) group.setClipChildren(false);
+        }
         int width = root.getWidth();
         int height = root.getHeight();
         // A screen with glass runs edge to edge: its host lays the chrome and lists out in the safe area.
@@ -185,7 +201,7 @@ public final class AdaptiveLayout {
         }
         if (fold == null || width == 0 || height == 0) {
             // The safe area alone needs no frame, so the first inset dispatch already gets it right.
-            root.setPadding(insets.left + margin, insets.top + margin, insets.right + margin, insets.bottom + margin);
+            setRootPadding(insets.left + margin, insets.top + margin, insets.right + margin, insets.bottom + margin);
             return;
         }
         Rect available = new Rect(insets.left + margin, insets.top + margin,
@@ -198,7 +214,91 @@ public final class AdaptiveLayout {
         hinge.offset(windowOrigin[0] - origin[0], windowOrigin[1] - origin[1]);
         Rect pane = usablePane(available, hinge, fold.getOrientation() == FoldingFeature.Orientation.VERTICAL,
                 ViewCompat.getLayoutDirection(root) == ViewCompat.LAYOUT_DIRECTION_RTL);
-        root.setPadding(pane.left, pane.top, width - pane.right, height - pane.bottom);
+        setRootPadding(pane.left, pane.top, width - pane.right, height - pane.bottom);
+    }
+
+    private void setRootPadding(int left, int top, int right, int bottom) {
+        root.setPadding(left, top, right, bottom);
+        if (!streaming) return;
+        expandTouchSurface(root, root.findViewById(R.id.backgroundTouchView));
+        if (root instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child instanceof GameTouchControls) {
+                    expandTouchSurface(root, child);
+                    ((GameTouchControls) child).setSafeInsets(left, top, right, bottom);
+                }
+            }
+        }
+        if (activity instanceof StreamWindow) {
+            ((StreamWindow) activity).onSafeAreaChanged(left, top, right, bottom);
+        }
+        Object observer = root.getTag(R.id.pad_safe_insets_observer);
+        if (observer instanceof SafeInsetsListener) {
+            ((SafeInsetsListener) observer).onSafeInsetsChanged(left, top, right, bottom);
+        }
+    }
+
+    /**
+     * Expands a full-frame touch target (backgroundTouchView or GameTouchControls) across root's
+     * Safe Fit / cutout / hinge padding with top|left gravity so asymmetric insets always land at
+     * [0, 0, root.getWidth(), root.getHeight()] and touches on a shifted or zoomed StreamView arrive
+     * on one unsplit view.
+     */
+    public static void expandTouchSurface(View root, View target) {
+        if (root == null || target == null) return;
+        if (!(target.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams)) return;
+        android.view.ViewGroup.MarginLayoutParams lp = (android.view.ViewGroup.MarginLayoutParams) target.getLayoutParams();
+        int left = -root.getPaddingLeft();
+        int top = -root.getPaddingTop();
+        int right = -root.getPaddingRight();
+        int bottom = -root.getPaddingBottom();
+        boolean gravityChanged = false;
+        if (lp instanceof android.widget.FrameLayout.LayoutParams) {
+            android.widget.FrameLayout.LayoutParams flp = (android.widget.FrameLayout.LayoutParams) lp;
+            int wanted = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+            if (flp.gravity != wanted) {
+                flp.gravity = wanted;
+                gravityChanged = true;
+            }
+        }
+        if (gravityChanged || lp.leftMargin != left || lp.topMargin != top
+                || lp.rightMargin != right || lp.bottomMargin != bottom) {
+            lp.setMargins(left, top, right, bottom);
+            target.setLayoutParams(lp);
+        }
+    }
+
+    /**
+     * Safe fit: the cutout's insets widened to keep the picture's corners on the lit panel inside
+     * rounded screen corners (reported from Android 12) and clear of the swipe-home strip.
+     */
+    private Insets safeFitArea(Insets cutout) {
+        int tl = 0, tr = 0, br = 0, bl = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            WindowInsets platform = windowInsets.toWindowInsets();
+            if (platform != null) {
+                tl = cornerRadius(platform, RoundedCorner.POSITION_TOP_LEFT);
+                tr = cornerRadius(platform, RoundedCorner.POSITION_TOP_RIGHT);
+                br = cornerRadius(platform, RoundedCorner.POSITION_BOTTOM_RIGHT);
+                bl = cornerRadius(platform, RoundedCorner.POSITION_BOTTOM_LEFT);
+            }
+        }
+        return safeFitArea(cutout, windowInsets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()), tl, tr, br, bl);
+    }
+
+    static Insets safeFitArea(Insets cutout, Insets gestures, int tl, int tr, int br, int bl) {
+        return Insets.of(Math.max(gestures.left, SafeAreaPolicy.edgeInset(cutout.left, tl, bl)),
+                Math.max(gestures.top, SafeAreaPolicy.edgeInset(cutout.top, tl, tr)),
+                Math.max(gestures.right, SafeAreaPolicy.edgeInset(cutout.right, tr, br)),
+                Math.max(gestures.bottom, SafeAreaPolicy.edgeInset(cutout.bottom, bl, br)));
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private static int cornerRadius(WindowInsets insets, int position) {
+        RoundedCorner corner = insets.getRoundedCorner(position);
+        return corner == null ? 0 : corner.getRadius();
     }
 
     /**

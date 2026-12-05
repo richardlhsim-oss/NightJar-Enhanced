@@ -1,8 +1,8 @@
 <resources>
-    <string name="gpu_driver_title">Snapdragon-GPU-Treiber</string>
+    <string name="gpu_driver_title">Eigener GPU-Treiber</string>
     <string name="gpu_driver_system">System-GPU-Treiber</string>
-    <string name="gpu_driver_explanation">PyroWave kann ein Adreno-Treiber-ZIP mit meta.json und arm64-Bibliotheken verwenden. Wähle ein vertrauenswürdiges Paket, das deine GPU und Android-Version unterstützt. Änderungen gelten ab dem nächsten Stream und nur für diese App. Schlägt das Laden fehl, wird der Systemtreiber verwendet. Nach einem Absturz mit einem eigenen Treiber wird beim nächsten Start wieder der Systemtreiber verwendet. Kompatibilität und Leistung hängen vom Gerät und Treiber ab.</string>
-    <string name="gpu_driver_unsupported">Eigene Treiber benötigen Android 10 oder neuer, eine 64-Bit-arm64-App und eine Adreno-GPU. Dieses Gerät verwendet den System-GPU-Treiber.</string>
+    <string name="gpu_driver_explanation">Lädt ein benutzerdefiniertes Adreno- oder Mali-(MediaTek)-Vulkan-Treiber-ZIP (mit meta.json und arm64-Bibliotheken) für PyroWave und Vulkan-Rendering. Nutze nur vertrauenswürdige Pakete passend zu deiner GPU und Android-Version. Gilt ab dem nächsten Stream nur für Nightjar und fällt nach einem Ladefehler oder Absturz auf den Systemtreiber zurück.</string>
+    <string name="gpu_driver_unsupported">Eigene Treiber benötigen Android 10 oder neuer, eine 64-Bit-arm64-App und eine Adreno- oder Mali-(MediaTek)-GPU. Dieses Gerät verwendet den System-GPU-Treiber.</string>
     <string name="gpu_driver_system_fallback">Nach einem Fehler mit einem eigenen Treiber wird der System-GPU-Treiber verwendet.</string>
     <string name="gpu_driver_import">Treiber-ZIP importieren</string>
     <string name="gpu_driver_no_picker">Installiere eine Dateiauswahl, um ein Treiber-ZIP zu importieren.</string>
@@ -11,4 +11,12 @@
     <string name="gpu_driver_imported">Importiert und ausgewählt: %1$s</string>
     <string name="gpu_driver_working">Treiber wird geprüft…</string>
     <string name="gpu_driver_error">Treiberaktion fehlgeschlagen: %1$s</string>
+    <string name="gpu_driver_failed_open">Eigener Treiber fehlgeschlagen: Android hat Nightjar das Laden nicht erlaubt. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_load">Eigener Treiber fehlgeschlagen: Seine Bibliothek ließ sich auf diesem Gerät nicht laden, oft weil sie eine Bibliothek braucht, die dieser Android-Version fehlt. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_start">Eigener Treiber fehlgeschlagen: Er wurde geladen, hat Vulkan auf diesem Gerät aber nicht gestartet. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_no_gpu">Eigener Treiber fehlgeschlagen: Er wurde geladen, fand auf diesem Gerät aber keine GPU, die er unterstützt. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_not_vulkan">Eigener Treiber fehlgeschlagen: Seine Bibliothek ist kein Android-Vulkan-Treiber und ist vielleicht für ein anderes System gebaut. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_features">Eigener Treiber fehlgeschlagen: Er läuft auf dieser GPU, aber ihm fehlen Funktionen, die PyroWave braucht. Der System-GPU-Treiber wird verwendet.</string>
+    <string name="gpu_driver_failed_hdr">Eigener Treiber fehlgeschlagen: Er hat keine HDR-Ausgabe für PyroWave. Der System-GPU-Treiber wird verwendet; ein SDR-Stream kann den eigenen Treiber weiter nutzen.</string>
+    <string name="gpu_driver_failed_stream">Eigener Treiber fehlgeschlagen: Er hat die Prüfung bestanden, den Stream aber nicht gestartet. Der System-GPU-Treiber wird verwendet.</string>
 </resources>

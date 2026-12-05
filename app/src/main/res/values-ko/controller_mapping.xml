@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">컨트롤러 버튼</string>
-    <string name="controller_mapping_summary">컨트롤러 모델별로 버튼 다시 매핑</string>
+    <string name="controller_mapping_title">버튼 리매핑</string>
+    <string name="controller_mapping_summary">버튼과 스틱을 다시 매핑하거나, 게임에 버튼 아이콘이 잘못 표시될 때 PC에 보고되는 컨트롤러 유형을 변경합니다.</string>
     <string name="controller_mapping_intro">“버튼 매핑”을 탭한 후 다시 매핑할 컨트롤러 버튼을 누르세요.\n변경 사항은 다음 스트림부터 적용됩니다.</string>
     <string name="controller_mapping_waiting">컨트롤러를 연결한 후 “버튼 매핑”을 탭하세요.</string>
     <string name="controller_mapping_unnamed">컨트롤러</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">연결 유형</string>
     <string name="controller_connect_as_automatic">자동</string>
     <string name="controller_connect_as_xbox_summary">Xbox (모션 센서 및 터치패드 없음)</string>
-    <string name="pc_tap_to_pair">%1$s\n탭하여 페어링</string>
+    <string name="controller_button_scan">추가 버튼 %1$s</string>
 </resources>

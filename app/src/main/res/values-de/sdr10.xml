@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_enable_sdr10">10-Bit-Farbe (SDR)</string>
-    <string name="summary_enable_sdr10">Streamt SDR in 10-Bit-HEVC oder -AV1, um Farbbänder zu verringern. Braucht einen Main10-Decoder auf diesem Gerät; das Display des PCs muss auf SDR stehen.</string>
+    <string name="title_enable_sdr10">10-Bit-SDR-Farbe</string>
+    <string name="summary_enable_sdr10">Überträgt SDR-Video in 10 Bit für sanftere Farbverläufe ohne Streifenbildung. Erfordert HEVC oder AV1 sowie PC-Unterstützung.</string>
     <string name="startup_sdr10_not_accepted">Dieser PC hat 10 Bit nicht angenommen, der Stream läuft mit 8 Bit.</string>
     <string name="stream_sdr10_host_hdr">Der PC sendet HDR. Stelle sein Display für 10-Bit-SDR auf SDR um.</string>
     <string name="stream_sdr10_unavailable">10-Bit-SDR wird nicht verwendet, der Stream läuft mit 8 Bit: %1$s</string>

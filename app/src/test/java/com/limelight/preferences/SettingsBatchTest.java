@@ -9,6 +9,7 @@ import android.preference.PreferenceScreen;
 import android.preference.SwitchPreference;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -18,6 +19,7 @@ import org.robolectric.annotation.Config;
 
 import static com.limelight.preferences.SettingsStructureTest.open;
 import static org.junit.Assert.*;
+import com.limelight.binding.video.DisplayFrameRatePolicy;
 
 /** The settings simplification batch: what shows, what greys, and which keys the merged controls write. */
 @RunWith(org.robolectric.RobolectricTestRunner.class)
@@ -29,9 +31,15 @@ public class SettingsBatchTest {
         return PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
     }
 
+    @Before
+    public void aScreenWithArr() {
+        DisplayFrameRatePolicy.vrrOfferedOverride = true;
+    }
+
     @After
     public void clear() {
         prefs().edit().clear().commit();
+        DisplayFrameRatePolicy.vrrOfferedOverride = null;
     }
 
     private static PreferenceScreen section(ActivityController<StreamSettings> controller, String section) {
@@ -49,18 +57,25 @@ public class SettingsBatchTest {
     // Frame pacing and its neighbours
 
     @Test
+    public void fractionalVsyncAppliesOnlyWherePacingUsesIt() {
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        SharedPreferences p = prefs();
+        p.edit().clear().commit();
+        assertTrue("Lowest latency, the default", SettingRules.fractionalVsyncApplies(app, p));
+        // Balanced shows a stream at a half to a quarter of the refresh at that cadence already.
+        for (String pacing : new String[] {"balanced", "cap-fps", "smoothness"}) {
+            p.edit().putString("frame_pacing", pacing).commit();
+            assertFalse(pacing, SettingRules.fractionalVsyncApplies(app, p));
+        }
+    }
+
+    @Test
     public void ruleFunctionsFollowTheStoredChoices() {
         SharedPreferences p = prefs();
         p.edit().clear().commit();
-        assertTrue(SettingRules.framePacingApplies(p));
-        assertFalse(SettingRules.dropLateFramesApplies(p));
-        p.edit().putString("frame_pacing", "balanced").commit();
-        assertTrue(SettingRules.dropLateFramesApplies(p));
-        p.edit().putBoolean("checkbox_host_frame_times", true).commit();
-        assertFalse(SettingRules.framePacingApplies(p));
-        assertFalse(SettingRules.dropLateFramesApplies(p));
-        p.edit().putBoolean("checkbox_host_frame_times", false).putBoolean("checkbox_vrr", true).commit();
-        assertFalse(SettingRules.framePacingApplies(p));
+        assertTrue(SettingRules.framePacingApplies(RuntimeEnvironment.getApplication(), p));
+        p.edit().putBoolean("checkbox_vrr", true).commit();
+        assertFalse(SettingRules.framePacingApplies(RuntimeEnvironment.getApplication(), p));
         assertFalse(SettingRules.upscalingUsesSharpness(p));
         p.edit().putString("upscaling_mode", "bilinear").commit();
         assertFalse(SettingRules.upscalingUsesSharpness(p));
@@ -71,70 +86,78 @@ public class SettingsBatchTest {
         assertFalse(SettingRules.qualityLimitsApply(p));
         p.edit().putString("adaptive_quality_mode", "balanced").commit();
         assertTrue(SettingRules.qualityLimitsApply(p));
-        // Roaming is on by default with the new engine; mobile data follows roaming.
-        assertTrue(SettingRules.clientRoamingApplies(p));
-        assertTrue(SettingRules.roamingMeteredApplies(p));
-        p.edit().putBoolean("checkbox_client_roaming", false).commit();
-        assertTrue(SettingRules.clientRoamingApplies(p));
-        assertFalse(SettingRules.roamingMeteredApplies(p));
-        p.edit().putBoolean("checkbox_client_roaming", true).putBoolean("checkbox_rust_engine", false).commit();
-        assertFalse(SettingRules.clientRoamingApplies(p));
-        assertFalse(SettingRules.roamingMeteredApplies(p));
-        // Passthrough: the new engine on Android 10 or later.
-        assertFalse(SettingRules.audioPassthroughApplies(p, 29));
-        p.edit().putBoolean("checkbox_rust_engine", true).commit();
-        assertTrue(SettingRules.audioPassthroughApplies(p, 29));
-        assertFalse(SettingRules.audioPassthroughApplies(p, 28));
+        // Passthrough: Android 10 or later.
+        assertTrue(SettingRules.audioPassthroughApplies(29));
+        assertFalse(SettingRules.audioPassthroughApplies(28));
     }
 
     @Test
-    public void framePacingIsGreyedWhileHostFrameTimesOrAdaptiveRefreshReplaceIt() {
+    public void sharperColoredTextWorksWithPyroWave() {
+        SharedPreferences p = prefs();
+        p.edit().clear().commit();
+        assertTrue(SettingRules.sharpColorApplies(p));
+        p.edit().putString("video_format", "forcepyrowave").commit();
+        assertTrue("PyroWave's own 4:4:4 is gated by this setting", SettingRules.sharpColorApplies(p));
+        // Less color banding stays HEVC's and AV1's: PyroWave is 8-bit unless the stream is HDR.
+        assertFalse(SettingRules.sdr10Applies(p));
+        p.edit().putString("video_format", "forceh265").commit();
+        assertTrue(SettingRules.sharpColorApplies(p));
+    }
+
+    @Test
+    public void sharperColoredTextIsShownWithPyroWaveChosen() {
+        prefs().edit().putString("video_format", "forcepyrowave").commit();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen display = section(controller, "display");
-            Preference pacing = display.findPreference("frame_pacing");
-            assertTrue(pacing.isEnabled());
-            prefs().edit().putBoolean("checkbox_host_frame_times", true).commit();
-            assertFalse(pacing.isEnabled());
-            prefs().edit().putBoolean("checkbox_host_frame_times", false).commit();
-            assertTrue(pacing.isEnabled());
-            prefs().edit().putBoolean("checkbox_vrr", true).commit();
-            assertFalse(pacing.isEnabled());
+            PreferenceScreen video = section(controller, "video");
+            assertNotNull(video.findPreference(StreamSettings.SHARP_COLOR_KEY));
+            // The choice reaches the stream settings, which ask for PyroWave 4:4:4 when it is on.
+            prefs().edit().putBoolean("checkbox_yuv444", true).commit();
+            assertTrue(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).enableYuv444);
         }
     }
 
     @Test
-    public void frameDroppingSitsBesideFramePacingAndShowsOnlyWithBalanced() {
+    public void framePacingHidesOnlyWithVariableRefresh() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen display = section(controller, "display");
-            assertNull(display.findPreference("checkbox_drop_late_frames"));
-            prefs().edit().putString("frame_pacing", "balanced").commit();
-            Preference drop = display.findPreference("checkbox_drop_late_frames");
-            assertNotNull(drop);
-            Preference pacing = display.findPreference("frame_pacing");
-            java.util.List<String> keys = SettingsStructureTest.keys(groupOf(display, "frame_pacing"));
-            assertEquals(keys.indexOf("frame_pacing") + 1, keys.indexOf("checkbox_drop_late_frames"));
+            ListPreference pacing = (ListPreference) display.findPreference("frame_pacing");
             assertNotNull(pacing);
-            prefs().edit().putString("frame_pacing", "latency").commit();
-            assertNull(display.findPreference("checkbox_drop_late_frames"));
-            // Hiding it never changes the stored choice, and nothing else shows it.
-            assertTrue(prefs().getBoolean("checkbox_drop_late_frames", true));
-            assertNull(section(controller, "advanced").findPreference("checkbox_drop_late_frames"));
+            // A main row, beside Variable refresh rate.
+            java.util.List<String> keys = SettingsStructureTest.keys(groupOf(display, "frame_pacing"));
+            assertEquals(keys.indexOf("checkbox_vrr") + 1, keys.indexOf("frame_pacing"));
+            assertEquals("latency", pacing.getValue());
+            prefs().edit().putBoolean("checkbox_vrr", true).commit();
+            assertNull(display.findPreference("frame_pacing"));
+            // Hiding it never changes the stored choice.
+            assertEquals("latency", prefs().getString("frame_pacing", "latency"));
+            // Retired switches have no row anywhere.
+            for (String name : StreamSettings.SECTIONS.keySet()) {
+                assertNull(name, section(controller, name).findPreference("checkbox_host_frame_times"));
+                assertNull(name, section(controller, name).findPreference("checkbox_drop_late_frames"));
+            }
         }
     }
 
     @Test
-    public void theContentRateVoteNeedsTheLowerRefreshRateSwitch() {
+    public void lowerRefreshRateIsOneRowOverItsTwoSwitches() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen display = section(controller, "display");
-            Preference vote = display.findPreference("checkbox_content_rate_frame_rate");
-            assertEquals("checkbox_reduce_refresh_rate", vote.getDependency());
-            assertFalse(vote.isEnabled());
-            ((SwitchPreference) display.findPreference("checkbox_reduce_refresh_rate")).setChecked(true);
-            assertTrue(vote.isEnabled());
-            // Adaptive refresh rate no longer decides it.
-            ((SwitchPreference) display.findPreference("checkbox_reduce_refresh_rate")).setChecked(false);
+            assertNull(display.findPreference("checkbox_content_rate_frame_rate"));
+            ListPreference lower = (ListPreference) display.findPreference("checkbox_reduce_refresh_rate");
+            assertEquals("off", lower.getValue());
+            lower.setValue("matched");
+            assertTrue(prefs().getBoolean("checkbox_reduce_refresh_rate", false));
+            assertTrue(prefs().getBoolean("checkbox_content_rate_frame_rate", false));
+            lower.setValue("on");
+            assertFalse(prefs().getBoolean("checkbox_content_rate_frame_rate", true));
+            lower.setValue("matched");
+            lower.setValue("off");
+            assertFalse(prefs().getBoolean("checkbox_reduce_refresh_rate", true));
+            assertTrue("Off keeps the matched choice", prefs().getBoolean("checkbox_content_rate_frame_rate", false));
+            // Variable refresh rate replaces the row.
             ((SwitchPreference) display.findPreference("checkbox_vrr")).setChecked(true);
-            assertFalse(vote.isEnabled());
+            assertNull(display.findPreference("checkbox_reduce_refresh_rate"));
+            assertNull(display.findPreference("checkbox_content_rate_frame_rate"));
         }
     }
 
@@ -176,6 +199,71 @@ public class SettingsBatchTest {
         }
     }
 
+    @Test
+    public void frameRatePickerShowsHelpButtonAndOpensHelpDialog() {
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            FpsPreference fps = (FpsPreference) section(controller, "video").findPreference("list_fps");
+            if (fps.getDialogMessage() == null) {
+                fps.setDialogMessage(RuntimeEnvironment.getApplication().getString(com.limelight.R.string.summary_fps_list));
+            }
+            fps.showDialog(null);
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+            androidx.appcompat.app.AlertDialog picker =
+                    (androidx.appcompat.app.AlertDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            android.widget.Button positive = picker.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE);
+            android.view.ViewGroup bar = (android.view.ViewGroup) positive.getParent();
+            android.widget.Button helpButton = null;
+            String helpText = RuntimeEnvironment.getApplication().getString(com.limelight.R.string.help);
+            for (int i = 0; i < bar.getChildCount(); i++) {
+                android.view.View child = bar.getChildAt(i);
+                if (child instanceof android.widget.Button && helpText.contentEquals(((android.widget.Button) child).getText())) {
+                    helpButton = (android.widget.Button) child;
+                    break;
+                }
+            }
+            assertNotNull("FpsPreference dialog button bar must expose Help button", helpButton);
+            assertTrue(helpButton.performClick());
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+            androidx.appcompat.app.AlertDialog helpDialog =
+                    (androidx.appcompat.app.AlertDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            assertNotSame(picker, helpDialog);
+            assertTrue(helpDialog.isShowing());
+        }
+    }
+
+    @Test
+    public void customFrameRateDialogValidatesPersistsAndRestoresEntryOnReopen() {
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            FpsPreference fps = (FpsPreference) section(controller, "video").findPreference("list_fps");
+            fps.showDialog(null);
+            androidx.appcompat.app.AlertDialog picker =
+                    (androidx.appcompat.app.AlertDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            picker.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).performClick();
+            org.robolectric.shadows.ShadowLooper.idleMainLooper();
+
+            androidx.appcompat.app.AlertDialog editor =
+                    (androidx.appcompat.app.AlertDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog();
+            android.widget.EditText input = editor.findViewById(android.R.id.edit);
+            input.setText("5");
+            editor.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            assertTrue("below 10 FPS stays open", editor.isShowing());
+            input.setText("501");
+            editor.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            assertTrue("above 500 FPS stays open", editor.isShowing());
+
+            input.setText("75");
+            editor.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).performClick();
+            assertFalse(editor.isShowing());
+            assertEquals("75", prefs().getString(PreferenceConfiguration.FPS_PREF_STRING, null));
+            assertEquals(75, PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).fps);
+        }
+        try (ActivityController<StreamSettings> reopened = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            FpsPreference fps = (FpsPreference) section(reopened, "video").findPreference("list_fps");
+            assertEquals("75", fps.getValue());
+            assertTrue("saved custom FPS entry restored on reopen", fps.findIndexOfValue("75") >= 0);
+        }
+    }
+
     private static java.util.List<String> rates(ActivityController<StreamSettings> controller) {
         android.preference.ListPreference fps =
                 (android.preference.ListPreference) section(controller, "video").findPreference("list_fps");
@@ -187,20 +275,21 @@ public class SettingsBatchTest {
     // Automatic stream quality
 
     @Test
-    public void theQualityModeSitsUnderAutomaticBitrateAndItsLimitsShowOnlyWhenOn() {
+    public void theQualityModeSitsWithTheVideoSettingsAndItsLimitsShowOnlyWhenOn() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen video = section(controller, "video");
-            java.util.List<String> keys = SettingsStructureTest.keys(groupOf(video, "checkbox_auto_bitrate"));
-            assertEquals(keys.indexOf("checkbox_auto_bitrate") + 1, keys.indexOf("adaptive_quality_mode"));
-            assertEquals("Lower resolution or frame rate when needed", video.findPreference("adaptive_quality_mode").getTitle().toString());
-            assertNull(video.findPreference("adaptive_quality_min_resolution"));
-            assertNull(video.findPreference("adaptive_quality_min_fps"));
+            // Behind Video's More row, in the group after the main rows; its limits follow it while it is on.
+            assertSame(video.findPreference("category_basic_settings"), groupOf(video, "adaptive_quality_mode"));
+            assertEquals("Adaptive quality", video.findPreference("adaptive_quality_mode").getTitle().toString());
+            // Always shown: the stream menu turns Automatic quality on for a PC or one stream (SettingRules.NOTE_ROWS).
+            assertNotNull(video.findPreference("adaptive_quality_min_resolution"));
+            assertNotNull(video.findPreference("adaptive_quality_min_fps"));
             prefs().edit().putString("adaptive_quality_mode", "balanced").commit();
-            keys = SettingsStructureTest.keys(groupOf(video, "checkbox_auto_bitrate"));
+            java.util.List<String> keys = SettingsStructureTest.keys(groupOf(video, "adaptive_quality_mode"));
             assertEquals(keys.indexOf("adaptive_quality_mode") + 1, keys.indexOf("adaptive_quality_min_resolution"));
             assertEquals(keys.indexOf("adaptive_quality_min_resolution") + 1, keys.indexOf("adaptive_quality_min_fps"));
             prefs().edit().putString("adaptive_quality_mode", "off").commit();
-            assertNull(video.findPreference("adaptive_quality_min_fps"));
+            assertNotNull(video.findPreference("adaptive_quality_min_fps"));
             // The summary no longer talks about host reconfiguration or an adaptive decoder.
             String summary = RuntimeEnvironment.getApplication().getString(com.limelight.R.string.summary_adaptive_quality_setting);
             assertFalse(summary.contains("reconfiguration"));
@@ -208,112 +297,22 @@ public class SettingsBatchTest {
         }
     }
 
-    // Low-latency decoding
-
-    @Test
-    public void customizeFoldsTheIndividualDecodingSwitchesAndSearchStillFindsThem() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            assertNotNull(advanced.findPreference("low_latency_decoding"));
-            Preference customize = advanced.findPreference("low_latency_customize");
-            assertEquals("Customize", customize.getTitle().toString());
-            for (String key : StreamSettings.LOW_LATENCY_CUSTOMIZED) assertNull(key, advanced.findPreference(key));
-            // Folded settings are still found by search.
-            StreamSettings.SettingsFragment results = SettingsStructureTest.search(controller.get(), "HEVC");
-            assertNotNull(SettingsStructureTest.resultGroup(results, "list_hevc_low_latency_mode"));
-            SettingsStructureTest.search(controller.get(), "");
-            advanced = section(controller, "advanced");
-            customize = advanced.findPreference("low_latency_customize");
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            java.util.List<String> keys = SettingsStructureTest.keys(groupOf(advanced, "low_latency_customize"));
-            assertEquals(keys.indexOf("low_latency_customize") + 1, keys.indexOf("checkbox_codec_low_latency"));
-            for (String key : StreamSettings.LOW_LATENCY_CUSTOMIZED) assertTrue(key, keys.contains(key));
-            assertEquals("Hide the individual switches", customize.getSummary().toString());
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            assertNull(advanced.findPreference("checkbox_codec_performance"));
-        }
-    }
-
-    // This class runs at API 28, a Fire TV Stick 4K Max's Android 9: the decoder gets the flag on
-    // every version, so the switch that turns it off and on works there too (#56).
-    @Test
-    public void androidLowLatencySwitchWorksBelowAndroid11() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            Preference customize = advanced.findPreference("low_latency_customize");
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            Preference android = advanced.findPreference("checkbox_codec_low_latency");
-            assertTrue(android.isEnabled());
-            assertFalse(controller.get().getString(com.limelight.R.string.summary_codec_low_latency).contains("11"));
-        }
-    }
-
-    @Test
-    public void customizeStaysOpenAcrossARotation() {
-        android.os.Bundle saved = new android.os.Bundle();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            Preference customize = advanced.findPreference("low_latency_customize");
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            assertNotNull(advanced.findPreference("checkbox_codec_performance"));
-            controller.saveInstanceState(saved);
-        }
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup(saved)) {
-            SettingsStructureTest.settle(controller.get());
-            PreferenceScreen advanced = ((StreamSettings.SettingsFragment) SettingsStructureTest.shown(controller.get())).getPreferenceScreen();
-            for (String key : StreamSettings.LOW_LATENCY_CUSTOMIZED) assertNotNull(key, advanced.findPreference(key));
-            assertEquals("Hide the individual switches", advanced.findPreference("low_latency_customize").getSummary().toString());
-        }
-    }
-
-    @Test
-    public void theHevcListOffersAutoOnAndOffAndStillStoresOffAsTheDisableChoice() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            Preference customize = advanced.findPreference("low_latency_customize");
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            ListPreference hevc = (ListPreference) advanced.findPreference("list_hevc_low_latency_mode");
-            assertEquals("HEVC low-latency flags", hevc.getTitle().toString());
-            assertEquals(java.util.Arrays.asList("Auto", "On", "Off"), java.util.Arrays.asList(
-                    hevc.getEntries()[0].toString(), hevc.getEntries()[1].toString(), hevc.getEntries()[2].toString()));
-            // Nothing stored: Auto, as before, when "disable" was off.
-            assertEquals("auto", hevc.getValue());
-            assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).disableHevcLowLatency);
-            hevc.setValue("off");
-            assertTrue(prefs().getBoolean("checkbox_disable_hevc_low_latency", false));
-            assertEquals("off", prefs().getString("list_hevc_low_latency_mode", null));
-            assertTrue(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).disableHevcLowLatency);
-            hevc.setValue("on");
-            assertFalse(prefs().getBoolean("checkbox_disable_hevc_low_latency", true));
-            assertEquals("on", prefs().getString("list_hevc_low_latency_mode", null));
-        }
-        // An older install that had turned the flags off shows Off.
-        prefs().edit().clear().putBoolean("checkbox_disable_hevc_low_latency", true).commit();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            Preference customize = advanced.findPreference("low_latency_customize");
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            ListPreference hevc = (ListPreference) advanced.findPreference("list_hevc_low_latency_mode");
-            assertEquals("off", hevc.getValue());
-            assertEquals("Off", hevc.getEntry().toString());
-        }
-    }
-
     // Image
 
     @Test
-    public void sharpnessShowsOnlyForTheSharpUpscalers() {
+    public void sharpnessIsAlwaysShownAndSaysWhenOnlyTheSharpUpscalersUseIt() {
+        // A PC's, game's or profile's upscaler may sharpen with it, so it never leaves the list (SettingRules.NOTE_ROWS).
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen display = section(controller, "display");
-            assertNull(display.findPreference("upscaling_sharpness"));
-            prefs().edit().putString("upscaling_mode", "bilinear").commit();
-            assertNull(display.findPreference("upscaling_sharpness"));
-            prefs().edit().putString("upscaling_mode", "fsr1").commit();
-            assertNotNull(display.findPreference("upscaling_sharpness"));
-            prefs().edit().putString("upscaling_mode", "sgsr1").commit();
-            assertNotNull(display.findPreference("upscaling_sharpness"));
-            prefs().edit().putString("upscaling_mode", "off").commit();
-            assertNull(display.findPreference("upscaling_sharpness"));
+            for (String mode : new String[] {"off", "bilinear", "fsr1", "sgsr1", "off"}) {
+                prefs().edit().putString("upscaling_mode", mode).commit();
+                org.robolectric.shadows.ShadowLooper.idleMainLooper();
+                android.preference.Preference row = display.findPreference("upscaling_sharpness");
+                assertNotNull(mode, row);
+                boolean sharp = mode.startsWith("fsr") || mode.startsWith("sgsr");
+                String summary = String.valueOf(row.getSummary());
+                assertEquals(mode + ": " + summary, !sharp, summary.contains("Not used"));
+            }
         }
     }
 
@@ -332,42 +331,27 @@ public class SettingsBatchTest {
     }
 
     @Test
-    public void vulkanRenderingSitsInAdvancedAndFullRangeInDebug() {
+    public void vulkanRenderingSitsInAdvancedAndFullRangeInDisplayImage() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen display = section(controller, "display");
             PreferenceScreen advanced = section(controller, "advanced");
             assertNull(display.findPreference("checkbox_vulkan_render"));
-            assertEquals("category_advanced_decoder", groupOf(advanced, "checkbox_vulkan_render").getKey());
+            assertEquals("category_advanced_compatibility", groupOf(advanced, "checkbox_vulkan_render").getKey());
             PreferenceScreen debug = section(controller, "debug");
-            assertNull(display.findPreference("checkbox_full_range"));
+            assertNull(debug.findPreference("checkbox_full_range"));
             assertNull(advanced.findPreference("checkbox_full_range"));
-            assertEquals("category_debug", groupOf(debug, "checkbox_full_range").getKey());
+            assertEquals("category_upscaling", groupOf(display, "checkbox_full_range").getKey());
         }
     }
 
-    // Optimize game settings and render scale
-
-    @Test
-    public void gameOptimizationHintIsUnderCompatibilityAndStaysOnByDefault() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = section(controller, "advanced");
-            SwitchPreference sops = (SwitchPreference) advanced.findPreference("checkbox_enable_sops");
-            assertEquals("category_advanced_compatibility", groupOf(advanced, "checkbox_enable_sops").getKey());
-            assertEquals("Game optimization hint", sops.getTitle().toString());
-            assertTrue(sops.isChecked());
-            assertEquals("Lets the PC adjust the game’s settings", sops.getSummary().toString());
-            // User-facing text stays host-neutral: no host brand and no host-specific variable name.
-            String explanation = ((MaterialSwitchPreference) sops).getExplanation().toString();
-            assertFalse(explanation.contains("SUNSHINE_CLIENT_ENABLE_SOPS"));
-            assertFalse(explanation.contains("Rubylight"));
-            assertNull(section(controller, "video").findPreference("checkbox_enable_sops"));
-        }
-    }
+    // Render scale
 
     @Test
     public void theHostRenderScaleIsNamedAfterThePcRenderResolution() {
         assertEquals("PC render resolution",
                 RuntimeEnvironment.getApplication().getString(com.limelight.R.string.title_virtual_display_scale));
+        // It shows while the PC streams on its virtual display (SettingRules.virtualDisplayScaleApplies).
+        prefs().edit().putBoolean("checkbox_virtual_display", true).commit();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             Preference scale = section(controller, "display").findPreference("seekbar_virtual_display_scale");
             assertEquals("PC render resolution", scale.getTitle().toString());
@@ -398,7 +382,7 @@ public class SettingsBatchTest {
     // Pickers that write the two older switches
 
     @Test
-    public void themeChoiceWritesBothOlderSwitchesAndReadsOlderValues() {
+    public void themeChoiceWritesOneValueAndReadsTheOlderSwitches() {
         SharedPreferences p = prefs();
         assertEquals(ThemeChoice.SYSTEM, ThemeChoice.read(p));
         p.edit().putBoolean("checkbox_always_dark", true).commit();
@@ -408,13 +392,14 @@ public class SettingsBatchTest {
         // OLED black without Dark was a value the older two switches could hold.
         p.edit().putBoolean("checkbox_always_dark", false).commit();
         assertEquals(ThemeChoice.OLED_BLACK, ThemeChoice.read(p));
-        for (int choice = 0; choice < 3; choice++) {
+        for (int choice = 0; choice < 4; choice++) {
             SharedPreferences.Editor editor = p.edit();
             ThemeChoice.save(editor, choice);
             editor.commit();
             assertEquals(choice, ThemeChoice.read(p));
-            assertEquals(choice != 0, p.getBoolean("checkbox_always_dark", false));
-            assertEquals(choice == 2, p.getBoolean("checkbox_oled_black", false));
+            assertEquals(new String[] {"system", "dark", "oled_black", "light"}[choice], p.getString("theme", null));
+            assertFalse(p.contains("checkbox_always_dark"));
+            assertFalse(p.contains("checkbox_oled_black"));
         }
     }
 
@@ -423,16 +408,18 @@ public class SettingsBatchTest {
         SharedPreferences p = prefs();
         assertEquals(0, OverlayChoice.read(p));
         p.edit().putBoolean("checkbox_enable_perf_overlay", true).commit();
-        assertEquals("Switch on, no mode stored: the default Compact", 1, OverlayChoice.read(p));
-        p.edit().putString("performance_overlay_mode", "statistics").commit();
-        assertEquals(2, OverlayChoice.read(p));
-        p.edit().putString("performance_overlay_mode", "debug").commit();
-        assertEquals(3, OverlayChoice.read(p));
-        p.edit().putString("performance_overlay_mode", "bogus").commit();
+        assertEquals("Switch on, no mode stored: the default Compact", 2, OverlayChoice.read(p));
+        p.edit().putString("performance_overlay_mode", "micro").commit();
         assertEquals(1, OverlayChoice.read(p));
+        p.edit().putString("performance_overlay_mode", "statistics").commit();
+        assertEquals(3, OverlayChoice.read(p));
+        p.edit().putString("performance_overlay_mode", "debug").commit();
+        assertEquals(4, OverlayChoice.read(p));
+        p.edit().putString("performance_overlay_mode", "bogus").commit();
+        assertEquals(2, OverlayChoice.read(p));
         p.edit().putBoolean("checkbox_enable_perf_overlay", false).putString("performance_overlay_mode", "debug").commit();
         assertEquals("A mode kept while the switch is off still reads as Off", 0, OverlayChoice.read(p));
-        for (int choice = 0; choice < 4; choice++) {
+        for (int choice = 0; choice < 5; choice++) {
             SharedPreferences.Editor editor = p.edit();
             OverlayChoice.save(editor, choice);
             editor.commit();
@@ -450,7 +437,7 @@ public class SettingsBatchTest {
     public void highContrastIsNotedOnTheThemePickerBecauseItKeepsTheAppBlack() {
         prefs().edit().putBoolean("checkbox_high_contrast", true).commit();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            Preference theme = section(controller, "app").findPreference("checkbox_always_dark");
+            Preference theme = section(controller, "app").findPreference("theme");
             assertEquals("System\nHigh contrast keeps the app black", theme.getSummary().toString());
         }
     }
@@ -462,27 +449,26 @@ public class SettingsBatchTest {
         // from a fresh screen.
         ActivityController<StreamSettings> first = Robolectric.buildActivity(StreamSettings.class).setup();
         PreferenceScreen app = section(first, "app");
-        Preference theme = app.findPreference("checkbox_always_dark");
+        Preference theme = app.findPreference("theme");
         assertNull(app.findPreference("checkbox_oled_black"));
         assertEquals("Theme", theme.getTitle().toString());
         assertEquals("Dark", theme.getSummary().toString());
         choose(theme, 2);
-        assertTrue(prefs().getBoolean("checkbox_always_dark", false));
-        assertTrue(prefs().getBoolean("checkbox_oled_black", false));
+        assertEquals("oled_black", prefs().getString("theme", null));
+        assertFalse(prefs().contains("checkbox_always_dark"));
         ActivityController<StreamSettings> second = Robolectric.buildActivity(StreamSettings.class).setup();
-        theme = section(second, "app").findPreference("checkbox_always_dark");
+        theme = section(second, "app").findPreference("theme");
         assertEquals("OLED black", theme.getSummary().toString());
         choose(theme, 0);
-        assertFalse(prefs().getBoolean("checkbox_always_dark", true));
-        assertFalse(prefs().getBoolean("checkbox_oled_black", true));
+        assertEquals("system", prefs().getString("theme", null));
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            assertEquals("System", section(controller, "app").findPreference("checkbox_always_dark").getSummary().toString());
+            assertEquals("System", section(controller, "app").findPreference("theme").getSummary().toString());
             PreferenceScreen streaming = section(controller, "streaming");
             Preference overlay = streaming.findPreference("checkbox_enable_perf_overlay");
             assertNull(streaming.findPreference("performance_overlay_mode"));
             assertEquals("Performance overlay", overlay.getTitle().toString());
             assertEquals("Off", overlay.getSummary().toString());
-            choose(overlay, 2);
+            choose(overlay, 3);
             assertTrue(prefs().getBoolean("checkbox_enable_perf_overlay", false));
             assertEquals("statistics", prefs().getString("performance_overlay_mode", ""));
             assertEquals("Statistics", overlay.getSummary().toString());

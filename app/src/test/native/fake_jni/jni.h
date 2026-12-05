@@ -1,4 +1,4 @@
-// The part of <jni.h> that android_control.c uses, so native tests can call its JNI entry
+// The part of <jni.h> that the native library's JNI entry points use, so native tests can call them
 // points without a JDK. Arrays are FakeByteArray pointers.
 #pragma once
 #include <stdint.h>
@@ -35,6 +35,7 @@ struct JNINativeInterface {
     void (*ReleaseShortArrayElements)(JNIEnv* env, jshortArray array, jshort* elements, jint mode);
     jintArray (*NewIntArray)(JNIEnv* env, jsize length);
     void (*SetIntArrayRegion)(JNIEnv* env, jintArray array, jsize start, jsize length, const jint* buffer);
+    void (*GetShortArrayRegion)(JNIEnv* env, jshortArray array, jsize start, jsize length, jshort* buffer);
 };
 
 typedef struct {

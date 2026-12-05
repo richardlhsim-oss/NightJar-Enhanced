@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="host_update_available">Dostępna aktualizacja Rubylight %1$s</string>
-    <string name="host_update_stream_notice">Dostępny jest Rubylight %1$s. Zaktualizuj go na karcie Konserwacja hosta.</string>
+    <string name="host_update_stream_notice">Dostępny jest Rubylight %1$s. Zaktualizuj go na karcie Konserwacja w Rubylight.</string>
     <string name="update_stream_notice">Dostępny jest Nightjar %1$s. Otwórz ustawienia Nightjar, aby go zaktualizować.</string>
     <string name="title_check_updates">Sprawdzaj aktualizacje automatycznie</string>
-    <string name="summary_check_updates">Szuka nowej wersji po otwarciu aplikacji, najwyżej dwa razy dziennie. Nic nie jest instalowane bez Twojej decyzji.</string>
+    <string name="summary_check_updates">Sprawdzaj aktualizacje automatycznie przy uruchomieniu bez samoczynnej instalacji.</string>
     <string name="title_check_updates_now">Sprawdź aktualizacje teraz</string>
-    <string name="summary_check_updates_now">Szukaj nowszej wersji</string>
+    <string name="summary_check_updates_now">Sprawdź od razu, czy jest nowsza wersja Nightjar.</string>
     <string name="update_checking">Sprawdzanie aktualizacji…</string>
     <string name="update_up_to_date">Masz najnowszą wersję</string>
     <string name="update_check_failed">Nie udało się sprawdzić aktualizacji</string>
@@ -30,4 +30,10 @@
     <string name="update_error_install_start">Nie udało się rozpocząć aktualizacji.</string>
     <string name="update_error_install">Nie udało się zainstalować aktualizacji: %1$s</string>
     <string name="update_error_install_blocked">Android nie otworzył ekranu instalacji. Spróbuj ponownie.</string>
+    <string name="host_update_pill">Aktualizuj %1$s</string>
+    <string name="host_update_pill_a11y">Zaktualizuj aplikację do strumieniowania na %1$s do %2$s</string>
+    <string name="host_update_stream_notice_in_app">Dostępna jest wersja Rubylight %1$s. Zaktualizuj w Centrum sterowania lub na karcie PC.</string>
+    <string name="host_update_stream_action">Zaktualizuj hosta do %1$s</string>
+    <string name="host_update_stream_detail">Kończy strumień i uruchamia ponownie aplikację do strumieniowania na PC</string>
+    <string name="host_update_stream_confirm">Zakończy to strumień i ponownie uruchomi aplikację do strumieniowania na PC, aby zainstalować wersję %1$s.</string>
 </resources>

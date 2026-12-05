@@ -15,9 +15,10 @@ export const END = '<!-- device-results:end -->';
 export const REPO_URL = 'https://github.com/RamazanKara/nightjar';
 const CODECS = ['H.264', 'HEVC', 'AV1'];
 const HEADER = [
-  '| Device | SoC | Android | H.264 | HEVC | AV1 | Vendor keys declared | Notes |',
+  '| Device | SoC / GPU | Android / OS | H.264 | HEVC | AV1 | Vendor keys / Backend | Notes |',
   '| --- | --- | --- | --- | --- | --- | --- | --- |'
 ];
+const OS_NAMES = { linux: 'Linux', windows: 'Windows', macos: 'macOS', android: 'Android', webos: 'webOS' };
 
 // Only chips whose marketing name is certain. Anything else shows its raw model number.
 const SOC_NAMES = {
@@ -53,11 +54,18 @@ export function deviceName(entry) {
 
 export function socName(device) {
   const model = device.socModel;
-  if (!model) return device.hardware || '—';
+  if (!model) return device.hardware || device.gpu || '—';
   const known = SOC_NAMES[String(model).toUpperCase()];
   const maker = SOC_MAKERS[String(device.socManufacturer ?? '').toUpperCase()] ?? device.socManufacturer;
   if (known) return known + ' (' + model + ')';
   return [maker, model].filter(Boolean).join(' ');
+}
+
+export function platformName(device) {
+  if (device.android) return device.android;
+  if (!device.os) return '—';
+  const os = OS_NAMES[String(device.os).toLowerCase()] ?? device.os;
+  return device.arch ? os + ' (' + device.arch + ')' : os;
 }
 
 /** "vendor.qti-ext-output-fence.enable" becomes "output fence"; unknown keys lose "vendor." and ".enable". */
@@ -66,21 +74,34 @@ export function keyLabel(key) {
   return KEY_NAMES[bare] ?? '`' + bare.replace(/\.enable$/, '') + '`';
 }
 
-/** Summarizes the vendor keys per codec: shared keys plain, keys of some codecs only get an "(H.264 only)" suffix. */
+/** Summarizes the vendor keys per codec, or the desktop decode backend when no Android keys apply. */
 export function vendorKeys(decoders) {
   const known = decoders.filter(decoder => Array.isArray(decoder.vendorLowLatencyKeys));
-  if (!known.length) return '—';
-  const perLabel = new Map();
-  for (const decoder of known) {
-    for (const label of new Set(decoder.vendorLowLatencyKeys.map(keyLabel))) {
-      if (!perLabel.has(label)) perLabel.set(label, []);
-      perLabel.get(label).push(decoder.codec);
+  if (known.length) {
+    const perLabel = new Map();
+    for (const decoder of known) {
+      for (const label of new Set(decoder.vendorLowLatencyKeys.map(keyLabel))) {
+        if (!perLabel.has(label)) perLabel.set(label, []);
+        perLabel.get(label).push(decoder.codec);
+      }
     }
+    if (!perLabel.size) return 'None';
+    return [...perLabel].map(([label, codecs]) => {
+      if (codecs.length === known.length) return label;
+      return label + ' (' + codecs.join(', ') + (codecs.length === 1 ? ' only)' : ')');
+    }).join(', ');
   }
-  if (!perLabel.size) return 'None';
-  return [...perLabel].map(([label, codecs]) => {
-    if (codecs.length === known.length) return label;
-    return label + ' (' + codecs.join(', ') + (codecs.length === 1 ? ' only)' : ')');
+  const withBackend = decoders.filter(decoder => typeof decoder.backend === 'string' && decoder.backend);
+  if (!withBackend.length) return '—';
+  const perBackend = new Map();
+  for (const decoder of withBackend) {
+    if (!perBackend.has(decoder.backend)) perBackend.set(decoder.backend, []);
+    perBackend.get(decoder.backend).push(decoder.codec);
+  }
+  return [...perBackend].map(([backend, codecs]) => {
+    const escaped = cell(backend);
+    if (codecs.length === withBackend.length) return escaped;
+    return escaped + ' (' + codecs.join(', ') + (codecs.length === 1 ? ' only)' : ')');
   }).join(', ');
 }
 
@@ -111,7 +132,7 @@ export function rowFor(entry) {
   return '| ' + [
     cell(deviceName(entry)),
     cell(socName(device)),
-    cell(device.android || '—'),
+    cell(platformName(device)),
     ...times,
     vendorKeys(decoders),
     notes(entry)

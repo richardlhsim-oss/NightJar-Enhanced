@@ -50,6 +50,12 @@ import java.util.concurrent.TimeUnit;
 // Real text metrics: the rows' heights decide whether the list moves its selection or scrolls inside a row.
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class TvSettingsFocusTest {
+    /** These tests walk the whole list of sections: More settings is open, as for a user who chose it. */
+    @org.junit.Before
+    public void openMoreSettings() {
+        StreamSettings.rememberRail(org.robolectric.RuntimeEnvironment.getApplication(), true);
+    }
+
     private ActivityController<StreamSettings> controller;
 
     @After
@@ -107,9 +113,9 @@ public class TvSettingsFocusTest {
         StreamSettings screen = open();
         ListView list = sections(screen);
         assertTrue("the rail has the first focus", list.hasFocus());
-        // The rail opens at its top, on its first row, whole; then the rows in their TV order.
-        press(screen, KeyEvent.KEYCODE_DPAD_UP);
-        assertEquals("input", keyAt(list, list.getSelectedItemPosition()));
+        // The rail opens on Recommended (simple) at the top of the list across all form factors; Down goes through the rows in order.
+        int start = list.getSelectedItemPosition();
+        assertEquals("simple", keyAt(list, start));
         assertEquals(0, list.getFirstVisiblePosition());
         assertEquals(list.getListPaddingTop(), list.getChildAt(0).getTop());
         List<String> visited = new ArrayList<>();
@@ -121,12 +127,74 @@ public class TvSettingsFocusTest {
             assertTrue(list.hasFocus());
             visited.add(keyAt(list, list.getSelectedItemPosition()));
         }
-        assertEquals(Arrays.asList("input", "stream_presets", "stream_profiles", "video", "display",
-                "audio", "streaming", "app", "advanced", "debug"), visited);
+        // Debug only on request (Show debug settings).
+        assertEquals(Arrays.asList("simple", "controller", "input", "audio", "app", "more_sections", "stream_presets", "stream_profiles", "video", "display",
+                "streaming", "advanced"), visited);
         for (int i = list.getCount() - 2; i >= 0; i--) {
             press(screen, KeyEvent.KEYCODE_DPAD_UP);
             assertEquals("Up moves one row", i, list.getSelectedItemPosition());
         }
+    }
+
+    private static String shownSection(StreamSettings screen) {
+        return screen.getFragmentManager().findFragmentById(R.id.stream_settings).getArguments().getString("section");
+    }
+
+    /**
+     * The list a TV shows first, More settings folded: Down from App lands on More settings, the last row; Select
+     * unfolds the rest under it and focus stays, so Down walks into what it unfolded.
+     */
+    @Test
+    public void foldedDownFromAppReachesMoreSettingsAndSelectUnfoldsUnderIt() {
+        StreamSettings.rememberRail(RuntimeEnvironment.getApplication(), false);
+        StreamSettings screen = open();
+        ListView list = sections(screen);
+        assertEquals(6, list.getCount());
+        assertEquals("simple", keyAt(list, list.getSelectedItemPosition()));
+        goToRow(screen, "app");
+        press(screen, KeyEvent.KEYCODE_DPAD_DOWN);
+        assertEquals(StreamSettings.RAIL_MORE_KEY, keyAt(list, list.getSelectedItemPosition()));
+        press(screen, KeyEvent.KEYCODE_DPAD_DOWN);
+        assertEquals("More settings is the last row while folded", StreamSettings.RAIL_MORE_KEY,
+                keyAt(list, list.getSelectedItemPosition()));
+        assertTrue(list.hasFocus());
+
+        press(screen, KeyEvent.KEYCODE_DPAD_CENTER);
+        // The presets, Profiles and four sections; Debug only on request.
+        assertEquals(12, list.getCount());
+        assertTrue("focus stays in the rail", list.hasFocus());
+        assertEquals("and on the row that was pressed", StreamSettings.RAIL_MORE_KEY, keyAt(list, list.getSelectedItemPosition()));
+        press(screen, KeyEvent.KEYCODE_DPAD_DOWN);
+        assertEquals("stream_presets", keyAt(list, list.getSelectedItemPosition()));
+        assertTrue(list.hasFocus());
+    }
+
+    /** Folding while a section behind the fold is shown: the pane goes back to Recommended, and focus stays on More settings. */
+    @Test
+    public void foldingWhileVideoShowsReturnsToControlsWithFocusOnMoreSettings() {
+        StreamSettings.rememberRail(RuntimeEnvironment.getApplication(), false);
+        StreamSettings screen = open();
+        ListView list = sections(screen);
+        goToRow(screen, StreamSettings.RAIL_MORE_KEY);
+        press(screen, KeyEvent.KEYCODE_DPAD_CENTER);
+        goToRow(screen, "video");
+        // The pane follows the selected row after its pause.
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        settle(screen);
+        assertEquals("video", shownSection(screen));
+        goToRow(screen, StreamSettings.RAIL_MORE_KEY);
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        settle(screen);
+        assertEquals("More settings has no page: the pane keeps Video", "video", shownSection(screen));
+
+        press(screen, KeyEvent.KEYCODE_DPAD_CENTER);
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        settle(screen);
+        assertEquals(6, list.getCount());
+        assertEquals("simple", shownSection(screen));
+        assertTrue("focus stays in the rail", list.hasFocus());
+        assertEquals(StreamSettings.RAIL_MORE_KEY, keyAt(list, list.getSelectedItemPosition()));
+        assertEquals("the pill is on the section shown", "simple", keyAt(list, list.getCheckedItemPosition()));
     }
 
     /** TV run on a TCL C6K: after a few presses a row sat half under the subtitle. No rail row is ever cut at the top. */
@@ -177,7 +245,7 @@ public class TvSettingsFocusTest {
     public void searchResultsMarkNoRailRowAndLeftReturnsToTheRail() {
         StreamSettings screen = open();
         ListView list = sections(screen);
-        assertEquals("input", keyAt(list, list.getCheckedItemPosition()));
+        assertEquals("simple", keyAt(list, list.getCheckedItemPosition()));
         openSearchFromTheCapsule(screen);
         androidx.appcompat.widget.SearchView field = screen.findViewById(R.id.settings_search);
         assertEquals(View.VISIBLE, field.getVisibility());
@@ -214,16 +282,19 @@ public class TvSettingsFocusTest {
     public void onASectionTheRingAndTheShownSectionAreTheSameRow() {
         StreamSettings screen = open();
         ListView list = sections(screen);
-        // Display: past Presets, and not the section a TV opens on.
-        for (int i = 0; i < list.getCount() && !"display".equals(keyAt(list, list.getSelectedItemPosition())); i++) {
-            press(screen, KeyEvent.KEYCODE_DPAD_DOWN);
-        }
+        // Display: past Presets, and not the section a TV opens on (Recommended).
+        goToRow(screen, "display");
         String selected = keyAt(list, list.getSelectedItemPosition());
         assertEquals("display", selected);
         // The pane follows the selected row after its pause, and the mark follows the pane.
         ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
         settle(screen);
         assertEquals(selected, keyAt(list, list.getCheckedItemPosition()));
+        View row = list.getSelectedView();
+        assertNotNull(row);
+        assertTrue("selected Display & image stays above bottom overscan padding (" + row.getBottom()
+                + " <= " + (list.getHeight() - list.getListPaddingBottom()) + ")",
+                row.getBottom() <= list.getHeight() - list.getListPaddingBottom());
     }
 
     /**
@@ -235,21 +306,27 @@ public class TvSettingsFocusTest {
         StreamSettings screen = open();
         ListView list = sections(screen);
         View bar = screen.findViewById(R.id.settings_rail_bar);
+        int opened = StreamSettings.RootFragment.positionOf(list, "simple");
+        assertEquals("the section it opens on is marked", opened, list.getCheckedItemPosition());
+        // Video, the section beside Profiles: the way up to Presets passes no other section, whose preview would load.
+        goToRow(screen, "video");
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        settle(screen);
+        int shown = StreamSettings.RootFragment.positionOf(list, "video");
         android.app.Fragment pane = screen.getFragmentManager().findFragmentById(R.id.stream_settings);
-        int input = StreamSettings.RootFragment.positionOf(list, "input");
-        assertEquals("the section it opens on is marked", input, list.getCheckedItemPosition());
+        assertEquals("the section shown is marked", shown, list.getCheckedItemPosition());
         assertEquals(View.VISIBLE, bar.getVisibility());
 
         for (String key : new String[] {"stream_presets", "stream_profiles"}) {
             goToRow(screen, key);
-            assertEquals(key + ": the section shown stays marked", input, list.getCheckedItemPosition());
+            assertEquals(key + ": the section shown stays marked", shown, list.getCheckedItemPosition());
             assertEquals(key + ": the pill stays", View.VISIBLE, bar.getVisibility());
             assertSame(key + ": the pane stays", pane, screen.getFragmentManager().findFragmentById(R.id.stream_settings));
         }
 
         // Focus on the pane's section again.
-        goToRow(screen, "input");
-        assertEquals(input, list.getCheckedItemPosition());
+        goToRow(screen, "video");
+        assertEquals(shown, list.getCheckedItemPosition());
         assertEquals(View.VISIBLE, bar.getVisibility());
         assertSame(pane, screen.getFragmentManager().findFragmentById(R.id.stream_settings));
 
@@ -257,7 +334,7 @@ public class TvSettingsFocusTest {
         goToRow(screen, "stream_profiles");
         press(screen, KeyEvent.KEYCODE_DPAD_RIGHT);
         assertFalse(list.hasFocus());
-        assertEquals(input, list.getCheckedItemPosition());
+        assertEquals(shown, list.getCheckedItemPosition());
         assertEquals(View.VISIBLE, bar.getVisibility());
     }
 
@@ -454,6 +531,49 @@ public class TvSettingsFocusTest {
     }
 
     /**
+     * nightjar#7 (Shield TV): Right into a section put its first row at the pane's top with its group's gap scrolled away, so
+     * the list's top fade lay over the row and its ring had no top edge. The list stays at its top and the whole ring shows.
+     */
+    @Test
+    public void enteringASectionShowsTheFirstRowsWholeRing() {
+        // Every section, Debug included: it is listed on request.
+        PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication()).edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
+        StreamSettings screen = open();
+        for (String section : StreamSettings.SECTIONS.keySet()) {
+            goToRow(screen, section);
+            // The pane follows the selected row after its pause.
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+            settle(screen);
+            press(screen, KeyEvent.KEYCODE_DPAD_RIGHT);
+            ListView pane = (ListView) screen.getFragmentManager().findFragmentById(R.id.stream_settings).getView()
+                    .findViewById(android.R.id.list);
+            assertTrue(section + ": Right enters the pane", pane.hasFocus());
+            int first = PaneFocus.target(-1, pane.getCount(), pane.getAdapter()::isEnabled);
+            assertEquals(section + ": on its first row", first, pane.getSelectedItemPosition());
+            assertEquals(section + ": nothing above the first row is scrolled away", 0, pane.getFirstVisiblePosition());
+            assertEquals(section + ": its group's gap shows", pane.getListPaddingTop(), pane.getChildAt(0).getTop());
+            // The ring is the list's selector, drawn over the row widened by the selector's padding.
+            View row = pane.getSelectedView();
+            android.graphics.Rect padding = new android.graphics.Rect();
+            pane.getSelector().getPadding(padding);
+            int ringTop = row.getTop() - padding.top;
+            int ringBottom = row.getBottom() + padding.bottom;
+            // The list shows its bounds, or what is inside its padding when it clips there, and its top fade takes the first
+            // strength × length pixels of that.
+            int top = pane.getClipToPadding() ? pane.getPaddingTop() : 0;
+            int bottom = pane.getHeight() - (pane.getClipToPadding() ? pane.getPaddingBottom() : 0);
+            float strength = org.robolectric.util.ReflectionHelpers.<Float>callInstanceMethod(pane, "getTopFadingEdgeStrength");
+            float faded = top + Math.max(0f, Math.min(1f, strength)) * pane.getVerticalFadingEdgeLength();
+            assertTrue(section + ": the ring (" + ringTop + " to " + ringBottom + ") is inside the list (" + top + " to " + bottom + ")",
+                    ringTop >= top && ringBottom <= bottom);
+            assertTrue(section + ": the ring's top edge at " + ringTop + " is below the top fade, which ends at " + faded,
+                    ringTop >= faded);
+            press(screen, KeyEvent.KEYCODE_DPAD_LEFT);
+            assertTrue(section + ": Left returns to the rail", sections(screen).hasFocus());
+        }
+    }
+
+    /**
      * TV run on a TCL C6K: the preset list marked its D-pad row with a grey block. The row takes the amber outline the
      * Settings lists use, and nothing fills it.
      */
@@ -480,5 +600,20 @@ public class TvSettingsFocusTest {
         assertEquals("the outline is the glass ring", ring | 0xFF000000, row.getPixel(w / 2, Math.round(density)) | 0xFF000000);
         assertTrue("no grey block inside it, a quiet tint", android.graphics.Color.alpha(row.getPixel(w / 2, h / 2)) < 0x40);
         chooser.dismiss();
+    }
+
+    /**
+     * nightjar#7 (TCL C6K): the right pane kept a deep foot it did not clip to. A ListView fills that foot scrolling
+     * down and drops its rows scrolling up, so the bottom row showed one way and left a blank band the other. The pane
+     * now ends on the screen's edge, as a handheld's rail does; the rail keeps its foot for the expanding summary.
+     */
+    @Test
+    public void theRightPaneEndsOnTheScreensEdgeAndTheRailKeepsItsFoot() {
+        StreamSettings screen = open();
+        ListView pane = (ListView) screen.getFragmentManager().findFragmentById(R.id.stream_settings).getView()
+                .findViewById(android.R.id.list);
+        int small = screen.getResources().getDimensionPixelSize(R.dimen.space_xs);
+        assertEquals("the right pane's foot", small, pane.getPaddingBottom());
+        assertTrue("the rail keeps its foot", sections(screen).getPaddingBottom() > small);
     }
 }

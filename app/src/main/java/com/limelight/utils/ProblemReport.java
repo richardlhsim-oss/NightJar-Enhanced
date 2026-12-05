@@ -25,6 +25,10 @@ import java.nio.charset.StandardCharsets;
 public final class ProblemReport {
     private static volatile String decoderDiagnostics = "No decoder configured in this app process.";
     private static volatile String audioDiagnostics = "No audio output configured in this app process.";
+    private static volatile String streamDiagnostics = "";
+    private static final int MAX_CONTROLLER_RUMBLE_ENTRIES = 8;
+    private static final java.util.LinkedHashMap<String, String> CONTROLLER_RUMBLE =
+            new java.util.LinkedHashMap<>();
 
     public static void setDecoderDiagnostics(String diagnostics) {
         // Only local codec capabilities/settings belong here, never host replies or stream metadata.
@@ -35,9 +39,97 @@ public final class ProblemReport {
         audioDiagnostics = diagnostics;
     }
 
-    /** The engine of the last stream, and why the C engine ran if the Rust engine was requested. */
+    /** Records a redacted stream & device diagnostics snapshot from an active stream for ProblemReport. */
+    public static void setStreamDiagnostics(String diagnostics) {
+        streamDiagnostics = diagnostics == null ? "" : diagnostics;
+    }
+
+    static String streamDiagnosticsSection() {
+        String raw = streamDiagnostics;
+        if (raw == null || raw.trim().isEmpty()) return "";
+        StringBuilder out = new StringBuilder("Last stream & device diagnostics:\n");
+        for (String line : raw.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String safe = RedactedLog.redact(trimmed);
+            if (safe != null && !safe.isEmpty()) {
+                out.append(safe).append('\n');
+            }
+        }
+        return out.length() > "Last stream & device diagnostics:\n".length() ? out.append('\n').toString() : "";
+    }
+
+    /** Records privacy-safe controller vibrator IDs, amplitude flags, and rumble route for ProblemReport. */
+    public static void recordControllerRumble(String key, String summary) {
+        if (key == null || key.isEmpty() || summary == null || summary.isEmpty()) return;
+        synchronized (CONTROLLER_RUMBLE) {
+            CONTROLLER_RUMBLE.remove(key);
+            if (CONTROLLER_RUMBLE.size() >= MAX_CONTROLLER_RUMBLE_ENTRIES) {
+                java.util.Iterator<String> it = CONTROLLER_RUMBLE.keySet().iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            CONTROLLER_RUMBLE.put(key, summary);
+        }
+    }
+
+    static void clearControllerRumbleForTests() {
+        synchronized (CONTROLLER_RUMBLE) {
+            CONTROLLER_RUMBLE.clear();
+        }
+    }
+
+    /** Controller vibrator IDs and amplitude-control capabilities seen in this app process, or empty when none. */
+    static String controllerRumbleSection() {
+        java.util.List<String> lines;
+        synchronized (CONTROLLER_RUMBLE) {
+            if (CONTROLLER_RUMBLE.isEmpty()) return "";
+            lines = new java.util.ArrayList<>(CONTROLLER_RUMBLE.values());
+        }
+        StringBuilder out = new StringBuilder("Controller rumble diagnostics:\n");
+        for (String line : lines) {
+            String safe = RedactedLog.redact(line);
+            if (safe != null && !safe.isEmpty()) {
+                out.append(safe).append('\n');
+            }
+        }
+        return out.length() > "Controller rumble diagnostics:\n".length() ? out.append('\n').toString() : "";
+    }
+
+    /** The engine of the last stream, and why it could not start the stream if it did not. */
     static String engineSection() {
         return "Streaming engine for the last stream:\n" + StreamEngine.summary() + "\n\n";
+    }
+
+    /** Recent USB forwarding usbfs/URB diagnostics (redacted line-by-line), or empty when unused. */
+    static String usbDiagnosticsSection() {
+        String raw = "";
+        if (com.limelight.nvstream.jni.NightjarJni.isAvailable()) {
+            try {
+                String text = com.limelight.nvstream.jni.NightjarJni.usbDiagnostics();
+                raw = text == null ? "" : text;
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        }
+        return formatUsbDiagnosticsSection(raw);
+    }
+
+    static String formatUsbDiagnosticsSection(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder("Last USB forwarding diagnostics:\n");
+        for (String line : raw.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            String safe = RedactedLog.redact(trimmed);
+            if (safe != null && !safe.isEmpty()) {
+                out.append(safe).append('\n');
+            }
+        }
+        return out.length() > "Last USB forwarding diagnostics:\n".length() ? out.append('\n').toString() : "";
     }
 
     public static void show(Activity activity) {
@@ -119,8 +211,11 @@ public final class ProblemReport {
         String text = header()
                 + RecentStreams.section()
                 + engineSection()
+                + streamDiagnosticsSection()
                 + "Last decoder configuration:\n" + decoderDiagnostics + "\n\n"
                 + "Last audio configuration:\n" + audioDiagnostics + "\n\n"
+                + controllerRumbleSection()
+                + usbDiagnosticsSection()
                 + LimeLog.getRedactedLog() + "\n\nLast crash record:\n" + CrashCapture.lastReport(activity);
         try (FileOutputStream output = new FileOutputStream(report)) {
             output.write(text.getBytes(StandardCharsets.UTF_8));

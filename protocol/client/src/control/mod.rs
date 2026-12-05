@@ -17,6 +17,8 @@ pub mod events;
 pub mod haptics;
 pub mod messages;
 pub mod negotiation;
+pub mod party_audio;
+pub mod ps_speaker;
 pub mod session;
 pub mod wire;
 
@@ -24,4 +26,4 @@ pub use events::{ConnectionStatus, ControlEvent, CursorShape, HdrMetadata};
 pub use messages::{ClientMessage, FrameFecStatus};
 pub use negotiation::HostCapabilities;
 pub use session::{ControlSession, Outgoing, SendError, SessionOptions};
-pub use wire::{channel, ptype, Delivery};
+pub use wire::{Delivery, channel, ptype};

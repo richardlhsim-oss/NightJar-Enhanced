@@ -19,6 +19,7 @@ export const TABLE_FORMAT = 'nightjar-device-table';
 const MAX_TEXT = 96;
 const MAX_DECODERS = 8;
 const IDENTIFIER = /^[A-Za-z0-9._/-]{1,96}$/;
+const LEGACY_DESKTOP_DECODER = /^([A-Za-z0-9._/-]+) (d3d11va|vaapi|videotoolbox|vulkan|nvdec)$/;
 const VENDOR_KEY = /^vendor\.[A-Za-z0-9._-]{1,120}$/;
 const CLIP = /^\d{2,5}x\d{2,5}@\d{1,3}$/;
 const METRICS = ['frameIntervalMs', 'frameCallbackDelayMs', 'inputDispatchAgeMs', 'timerWakeupDelayMs'];
@@ -106,6 +107,9 @@ export function validateResults(input) {
   known('', input, ['format', 'version', 'app', 'device', 'decoderBenchmark', 'latencyTest']);
 
   const results = { format: FORMAT, version: VERSION };
+  const rawDevice = isObject(input.device) ? input.device : null;
+  const isAndroid = !rawDevice || rawDevice.os === undefined || rawDevice.os === null || rawDevice.os === 'android';
+
   const app = input.app;
   if (check('app', isObject(app), 'missing')) {
     known('app.', app, ['name', 'version', 'build']);
@@ -113,17 +117,19 @@ export function validateResults(input) {
     results.app = {
       name: 'Nightjar',
       version: text('app.version', app.version),
-      build: integer('app.build', app.build, 0, 1e9, false)
+      build: integer('app.build', app.build, 0, 1e9, !isAndroid)
     };
   }
 
   const device = input.device;
   if (check('device', isObject(device), 'missing')) {
-    known('device.', device, [...DEVICE_TEXT, 'sdk', 'gpu']);
+    known('device.', device, [...DEVICE_TEXT, 'sdk', 'gpu', 'os', 'arch']);
     results.device = {};
     for (const key of DEVICE_TEXT) results.device[key] = text('device.' + key, device[key]);
-    results.device.sdk = integer('device.sdk', device.sdk, 1, 100, false);
+    results.device.sdk = integer('device.sdk', device.sdk, 1, 100, !isAndroid);
     results.device.gpu = text('device.gpu', device.gpu);
+    if (device.os !== undefined) results.device.os = identifier('device.os', device.os);
+    if (device.arch !== undefined) results.device.arch = identifier('device.arch', device.arch);
   }
 
   const benchmark = input.decoderBenchmark;
@@ -140,15 +146,21 @@ export function validateResults(input) {
       benchmark.results.slice(0, MAX_DECODERS).forEach((decoder, index) => {
         const path = 'decoderBenchmark.results[' + index + ']';
         if (!check(path, isObject(decoder), 'not an object')) return;
-        known(path + '.', decoder, ['codec', 'mime', 'decoder', 'medianDecodeMs', 'featureLowLatency', 'vendorLowLatencyKeys']);
+        known(path + '.', decoder, ['codec', 'mime', 'decoder', 'backend', 'medianDecodeMs', 'featureLowLatency', 'vendorLowLatencyKeys']);
+        let rawDecoder = decoder.decoder;
+        if (!isAndroid && typeof rawDecoder === 'string' && rawDecoder.length <= MAX_TEXT) {
+          const legacy = rawDecoder.match(LEGACY_DESKTOP_DECODER);
+          if (legacy) rawDecoder = legacy[1] + '_' + legacy[2];
+        }
         const entry = {
           codec: text(path + '.codec', decoder.codec),
           mime: identifier(path + '.mime', decoder.mime),
-          decoder: identifier(path + '.decoder', decoder.decoder),
-          medianDecodeMs: decimal(path + '.medianDecodeMs', decoder.medianDecodeMs, 1000),
-          featureLowLatency: bool(path + '.featureLowLatency', decoder.featureLowLatency, true),
-          vendorLowLatencyKeys: null
+          decoder: identifier(path + '.decoder', rawDecoder)
         };
+        if (decoder.backend !== undefined) entry.backend = text(path + '.backend', decoder.backend);
+        entry.medianDecodeMs = decimal(path + '.medianDecodeMs', decoder.medianDecodeMs, 1000);
+        entry.featureLowLatency = bool(path + '.featureLowLatency', decoder.featureLowLatency, true);
+        entry.vendorLowLatencyKeys = null;
         const keys = decoder.vendorLowLatencyKeys;
         if (keys !== null && keys !== undefined) {
           if (check(path + '.vendorLowLatencyKeys', Array.isArray(keys) && keys.length <= 32, 'must be a list of at most 32 keys or null')) {

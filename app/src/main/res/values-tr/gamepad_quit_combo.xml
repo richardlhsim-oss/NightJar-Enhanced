@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_list_gamepad_quit_combo">Kumandayla çıkış kombinasyonu</string>
-    <string name="summary_list_gamepad_quit_combo">Yayından çıkmak için bu düğmeleri basılı tutun; hepsi bırakılınca yayın biter. Kapalı, bunu Start+Select+LB+RB ile açılan yayın menüsüne bırakır. Sonraki yayından itibaren geçerlidir.</string>
+    <string name="title_list_gamepad_quit_combo">Akıştan çıkış kısayolu</string>
+    <string name="summary_list_gamepad_quit_combo">Kontrol Merkezini açmadan akıştan çıkmak için bu düğme bileşimini basılı tutun. Oyunlarınızın kullanmadığı bir bileşim seçin.</string>
     <string name="gamepad_quit_combo_off">Kapalı</string>
     <string name="stream_controller_mouse">Kumanda faresi</string>
-    <string name="title_list_guide_menu_hold">Yayın menüsü için Guide düğmesini basılı tut</string>
-    <string name="summary_list_guide_menu_hold">Kısa basış PC\'ye yine Guide olarak gider. Sonraki yayından itibaren geçerlidir.</string>
+    <string name="title_list_guide_menu_hold">Kontrol Merkezi için Guide basılı tutma</string>
+    <string name="summary_list_guide_menu_hold">Kontrol Merkezini açmak için Guide düğmesinin ne kadar basılı tutulacağını ayarlar (kısa basışlar bilgisayara gider). Oyunlar uzun Guide basışlarını kullanıyorsa Kapalı yapın.</string>
 </resources>

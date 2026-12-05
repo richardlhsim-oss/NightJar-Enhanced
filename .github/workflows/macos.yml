@@ -1,0 +1,84 @@
+name: macOS desktop
+
+on:
+  pull_request:
+    paths:
+      - 'protocol/**'
+      - 'app/build.gradle'
+      - 'app/src/main/assets/**'
+      - 'app/src/main/res/**'
+      - '.github/workflows/macos.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'protocol/**'
+      - 'app/build.gradle'
+      - 'app/src/main/assets/**'
+      - 'app/src/main/res/**'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Desktop on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    defaults:
+      run:
+        working-directory: protocol
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          brew install cmake meson ninja pkg-config nasm
+          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - uses: taiki-e/install-action@2b545d4fd42fdd72ed2a44eab8fedd1850e8f731 # nextest
+      # Compiled dependencies, after the toolchain (the key names its rustc). Before the media
+      # cache below: post steps run in reverse, so the media prefix is saved before rust-cache's
+      # cleanup prunes target/ to Cargo's own files.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: 'protocol -> target'
+          key: ${{ hashFiles('protocol/Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The media libraries macos-deps.sh builds (SDL, Opus, dav1d, FFmpeg), per architecture.
+      # Its prefix is named after the hash of the script and its FFmpeg/SDL patches and is reused once complete.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: protocol/target/macos-native/*/prefix
+          key: macos-media-${{ runner.arch }}-${{ hashFiles('protocol/desktop-media/macos-deps.sh', 'protocol/desktop-media/ffmpeg-patches/macos/*.patch', 'protocol/vendor/sdl3-src/patches/metal-command-queue.patch') }}
+      - name: Build the application and verify a relocated copy
+        run: |
+          python3 desktop/package-macos.py --debug
+          python3 desktop/tests/verify_macos_bundle.py target/debug/Nightjar.app
+      - name: Test and lint against the bundled media libraries
+        run: |
+          native_prefix=$(desktop-media/macos-deps.sh "$PWD/target/macos-native")
+          export NIGHTJAR_FFMPEG_DIR="$native_prefix" PKG_CONFIG_PATH="$native_prefix/lib/pkgconfig"
+          cargo clippy --workspace --all-targets --features nightjar-desktop/demo-library --locked -- -D warnings
+          # The mouse-pace loopback test measures wall-clock gaps for an idle machine; the shared
+          # macOS runners' scheduling misses its 3 ms (p90 5.9 ms, 2026-11-10); run it on a Mac by hand.
+          cargo nextest run --locked --no-fail-fast -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-core -p nightjar-policy -p rubylight-protocol -E 'not test(unbatched_mouse_motion_reaches_the_host_at_the_mouse_pace)'
+          cargo test --doc --locked -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-core -p nightjar-policy -p rubylight-protocol
+      - name: Cross-package and inspect the Intel archive on Apple Silicon
+        if: runner.arch == 'ARM64'
+        run: |
+          rustup target add x86_64-apple-darwin
+          python3 desktop/package-macos.py --debug --arch x86_64 --zip
+          ditto -x -k target/x86_64-apple-darwin/debug/Nightjar-*-macos-x86_64.zip "$RUNNER_TEMP/intel-archive"
+          python3 desktop/tests/verify_macos_bundle.py --arch x86_64 --inspect-only "$RUNNER_TEMP/intel-archive/Nightjar.app"

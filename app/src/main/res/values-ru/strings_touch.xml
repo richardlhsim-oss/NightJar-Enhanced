@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_touch_off_help">Сенсор выключен. Смахните назад или нажмите «Назад», чтобы открыть меню трансляции.</string>
+    <string name="stream_touch_off_help">Сенсор выключен. Смахните назад или нажмите «Назад», чтобы открыть Центр управления.</string>
     <string name="title_local_cursor_speed">Скорость локального курсора</string>
-    <string name="title_trackpad_acceleration">Ускорение указателя</string>
-    <string name="summary_trackpad_acceleration">Быстрые движения пальцем перемещают указатель дальше, чем медленные, поэтому мелкие движения остаются точными. Для режимов «Трекпад» и «Локальный курсор».</string>
-    <string name="title_trackpad_acceleration_curve">Сила ускорения</string>
+    <string name="title_trackpad_acceleration">Ускорение трекпада</string>
+    <string name="summary_trackpad_acceleration">Медленные движения целятся точно, а быстрые проходят дальше. Выключите для движения 1:1; применится со следующего потока.</string>
     <string-array name="trackpad_acceleration_curve_names">
+        <item>@string/settings_choice_off</item>
         <item>Слабая</item>
         <item>Средняя</item>
         <item>Сильная</item>
     </string-array>
-    <string name="title_trackpad_momentum">Инерция после быстрого жеста</string>
-    <string name="summary_trackpad_momentum">После быстрого жеста указатель продолжает двигаться и замедляется. Коснитесь экрана, чтобы остановить его. Для режимов «Трекпад» и «Локальный курсор».</string>
-    <string name="title_trackpad_momentum_glide">Дальность инерции</string>
+    <string name="title_trackpad_momentum">Инерция взмаха на трекпаде</string>
+    <string name="summary_trackpad_momentum">Позволяет курсору слегка скользить после быстрого смахивания; коснитесь снова, чтобы остановить сразу. Работает в режимах трекпада и Локального курсора.</string>
     <string-array name="trackpad_momentum_glide_names">
+        <item>@string/settings_choice_off</item>
         <item>Короткая</item>
         <item>Средняя</item>
         <item>Длинная</item>
     </string-array>
     <string name="title_trackpad_area">Область трекпада</string>
-    <string name="summary_trackpad_area">Жесты режимов «Трекпад» и «Локальный курсор» начинаются только в этой части экрана. Касания, начатые в другом месте, игнорируются.</string>
+    <string name="summary_trackpad_area">Область экрана для жестов трекпада и Локального курсора. Выберите одну половину, чтобы свободно положить второй большой палец.</string>
     <string-array name="trackpad_area_names">
         <item>Весь экран</item>
         <item>Правая половина</item>
@@ -28,7 +28,7 @@
         <item>Верхняя половина</item>
     </string-array>
     <string name="title_three_finger_tap">Касание тремя пальцами</string>
-    <string name="summary_three_finger_tap">Что делает быстрое касание тремя пальцами в режимах «Трекпад», «Прямое управление мышью» и «Локальный курсор».</string>
+    <string name="summary_three_finger_tap">Действие на быстрое касание тремя пальцами: клавиатура Android, клавиатура ПК (с F-клавишами/Ctrl/Win), панель Клавиатура и мышь, средний клик или Выкл.</string>
     <string-array name="three_finger_tap_names">
         <item>@string/desktop_controls_system_keyboard</item>
         <item>Средний щелчок</item>
@@ -38,7 +38,11 @@
     </string-array>
     <string name="stream_cursor_shape_rejected">Nightjar не может нарисовать форму курсора ПК и показывает стандартную стрелку.</string>
     <string name="title_four_finger_tap">Касание четырьмя пальцами</string>
-    <string name="summary_four_finger_tap">Действие при быстром касании четырьмя пальцами в режимах «Тачпад», «Прямая мышь» и «Локальный курсор».</string>
-    <string name="title_multi_touch_finger_taps">Касания несколькими пальцами в режиме «Мультитач»</string>
-    <string name="summary_multi_touch_finger_taps">Касания тремя и четырьмя пальцами выполняют своё действие и в режиме «Мультитач», а ПК эти касания не получает. Оставьте выключенным для игр, где нужны три или четыре пальца.</string>
+    <string name="summary_four_finger_tap">Действие на быстрое касание четырьмя пальцами: клавиатура Android, клавиатура ПК (с F-клавишами/Ctrl/Win), панель Клавиатура и мышь, средний клик или Выкл.</string>
+    <string name="title_multi_touch_finger_taps">Касания пальцами в режиме мультитач</string>
+    <string name="title_finger_tap_on_cancel">Восстанавливать отменённые касания</string>
+    <string name="summary_finger_tap_on_cancel">Выполнять действия касания тремя и четырьмя пальцами, даже если Android рано отменил жест. Включайте, только если жесты не срабатывают.</string>
+    <string name="summary_multi_touch_finger_taps">Срабатывание жестов касания тремя и четырьмя пальцами в режиме мультитач вместо отправки этих касаний на ПК.</string>
+    <string name="title_pinch_to_zoom">Масштабирование щипком</string>
+    <string name="summary_pinch_to_zoom">Сводите два пальца для масштабирования и сдвига видео в сенсорном режиме. Оставьте выключенным, чтобы использовать два пальца для прокрутки.</string>
 </resources>

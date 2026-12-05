@@ -1,0 +1,5 @@
+• Steam Controller (2026) over Bluetooth LE with dual trackpads, gyro, haptics, and USB/BLE fixes.
+• PC app lists follow Home's sort (last played, play time, or Z–A) with richer game facts.
+• Independent Control Center scale (75%–150%) and optional Android device battery reporting.
+• External/foldable display sizing, duplicable on-screen buttons, and fixed keycap clipping.
+• Smoother video pacing, faster startup, and networking/recovery fixes across Android & Desktop.

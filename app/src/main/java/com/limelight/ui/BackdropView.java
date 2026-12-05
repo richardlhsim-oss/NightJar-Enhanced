@@ -59,7 +59,7 @@ public class BackdropView extends FrameLayout {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Executor executor = WORKER;
 
-    private int canvas = 0xFF0B0D12;
+    private int canvas = 0xFF050608;
     private String wantedKey;
     private Bitmap wantedCover;
     private boolean wantedNoArt;
@@ -70,6 +70,7 @@ public class BackdropView extends FrameLayout {
     private int[] fadeColors;
     private float[] fadeStops;
     private AmbientListener ambientListener;
+    private CoverListener coverListener;
     private final android.view.ViewTreeObserver.OnGlobalLayoutListener aligner = this::align;
     private int request;
     private int changes;
@@ -133,7 +134,14 @@ public class BackdropView extends FrameLayout {
 
     /** The screen's own colour: a game with no art gets it, and the blur fades into it. */
     public void setCanvasColor(int color) {
-        canvas = color | 0xFF000000;
+        int opaque = color | 0xFF000000;
+        if (canvas == opaque) return;
+        canvas = opaque;
+        cache.evictAll();
+        if (shownKey != null) {
+            shownKey = null;
+            applyWanted();
+        }
     }
 
     /** Which bake this screen wants: day or night, and portrait for a tall window. */
@@ -154,15 +162,25 @@ public class BackdropView extends FrameLayout {
      * It reaches the foot of the window, where lists and glass sit on it.
      */
     public void setFade(int color, float[] stops, float[] alphas) {
-        fadeColors = new int[stops.length];
+        int[] nextColors = new int[stops.length];
         for (int i = 0; i < stops.length; i++) {
-            fadeColors[i] = (Math.round(alphas[i] * 255f) << 24) | (color & 0xFFFFFF);
+            nextColors[i] = (Math.round(alphas[i] * 255f) << 24) | (color & 0xFFFFFF);
         }
+        boolean changed = !java.util.Arrays.equals(fadeColors, nextColors)
+                || !java.util.Arrays.equals(fadeStops, stops);
+        fadeColors = nextColors;
         fadeStops = stops;
         if (fadePaint == null) fadePaint = new android.graphics.Paint();
         fadePaint.setShader(null);
         setWillNotDraw(false);
         invalidate();
+        if (changed) {
+            cache.evictAll();
+            if (shownKey != null) {
+                shownKey = null;
+                applyWanted();
+            }
+        }
     }
 
     @Override
@@ -208,13 +226,34 @@ public class BackdropView extends FrameLayout {
         if (listener != null && shown != null) listener.onAmbient(shown.raw, false);
     }
 
+    /** Told the cover each ambient is made of as its fade starts, for art that changes in the same step. */
+    public interface CoverListener {
+        /**
+         * {@code key} is what {@link #focus} was asked for. {@code cover} is null for the plain canvas, and for a game whose
+         * cover is still loading: the ambient stays as it is then, but no other game's picture should.
+         */
+        void onCover(String key, Bitmap cover, boolean animate);
+    }
+
+    public void setCoverListener(CoverListener listener) {
+        coverListener = listener;
+    }
+
     /** High contrast dims the backdrop further, as a multiply on the layers, not another layer on top. */
     public void setDim(float brightness) {
         LightingColorFilter filter = brightness >= 1f ? null : new LightingColorFilter(
                 0xFF000000 | (Math.round(brightness * 255) * 0x010101), 0);
         back.setColorFilter(filter);
         front.setColorFilter(filter);
-        dimmed = filter != null;
+        boolean nextDim = filter != null;
+        if (dimmed != nextDim) {
+            dimmed = nextDim;
+            cache.evictAll();
+            if (shownKey != null) {
+                shownKey = null;
+                applyWanted();
+            }
+        }
     }
 
     /** Called once, when the backdrop first covers the whole window, so the window's own background can go. */
@@ -271,8 +310,10 @@ public class BackdropView extends FrameLayout {
         if (key == null || last == null || bitmap == null || !last.startsWith(key + "@")) return false;
         handler.removeCallbacks(apply);
         endTransition();
-        Baked baked = bakeFor(bitmap, getWidth(), getHeight(), fadeColors, fadeStops, dimmed);
-        cache.put(last, baked);
+        int w = getWidth();
+        int h = getHeight();
+        Baked baked = bakeFor(bitmap, w, h, fadeColors, fadeStops, dimmed);
+        if (w > 0 && h > 0) cache.put(last, baked);
         shownKey = last;
         back.setImageBitmap(baked.show);
         shown = baked;
@@ -291,16 +332,21 @@ public class BackdropView extends FrameLayout {
         if (wantedCover == null && !wantedNoArt) {
             // Still loading: keep what is shown rather than flashing the canvas, and drop a blur that is in flight.
             request++;
+            if (coverListener != null && wantedKey != null) {
+                coverListener.onCover(wantedKey, null, !Motion.reduced(getContext()) && getWindowToken() != null);
+            }
             return;
         }
-        String key = cacheKey(wantedKey, wantedCover);
-        if (key.equals(shownKey)) return;
-        Baked cached = cache.get(key);
-        int id = ++request;
         int w = getWidth();
         int h = getHeight();
+        String asked = wantedKey;
+        String key = cacheKey(asked, wantedCover);
+        // Every call invalidates what is in flight, also when the wanted game is the one already shown.
+        int id = ++request;
+        if (key.equals(shownKey)) return;
+        Baked cached = cache.get(key);
         if (cached != null && cached.forWidth == w && cached.forHeight == h) {
-            display(key, cached);
+            display(key, cached, asked, wantedCover);
             return;
         }
         Bitmap cover = wantedCover;
@@ -313,9 +359,12 @@ public class BackdropView extends FrameLayout {
             Bitmap raw = cached != null ? cached.raw : BackdropBlur.make(cover, canvas, bakeDay, bakePortrait);
             Baked made = bakeFor(raw, w, h, colors, stops, dim);
             handler.post(() -> {
-                cache.put(key, made);
+                if (made.forWidth > 0 && made.forHeight > 0
+                        && made.forWidth == getWidth() && made.forHeight == getHeight()) {
+                    cache.put(key, made);
+                }
                 // A newer request, even one still waiting out its settle time, has the say.
-                if (id == request) display(key, made);
+                if (id == request) display(key, made, asked, cover);
             });
         });
     }
@@ -324,7 +373,7 @@ public class BackdropView extends FrameLayout {
         return cover == null ? key + "@canvas" : key + "@" + System.identityHashCode(cover);
     }
 
-    private void display(String key, Baked baked) {
+    private void display(String key, Baked baked, String asked, Bitmap cover) {
         shownKey = key;
         handoffKey = key;
         handoffBitmap = baked.raw;
@@ -332,6 +381,7 @@ public class BackdropView extends FrameLayout {
         endTransition();
         boolean cut = Motion.reduced(getContext()) || getWindowToken() == null;
         if (ambientListener != null) ambientListener.onAmbient(baked.raw, !cut);
+        if (coverListener != null) coverListener.onCover(asked, cover, !cut);
         if (cut) {
             back.setImageBitmap(baked.show);
             shown = baked;
@@ -406,11 +456,7 @@ public class BackdropView extends FrameLayout {
         getViewTreeObserver().removeOnGlobalLayoutListener(aligner);
         handler.removeCallbacks(apply);
         request++;
-        if (transition != null) {
-            AnimatorSet running = transition;
-            transition = null;
-            running.cancel();
-        }
+        endTransition();
     }
 
     @Override

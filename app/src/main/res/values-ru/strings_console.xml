@@ -16,7 +16,7 @@
     <string name="console_badge_running">Запущена</string>
     <string name="console_badge_suspended">Приостановлена</string>
     <string name="console_card_on_host">На %1$s</string>
-    <string name="console_card_on_hosts">На хостах: %1$d</string>
+    <string name="console_card_on_hosts">На %1$d ПК</string>
     <string name="console_host_games">Игр: %1$d</string>
     <string name="console_host_saved_games">Не в сети. Сохранённых игр: %1$d</string>
     <string name="console_host_offline">Не в сети</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">%1$s запущена. Если начать эту игру, она закроется.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Основные настройки</string>
-    <string name="console_home_setting_title">Открывать на главной</string>
-    <string name="console_home_setting_summary">Запуск с игр для продолжения и библиотеки. Если выключено, запуск со списка ПК.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Недавно запускались</string>
     <string name="console_row_other">Другие приложения</string>
@@ -74,4 +72,6 @@
     <string name="pc_status_online">В сети</string>
     <string name="pc_status_not_paired">Не сопряжён</string>
     <string name="pc_action_wake">Разбудить</string>
+    <string name="console_filter_only_pc">Показывать только игры этого ПК</string>
+    <string name="console_filter_all_pcs">Показывать игры всех ПК</string>
 </resources>

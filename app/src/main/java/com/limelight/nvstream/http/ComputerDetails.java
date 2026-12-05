@@ -115,6 +115,15 @@ public class ComputerDetails {
     public boolean virtualDisplayFrameLimiterEnabled;
     public long frameLimiterFpsLimitMilliHz;
     public long pyroWaveHostLinkMbps;
+    /** How the last poll reached the PC (InternetPlay.path): "lan", "ipv6", "mapped" or "punched". Not saved. */
+    public String internetPath;
+    /** Why no path reached a PC that gave this device internet play details, in words; null otherwise. Not saved. */
+    public String unreachable;
+    /**
+     * The last poll reached none of the PC's addresses, and at one of them another certificate than the pinned one
+     * answered: another PC or program answers in its place. Not saved.
+     */
+    public volatile boolean anotherCertificate;
     public int pyroWaveBandwidthProbeBytes;
     /** Frame-shaped UDP probes with the handshake (Vibeshine), and the FEC its wire budget counts. */
     public boolean pyroWaveBurstProbe;
@@ -222,29 +231,11 @@ public class ComputerDetails {
         return alias != null && !alias.isEmpty() ? alias : name;
     }
 
-    public int guessExternalPort() {
-        if (externalPort != 0) {
-            return externalPort;
-        }
-        else if (remoteAddress != null) {
-            return remoteAddress.port;
-        }
-        else if (activeAddress != null) {
-            return activeAddress.port;
-        }
-        else if (ipv6Address != null) {
-            return ipv6Address.port;
-        }
-        else if (localAddress != null) {
-            return localAddress.port;
-        }
-        else {
-            return NvHTTP.DEFAULT_HTTP_PORT;
-        }
-    }
-
     public void update(ComputerDetails details) {
         this.state = details.state;
+        this.internetPath = details.internetPath;
+        this.unreachable = details.unreachable;
+        this.anotherCertificate = details.anotherCertificate;
         this.name = details.name;
         this.uuid = details.uuid;
         if (details.activeAddress != null) {
@@ -306,6 +297,24 @@ public class ComputerDetails {
         this.pyroWaveMinParityShards = details.pyroWaveMinParityShards;
         this.packed444Modes = details.packed444Modes;
         this.hostLastFailure = details.hostLastFailure;
+    }
+
+    /**
+     * Every field's value as it is now, for telling whether a poll brought news: two PCs are the same while
+     * {@code Arrays.deepEquals} says so of these. A screen that redraws only on news misses a field left out
+     * here, so a new field goes in too; ComputerDetailsFieldsTest fails until it does.
+     */
+    public Object[] fields() {
+        return new Object[] {
+                uuid, name, alias, localAddress, remoteAddress, manualAddress, ipv6Address, pinnedAddress,
+                macAddress, serverCert, state, activeAddress, httpsPort, externalPort, pairState, runningGameId,
+                sessionIdle, runningGameUuid, rawAppList, nvidiaServer, permission, caps, encoderBitrateSupported,
+                encoderBitrateKbps, initialEncoderBitrateKbps, new ArrayList<>(serverCommands), frameLimiterEnabled,
+                virtualDisplayFrameLimiterEnabled, frameLimiterFpsLimitMilliHz, pyroWaveHostLinkMbps,
+                pyroWaveBandwidthProbeBytes, pyroWaveBurstProbe, pyroWaveCriticalFecPercentage,
+                pyroWaveMinParityShards, packed444Modes, hostLastFailure, internetPath, unreachable,
+                anotherCertificate,
+        };
     }
 
     private static void appendIfKnown(StringBuilder str, String label, Object value) {

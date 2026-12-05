@@ -70,4 +70,20 @@ public class SeekBarPreferenceTest {
         assertEquals(-5, SeekBarPreference.nudge(-7, true, false, 5, -20, 20));
         assertEquals(-10, SeekBarPreference.nudge(-7, false, false, 5, -20, 20));
     }
+
+    @Test
+    public void pyroWaveExtendedLogRangeRoundTripsUpTo8GbpsWhileKeepingLanPrecision() {
+        int pyroMax = com.limelight.nvstream.StreamConfiguration.PYROWAVE_MAX_BITRATE_KBPS;
+        assertEquals(8_000_000, pyroMax);
+        int from = SeekBarPreference.logValueToPosition(10_000, MIN, pyroMax);
+        int to = SeekBarPreference.logValueToPosition(80_000, MIN, pyroMax);
+        assertTrue("10–80 Mbps keeps >20% of the log slider even at 8 Gbps max",
+                to - from > SeekBarPreference.LOG_POSITIONS * 20 / 100);
+        for (int kbps : new int[] {20_000, 100_000, 1_500_000, 2_800_000, 5_000_000, 8_000_000}) {
+            int pos = SeekBarPreference.logValueToPosition(kbps, MIN, pyroMax);
+            assertEquals(kbps, SeekBarPreference.positionToLogValue(pos, MIN, pyroMax));
+        }
+        assertEquals(pyroMax, SeekBarPreference.nudge(pyroMax, true, true, 500, MIN, pyroMax));
+        assertEquals(2_900_000, SeekBarPreference.nudge(2_800_000, true, true, 500, MIN, pyroMax));
+    }
 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">Ratón: puntero de escritorio, bloqueado</string>
+    <string name="stream_mouse_mode_captured_locked">Ratón: capturado, bloqueado</string>
+    <string name="stream_mouse_mode_automatic">Ratón: automático</string>
+    <string name="stream_mouse_status_automatic_desktop">Ratón: automático, puntero de escritorio</string>
+    <string name="stream_mouse_status_automatic_captured">Ratón: automático, capturado</string>
+    <string name="stream_mouse_status_desktop_locked">Ratón: puntero de escritorio (bloqueado)</string>
+    <string name="stream_mouse_status_captured_locked">Ratón: capturado (bloqueado)</string>
+    <string name="stream_mouse_status_unsupported">Ratón: capturado (este PC no puede cambiarlo)</string>
+    <string name="stream_mouse_status_waiting">Ratón: capturado (esperando al PC)</string>
+</resources>

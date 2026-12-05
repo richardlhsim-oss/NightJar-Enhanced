@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="host_update_available">Rubylight %1$s 更新可用</string>
-    <string name="host_update_stream_notice">Rubylight %1$s 已發布。請在主機的「維護」分頁中更新。</string>
+    <string name="host_update_stream_notice">Rubylight %1$s 已發布。請在 Rubylight 的「維護」分頁中更新。</string>
     <string name="update_stream_notice">Nightjar %1$s 已發布。請開啟 Nightjar 設定進行更新。</string>
     <string name="title_check_updates">自動檢查更新</string>
-    <string name="summary_check_updates">開啟應用程式時檢查是否有新版本，每天最多兩次。未經你選擇，不會安裝任何內容。</string>
+    <string name="summary_check_updates">啟動時自動檢查更新，不會自行安裝任何內容。</string>
     <string name="title_check_updates_now">立即檢查更新</string>
-    <string name="summary_check_updates_now">尋找較新的版本</string>
+    <string name="summary_check_updates_now">立即檢查是否有新版 Nightjar。</string>
     <string name="update_checking">正在檢查更新…</string>
     <string name="update_up_to_date">已是最新版本</string>
     <string name="update_check_failed">無法檢查更新</string>
@@ -30,4 +30,10 @@
     <string name="update_error_install_start">無法開始更新。</string>
     <string name="update_error_install">無法安裝更新：%1$s</string>
     <string name="update_error_install_blocked">Android 未開啟安裝畫面。請重新嘗試更新。</string>
+    <string name="host_update_pill">更新至 %1$s</string>
+    <string name="host_update_pill_a11y">將 %1$s 上的串流應用程式更新至 %2$s</string>
+    <string name="host_update_stream_notice_in_app">Rubylight %1$s 已推出。可從控制中心或 PC 卡片更新。</string>
+    <string name="host_update_stream_action">將主機更新至 %1$s</string>
+    <string name="host_update_stream_detail">將結束串流並重新啟動電腦上的串流應用程式</string>
+    <string name="host_update_stream_confirm">這將結束目前串流並重新啟動電腦上的串流應用程式以安裝版本 %1$s。</string>
 </resources>

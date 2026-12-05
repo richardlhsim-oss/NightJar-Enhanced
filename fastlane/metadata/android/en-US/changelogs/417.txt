@@ -1,0 +1,5 @@
+- Obsidian Ruby 7.0 interface with a focused 4-tab Control Center, sculpted on-screen controller, and folded settings.
+- Couch Party Audio mixer for balancing game sound, party voice, ducking, and PC speakers.
+- Host Hub Sync for paired PC profiles and settings across devices.
+- Steam Controller (2026) direct HID support and custom Vulkan drivers on Mali/MediaTek.
+- Fixed Smoothest 120 fps pacing, Recommended bitrate resets, Google TV keepalive, and HDR/capture recovery.

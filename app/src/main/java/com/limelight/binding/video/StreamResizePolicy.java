@@ -142,4 +142,53 @@ public final class StreamResizePolicy {
     public static int[] coveringMax(int maxWidth, int maxHeight, int width, int height) {
         return new int[] {Math.max(maxWidth, width), Math.max(maxHeight, height)};
     }
+
+    /** android.view.Display.DEFAULT_DISPLAY: the display a fold or unfold moves between panels. */
+    static final int DEFAULT_DISPLAY_ID = 0;
+
+    /**
+     * The panel sizes for coveringSize, from the displays the app sees: ids[i] with the {width,
+     * height} of each of its modes in modes[i], builtIn[i] for a display built into the device
+     * (DisplayManager.DISPLAY_CATEGORY_BUILT_IN_DISPLAYS, which also lists one that is off). The
+     * stream's own display (videoId) always counts. On the default display, which a fold or unfold
+     * moves between panels, every built-in display counts too: on a foldable whose panels are
+     * separate displays (Galaxy Z Fold7: cover and inner screen, the one not in use disabled), the
+     * stream's display lists only the panel it is on. External, wireless and virtual displays never
+     * count, nor do other displays for a stream shown elsewhere (Dual screen's second stream).
+     */
+    public static int[][] coveringPanels(int videoId, int[] ids, boolean[] builtIn, int[][][] modes) {
+        java.util.List<int[]> panels = new java.util.ArrayList<>();
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == videoId || (videoId == DEFAULT_DISPLAY_ID && builtIn[i])) {
+                java.util.Collections.addAll(panels, modes[i]);
+            }
+        }
+        return panels.toArray(new int[0][]);
+    }
+
+    /**
+     * The size covering what a stream switches to on its own, for the decoder's maximum up front;
+     * null when nothing is known. A stream that turns with the device takes either orientation of
+     * its launch size. A foldable's stream at its own resolution takes any of its panels' sizes, in
+     * the launch orientation, or in either when it also turns. Sizes are {width, height}.
+     */
+    public static int[] coveringSize(int launchWidth, int launchHeight, boolean turns, int[][] panels) {
+        int[] covering = null;
+        if (turns) {
+            int side = Math.max(launchWidth, launchHeight);
+            covering = new int[] {side, side};
+        }
+        if (panels != null) {
+            boolean landscape = launchWidth >= launchHeight;
+            for (int[] panel : panels) {
+                if (panel[0] <= 0 || panel[1] <= 0) continue;
+                int longSide = Math.max(panel[0], panel[1]);
+                int shortSide = Math.min(panel[0], panel[1]);
+                int[] size = turns ? new int[] {longSide, longSide} :
+                        landscape ? new int[] {longSide, shortSide} : new int[] {shortSide, longSide};
+                covering = covering == null ? size : coveringMax(covering[0], covering[1], size[0], size[1]);
+            }
+        }
+        return covering;
+    }
 }

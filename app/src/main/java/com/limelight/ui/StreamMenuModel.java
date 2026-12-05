@@ -2,6 +2,8 @@ package com.limelight.ui;
 
 import androidx.annotation.VisibleForTesting;
 
+import com.limelight.nvstream.jni.NightjarJni;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -19,43 +21,6 @@ import java.util.List;
 public final class StreamMenuModel {
     private StreamMenuModel() { }
 
-    /** One JSON request in, one JSON answer out: {@code {"ok": …}} or {@code {"error": code, "detail": …}}. */
-    public interface Calls {
-        String call(String request);
-    }
-
-    private static Calls calls;
-
-    private static synchronized Calls calls() {
-        if (calls == null) calls = load();
-        return calls;
-    }
-
-    /** JVM tests cannot load the library; they answer from the Rust sources instead. */
-    @VisibleForTesting
-    public static synchronized void use(Calls replacement) {
-        calls = replacement;
-    }
-
-    private static Calls load() {
-        try {
-            System.loadLibrary("nightjar_core");
-            return StreamMenuModel::call;
-        } catch (UnsatisfiedLinkError e) {
-            String detail = String.valueOf(e.getMessage());
-            // Every call then says why, and the menu shows it with the ways out of the stream.
-            return request -> {
-                try {
-                    return new JSONObject().put("error", "unavailable").put("detail", detail).toString();
-                } catch (JSONException impossible) {
-                    throw new IllegalStateException(impossible);
-                }
-            };
-        }
-    }
-
-    private static native String call(String request);
-
     /** The model refused a request or could not answer it; {@code code} names why. */
     public static final class Refused extends Exception {
         public final String code;
@@ -68,16 +33,8 @@ public final class StreamMenuModel {
         }
     }
 
-    private static Object ask(JSONObject request) throws Refused {
-        String answer;
-        try {
-            answer = calls().call(request.toString());
-        } catch (UnsatisfiedLinkError e) {
-            // A library from another build that lacks the call: the menu says so instead of crashing the stream.
-            throw new Refused("unavailable", String.valueOf(e.getMessage()));
-        } catch (RuntimeException e) {
-            throw new Refused("unavailable", String.valueOf(e));
-        }
+    @VisibleForTesting
+    static Object parseAnswer(String answer) throws Refused {
         // JNI answers null when it could not make the answer's string.
         if (answer == null) throw new Refused("unavailable", "no answer");
         try {
@@ -88,6 +45,19 @@ public final class StreamMenuModel {
         } catch (JSONException e) {
             throw new Refused("invalid", "unreadable answer: " + e.getMessage());
         }
+    }
+
+    private static Object ask(JSONObject request) throws Refused {
+        String answer;
+        try {
+            answer = NightjarJni.streamMenuCall(request.toString());
+        } catch (UnsatisfiedLinkError e) {
+            // A library from another build that lacks the call: the menu says so instead of crashing the stream.
+            throw new Refused("unavailable", String.valueOf(e.getMessage()));
+        } catch (LinkageError | RuntimeException e) {
+            throw new Refused("unavailable", String.valueOf(e));
+        }
+        return parseAnswer(answer);
     }
 
     private static JSONObject op(String name) {
@@ -141,86 +111,8 @@ public final class StreamMenuModel {
         }
     }
 
-    public static final class Layout {
-        public final List<Cell> grid;
-        /** One level down, behind the More tile, in order. */
-        public final List<String> more;
-        /** Close, then the ways out of the session. */
-        public final List<String> footer;
-        /** The tile id each controller button runs now, in the grid or under it. */
-        public final java.util.Map<String, String> buttons;
-
-        Layout(List<Cell> grid, List<String> more, List<String> footer, java.util.Map<String, String> buttons) {
-            this.grid = Collections.unmodifiableList(grid);
-            this.more = Collections.unmodifiableList(more);
-            this.footer = Collections.unmodifiableList(footer);
-            this.buttons = Collections.unmodifiableMap(buttons);
-        }
-
-        /** The grid cell a controller button ({@code "y"}, {@code "x"}, {@code "lb"}, {@code "rb"}) runs, or -1. */
-        public int hotkey(String key) {
-            String id = buttons.get(key);
-            for (int i = 0; id != null && i < grid.size(); i++) {
-                if (id.equals(grid.get(i).id)) return i;
-            }
-            return -1;
-        }
-    }
-
-    /** The first tile ids for what sits one level down and for Close, as the model names them. */
-    public static final String MORE = "more";
+    /** Close tile id, as the model names it. */
     public static final String CLOSE = "close";
-
-    /**
-     * The menu for these offers. {@code shortcuts} is how many the user saved, or null where they
-     * cannot be sent; then neither they nor Add show.
-     */
-    public static Layout layout(List<Offer> offers, Integer shortcuts) throws Refused {
-        return layout(offers, shortcuts, Collections.emptyMap());
-    }
-
-    /** The same with the user's choices for the controller's buttons, by button and tile id. */
-    public static Layout layout(List<Offer> offers, Integer shortcuts, java.util.Map<String, String> buttons) throws Refused {
-        try {
-            JSONArray list = new JSONArray();
-            for (Offer offer : offers) {
-                JSONObject item = new JSONObject().put("id", offer.id);
-                if (offer.on != null) item.put("on", offer.on.booleanValue());
-                list.put(item);
-            }
-            JSONObject request = op("layout").put("offers", list);
-            if (shortcuts != null) request.put("shortcuts", shortcuts.intValue());
-            if (!buttons.isEmpty()) request.put("buttons", new JSONObject(buttons));
-            JSONObject answer = (JSONObject) ask(request);
-            List<Cell> grid = new ArrayList<>();
-            JSONArray cells = answer.getJSONArray("grid");
-            for (int i = 0; i < cells.length(); i++) {
-                Object cell = cells.get(i);
-                if ("add".equals(cell)) {
-                    grid.add(new Cell(Cell.Kind.ADD, null, null, null, -1));
-                } else if (((JSONObject) cell).has("shortcut")) {
-                    grid.add(new Cell(Cell.Kind.SHORTCUT, null, null, null, ((JSONObject) cell).getInt("shortcut")));
-                } else {
-                    JSONObject tile = ((JSONObject) cell).getJSONObject("tile");
-                    grid.add(new Cell(Cell.Kind.TILE, tile.getString("id"),
-                            tile.has("on") ? tile.getBoolean("on") : null, tile.optString("hotkey", null), -1));
-                }
-            }
-            List<String> more = new ArrayList<>();
-            Collections.addAll(more, strings(answer.getJSONArray("more")));
-            List<String> footer = new ArrayList<>();
-            Collections.addAll(footer, strings(answer.getJSONArray("footer")));
-            java.util.Map<String, String> running = new java.util.HashMap<>();
-            JSONObject chosen = answer.getJSONObject("buttons");
-            for (java.util.Iterator<String> keys = chosen.keys(); keys.hasNext(); ) {
-                String key = keys.next();
-                running.put(key, chosen.getString(key));
-            }
-            return new Layout(grid, more, footer, running);
-        } catch (JSONException | ClassCastException e) {
-            throw new Refused("invalid", "unreadable layout: " + e.getMessage());
-        }
-    }
 
     /** A built-in shortcut: its id ({@code task_manager}), the keys' text and the keys in their saved names. */
     public static final class BuiltIn {

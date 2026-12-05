@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_enable_sdr10">10비트 색상 (SDR)</string>
-    <string name="summary_enable_sdr10">밴딩을 줄이기 위해 SDR을 10비트 HEVC 또는 AV1로 스트리밍합니다. 이 기기에 Main10 디코더가 필요하며 PC의 디스플레이는 SDR이어야 합니다.</string>
+    <string name="title_enable_sdr10">10비트 SDR 색상</string>
+    <string name="summary_enable_sdr10">하늘과 그라데이션의 색 띠 현상을 줄이기 위해 SDR 영상을 10비트로 스트리밍합니다. HEVC 또는 AV1과 PC 지원이 필요합니다.</string>
     <string name="startup_sdr10_not_accepted">이 PC가 10비트를 받아들이지 않아 스트림은 8비트입니다.</string>
     <string name="stream_sdr10_host_hdr">PC가 HDR을 보내고 있습니다. 10비트 SDR을 쓰려면 PC 디스플레이를 SDR로 바꾸세요.</string>
     <string name="stream_sdr10_unavailable">10비트 SDR을 사용하지 않아 스트림은 8비트입니다: %1$s</string>

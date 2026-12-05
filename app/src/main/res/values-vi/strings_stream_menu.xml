@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">màn hình %1$s Hz</string>
     <string name="overlay_compact_rtt">RTT %1$s ms</string>
     <string name="overlay_compact_loss">Mất %1$s%%</string>
+    <string name="overlay_micro">Siêu gọn</string>
+    <string name="overlay_micro_rtt">%1$sms</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">Độ mờ đục</string>
     <string name="overlay_compact_waiting">Đang chờ video</string>
-    <string name="link_notice_lowered">Máy chủ đã giảm bitrate xuống %1$s Mbps: mạng</string>
+    <string name="link_notice_lowered">PC đã giảm bitrate xuống %1$s Mbps: mạng</string>
+    <string name="link_notice_keep">PC đã giảm tốc độ bit xuống %1$s Mbps. Để giữ tốc độ bit của bạn, hãy mở Trung tâm điều khiển và bật “Giữ tốc độ bit của tôi”.</string>
+    <string name="link_notice_lowered_only">PC đã giảm tốc độ bit xuống %1$s Mbps do mạng.</string>
+    <string name="stream_keep_bitrate">Giữ tốc độ bit của tôi</string>
+    <string name="stream_keep_bitrate_off">Từ stream sau, PC quyết định; stream này giữ tốc độ bit của nó.</string>
     <string name="overlay_health_good">Stream tốt</string>
     <string name="overlay_health_fair">Stream chập chờn</string>
     <string name="overlay_health_poor">Stream kém</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">Đầu vào</string>
     <string name="stream_section_display">Hiển thị</string>
     <string name="stream_section_quality">Chất lượng</string>
-    <string name="stream_section_host">Máy chủ</string>
+    <string name="stream_section_host">PC</string>
     <string name="stream_microphone">Micrô</string>
     <string name="stream_cursor_show">Hiện con trỏ chuột</string>
     <string name="stream_cursor_hide">Ẩn con trỏ chuột</string>
-    <string name="stream_keyboard_keys_hide">Ẩn phím bàn phím bổ sung</string>
     <string name="stream_overlay_page">Lớp phủ và chẩn đoán</string>
     <string name="stream_picture_in_picture">Hình trong hình</string>
     <string name="stream_quit_game">Thoát trò chơi</string>
     <string name="stream_quit_game_confirm">Thoát trò chơi trên PC?\nTiến trình chưa lưu sẽ bị mất.</string>
     <string name="stream_end_session">Kết thúc phiên</string>
-    <string name="stream_end_session_confirm">Kết thúc phiên stream trên PC?
-Trò chơi vẫn tiếp tục chạy.</string>
+    <string name="stream_end_session_confirm">Kết thúc phiên trên PC?\nPC lấy lại màn hình và âm thanh. Trò chơi vẫn tiếp tục chạy trên đó.</string>
     <string name="stream_close_game">Thoát trò chơi</string>
-    <string name="stream_close_game_confirm">Đóng trò chơi trên PC?
-Tiến trình chưa lưu sẽ bị mất.</string>
+    <string name="stream_close_game_confirm">Thoát trò chơi trên PC?\nTiến trình chưa lưu sẽ bị mất.</string>
     <string name="stream_choice_selected">Đã chọn</string>
     <string name="stream_choice_not_selected">Chưa chọn</string>
     <string name="stream_web_ui_leaves">Mở trình duyệt sẽ rời khỏi stream; trò chơi vẫn tiếp tục chạy trên PC.</string>
-    <string name="stream_menu_hint">Để mở menu stream, %1$s.</string>
+    <string name="stream_menu_hint">Để mở Trung tâm điều khiển, %1$s.</string>
     <string name="stream_menu_hint_swipe">vuốt từ cạnh màn hình để quay lại</string>
     <string name="stream_menu_hint_buttons">vuốt lên từ cạnh dưới và nhấn Quay lại</string>
     <string name="stream_menu_hint_back">nhấn Quay lại</string>
-    <string name="stream_menu_hint_controller">nhấn Start + Back + LB + RB trên tay cầm điều khiển</string>
+    <string name="stream_menu_hint_controller">nhấn %1$s trên tay cầm điều khiển</string>
     <string name="stream_menu_hint_keyboard">nhấn %1$s</string>
     <string name="stream_menu_hint_or">%1$s hoặc %2$s</string>
     <string name="stream_menu_hint_list">%1$s, %2$s</string>
@@ -50,12 +55,12 @@ Tiến trình chưa lưu sẽ bị mất.</string>
     <string name="stream_menu_shortcuts">Phím tắt</string>
     <string name="stream_menu_start_menu">Menu Start</string>
     <string name="stream_shortcut_pick_keys">Chọn từ 1 đến 8 phím.</string>
-    <string name="stream_menu_model_failed">Không thể dựng menu stream: %1$s</string>
+    <string name="stream_menu_model_failed">Không thể dựng Trung tâm điều khiển: %1$s</string>
     <string name="stream_menu_button_show">Hiện nút menu</string>
     <string name="stream_menu_button_hide">Ẩn nút menu</string>
-    <string name="stream_menu_settings">Menu stream</string>
+    <string name="stream_menu_settings">Trung tâm điều khiển</string>
     <string name="title_floating_menu_button">Nút menu nổi</string>
-    <string name="summary_floating_menu_button">Nút tròn trên stream để mở menu</string>
+    <string name="summary_floating_menu_button">Hiển thị nút nổi có thể kéo trên màn hình để mở Trung tâm điều khiển bằng một chạm.</string>
     <string name="stream_tile_keyboard">Bàn phím</string>
     <string name="stream_tile_pc_keyboard">Bàn phím PC</string>
     <string name="stream_tile_mouse">Chuột</string>
@@ -72,6 +77,8 @@ Tiến trình chưa lưu sẽ bị mất.</string>
     <string name="stream_tile_pc_commands">Lệnh PC</string>
     <string name="stream_tile_diagnostics">Chẩn đoán</string>
     <string name="stream_tile_session_graphics">Phiên và đồ họa</string>
+    <string name="stream_tile_suspend_game">Tạm dừng trò chơi</string>
+    <string name="stream_tile_resume_game">Tiếp tục trò chơi</string>
     <string name="stream_tile_more">Thêm</string>
     <string name="stream_tile_return">Quay lại stream</string>
     <string name="stream_tile_add_shortcut">Thêm phím tắt</string>
@@ -82,4 +89,7 @@ Tiến trình chưa lưu sẽ bị mất.</string>
     <string name="stream_shortcut_key_unsupported">%1$s không thể dùng trong phím tắt: chạm để bỏ ra.</string>
     <string name="stream_shortcut_no_keyboard">Chưa gửi phím tắt: thiết bị này không được phép gửi bàn phím đến PC.</string>
     <string name="stream_shortcut_not_sent">Chưa gửi phím tắt: luồng hiện không nhận đầu vào.</string>
+    <string name="stream_diagnostics">Chẩn đoán luồng &amp; thiết bị</string>
+    <string name="diagnostics_copy">Sao chép chẩn đoán</string>
+    <string name="diagnostics_copied">Đã sao chép chẩn đoán</string>
 </resources>

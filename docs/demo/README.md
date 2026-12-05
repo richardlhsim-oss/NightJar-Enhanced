@@ -1,7 +1,9 @@
 # Nightjar debug demo
 
-The non-root debug APK includes an offline marketing fixture mode. Package IDs stay
-`com.butterpollo.client` / `com.butterpollo.client.root`. All demo activities,
+[Nightjar docs](../index.md) › [Engineering notes](../index.md#engineering-notes)
+
+The debug APK includes an offline marketing fixture mode. The package ID stays
+`com.butterpollo.client` (`.debug` suffix in debug builds). All demo activities,
 fixtures, scripted metrics, PNG artwork and MP4 samples live in `app/src/debug`;
 release variants do not compile or package them. Normal app launches still use
 the real computer manager and streaming connection.
@@ -13,12 +15,12 @@ present. Build from the repository root:
 
 ```powershell
 $env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-21.0.12.101-hotspot'  # any JDK 21; see docs/building.md
-.\gradlew.bat :app:assembleNonRootDebug :app:testNonRootDebugUnitTest :app:lintNonRootDebug --no-daemon --max-workers=2
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon --max-workers=2
 ```
 
 The unit tests need JDK 21: Robolectric's Android 16 tests stop with `UnsupportedOperationException` on JDK 17.
 
-APK: `app/build/outputs/apk/nonRoot/debug/app-nonRoot-debug.apk`.
+APK: `app/build/outputs/apk/debug/app-debug.apk`.
 No extra flavor or dependency is required. If the build user's home is read-only,
 point `GRADLE_USER_HOME` and `ANDROID_USER_HOME` at writable local directories.
 
@@ -28,7 +30,7 @@ Install that APK on an English-language Android device/emulator. The caller runs
 adb; these instructions and scripts do not start an emulator.
 
 ```powershell
-adb install -r app/build/outputs/apk/nonRoot/debug/app-nonRoot-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.butterpollo.client.debug/com.limelight.demo.DemoLauncherActivity
 adb shell am start -n com.butterpollo.client.debug/com.limelight.demo.DemoLauncherActivity --es state library
 adb shell am start -n com.butterpollo.client.debug/com.limelight.demo.DemoLauncherActivity --es state pc-settings
@@ -73,14 +75,14 @@ with MediaCodec into the same `activity_game` / `StreamView` surface container. 
 sample frame per sixtieth of a second of display refreshes, counted on Choreographer, so an
 emulator whose refreshes drift against the media clock does not repeat and skip frames on
 camera. The production `PerfOverlayListener`, `PerformanceOverlay` formatters, Material
-ActionSheet and `VirtualController` render its UI. Supported AV1/HEVC samples
+ActionSheet and `ModernController` render its UI. Supported AV1/HEVC samples
 are preferred, with H.264 fallback. PiP is Android's actual floating video window
 (Android 8+ with PiP support), not a composited image.
 
 Some screens need hardware or a host the demo does not have. The debug build shows them as
 they look where they apply, and only in demo mode:
 
-- The demo preferences turn on adaptive refresh (ARR / VRR), the low-latency decoding switches
+- The demo preferences turn on Variable refresh rate (ARR / VRR), the low-latency decoding switches
   and the USB DualSense driver with its audio and haptics.
 - `DemoStreamSettings` shows the Snapdragon GPU driver row and the USB controllers group on any
   device, and the driver row opens `DemoGpuDriverSettings`. That screen reads as on an arm64
@@ -274,7 +276,7 @@ full battery, no notifications). All launches go through `DemoLauncherActivity` 
 | --- | --- | --- |
 | `tv-home` | `state home`, `ui tv` | 1280x720: Down, Right x3, OK (game page), OK (Play) |
 | `hh-flow` | `state home`, `ui handheld`, landscape | 1200x540: tap a game, Play, long-press the overlay for Statistics |
-| `hh-menu` | `state stream`, `ui handheld` | 1200x540: Back opens the stream menu, swipe up |
+| `hh-menu` | `state stream`, `ui handheld` | 1200x540: Back button on Stream menu, swipe up |
 | `hh-radeon` | as `hh-menu` | 1200x540: tap "Session and graphics" (found with `uiautomator dump`), swipe to the Radeon section |
 | `hh-keyboard` | as `hh-menu`, `--ez pckeyboard true` | 1200x540: D-pad moves and presses on the PC keyboard |
 | `pip` | `state pip`, `orientation portrait`, `home enable` + `DemoHomeActivity` as home | 540x1200: Home |

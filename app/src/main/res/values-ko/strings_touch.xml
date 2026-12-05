@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_touch_off_help">터치가 꺼져 있습니다. 뒤로 스와이프하거나 뒤로 버튼을 누르면 스트림 메뉴가 열립니다.</string>
+    <string name="stream_touch_off_help">터치가 꺼져 있습니다. 뒤로 스와이프하거나 뒤로 버튼을 누르면 제어 센터가 열립니다.</string>
     <string name="title_local_cursor_speed">로컬 커서 속도</string>
-    <string name="title_trackpad_acceleration">포인터 가속</string>
-    <string name="summary_trackpad_acceleration">빠르게 스와이프하면 천천히 움직일 때보다 포인터가 더 멀리 이동해 작은 움직임은 정밀하게 유지됩니다. 트랙패드와 로컬 커서에 적용됩니다.</string>
-    <string name="title_trackpad_acceleration_curve">가속 강도</string>
+    <string name="title_trackpad_acceleration">트랙패드 가속</string>
+    <string name="summary_trackpad_acceleration">천천히 밀면 정밀하게 조준하고 빠르게 밀면 더 멀리 이동합니다. 1:1 이동을 원하면 끄세요. 다음 스트림부터 적용됩니다.</string>
     <string-array name="trackpad_acceleration_curve_names">
+        <item>@string/settings_choice_off</item>
         <item>약하게</item>
         <item>보통</item>
         <item>강하게</item>
     </string-array>
-    <string name="title_trackpad_momentum">플릭 후 미끄러짐</string>
-    <string name="summary_trackpad_momentum">빠르게 플릭하면 포인터가 계속 움직이다가 점점 느려집니다. 화면을 터치하면 멈춥니다. 트랙패드와 로컬 커서에 적용됩니다.</string>
-    <string name="title_trackpad_momentum_glide">미끄러짐 거리</string>
+    <string name="title_trackpad_momentum">트랙패드 관성 스크롤</string>
+    <string name="summary_trackpad_momentum">빠르게 튕긴 뒤 커서가 잠시 미끄러지듯 이동하며, 다시 터치하면 즉시 멈춥니다. 트랙패드 및 로컬 커서 모드에 적용됩니다.</string>
     <string-array name="trackpad_momentum_glide_names">
+        <item>@string/settings_choice_off</item>
         <item>짧게</item>
         <item>보통</item>
         <item>길게</item>
     </string-array>
     <string name="title_trackpad_area">트랙패드 영역</string>
-    <string name="summary_trackpad_area">트랙패드와 로컬 커서 제스처는 화면의 이 부분에서만 시작됩니다. 다른 곳에서 시작한 터치는 무시됩니다.</string>
+    <string name="summary_trackpad_area">트랙패드와 로컬 커서 제스처에 반응하는 화면 영역입니다. 한쪽 반을 선택하면 다른 엄지를 편하게 올려둘 수 있습니다.</string>
     <string-array name="trackpad_area_names">
         <item>전체 화면</item>
         <item>오른쪽 절반</item>
@@ -28,7 +28,7 @@
         <item>위쪽 절반</item>
     </string-array>
     <string name="title_three_finger_tap">세 손가락 탭</string>
-    <string name="summary_three_finger_tap">트랙패드, 다이렉트 마우스, 로컬 커서 모드에서 세 손가락으로 빠르게 탭했을 때의 동작입니다.</string>
+    <string name="summary_three_finger_tap">세 손가락 빠른 탭 동작: Android 키보드, PC 키보드(F키/Ctrl/Win 포함), 키보드 및 마우스 패널, 가운데 클릭, 또는 끄기.</string>
     <string-array name="three_finger_tap_names">
         <item>@string/desktop_controls_system_keyboard</item>
         <item>가운데 클릭</item>
@@ -38,7 +38,11 @@
     </string-array>
     <string name="stream_cursor_shape_rejected">Nightjar가 PC의 커서 모양을 그릴 수 없어 기본 화살표를 표시합니다.</string>
     <string name="title_four_finger_tap">네 손가락 탭</string>
-    <string name="summary_four_finger_tap">트랙패드, 직접 마우스 및 로컬 커서 모드에서 네 손가락으로 빠르게 탭할 때의 동작입니다.</string>
-    <string name="title_multi_touch_finger_taps">멀티 터치에서 여러 손가락 탭</string>
-    <string name="summary_multi_touch_finger_taps">멀티 터치에서도 세 손가락과 네 손가락 탭이 설정한 동작을 실행하며, 해당 터치는 PC로 전달되지 않습니다. 세 손가락이나 네 손가락을 쓰는 게임에서는 꺼 두세요.</string>
+    <string name="summary_four_finger_tap">네 손가락 빠른 탭 동작: Android 키보드, PC 키보드(F키/Ctrl/Win 포함), 키보드 및 마우스 패널, 가운데 클릭, 또는 끄기.</string>
+    <string name="title_multi_touch_finger_taps">멀티터치 모드에서 손가락 탭 사용</string>
+    <string name="title_finger_tap_on_cancel">취소된 멀티핑거 탭 복구</string>
+    <string name="summary_finger_tap_on_cancel">Android가 제스처를 일찍 취소해도 세 손가락·네 손가락 탭 동작을 실행합니다. 멀티핑거 탭이 인식되지 않을 때만 켜세요.</string>
+    <string name="summary_multi_touch_finger_taps">멀티터치 모드 중 세 손가락·네 손가락 탭을 PC로 보내지 않고 단축 동작으로 실행합니다.</string>
+    <string name="title_pinch_to_zoom">핀치로 확대/축소</string>
+    <string name="summary_pinch_to_zoom">터치 모드에서 언제든 두 손가락으로 핀치해 스트림을 확대·축소하고 이동합니다. 두 손가락 제스처를 스크롤용으로 쓰려면 꺼 두세요.</string>
 </resources>

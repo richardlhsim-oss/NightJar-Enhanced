@@ -2,17 +2,20 @@ package com.limelight;
 
 import com.limelight.binding.video.PackedFallback;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
+import com.limelight.nvstream.AdaptiveQualityController;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.nvstream.jni.NightjarJni;
+import com.limelight.nvstream.jni.NightjarPolicyJni;
 import com.limelight.utils.LaunchSource;
 import com.limelight.ui.NavigationDialogBuilder;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.widget.Toast;
-import java.io.IOException;
 
 /** Getting a dropped or stopped stream back: automatic recovery and reconnects, the trip budget, resuming a stopped stream, the packed-chroma fallback, the route to the host and the reconnect dialog. */
 final class GameRecovery {
@@ -46,6 +49,18 @@ final class GameRecovery {
     // An earlier connection of this automatic reconnect chain showed video (videoStarted).
     private static final String EXTRA_RECOVERY_VIDEO = "RecoveryVideoShown";
 
+    // The bitrate an automatic reconnect keeps (putSessionBitrate): one the player set in the stream menu, or
+    // the rate automatic bitrate had cut to.
+    static final String EXTRA_RECOVERY_MANUAL_BITRATE = "rubylight.recoveryManualBitrate";
+    static final String EXTRA_RECOVERY_AUTO_BITRATE = "rubylight.recoveryAutoBitrate";
+    // The step automatic quality had reached, {width, height, fps}, which an automatic reconnect returns to.
+    static final String EXTRA_RECOVERY_QUALITY_STEP = "rubylight.recoveryQualityStep";
+
+    // The packet size a reconnect carries and the network that negotiated it (NvConnection.resumePacketSize
+    // and resumePacketNetwork): a resume-only start keeps the size only on that network.
+    static final String EXTRA_RECOVERY_PACKET_SIZE = "rubylight.recoveryPacketSize";
+    static final String EXTRA_RECOVERY_PACKET_NETWORK = "rubylight.recoveryPacketNetwork";
+
     // On a resume after the user's own trip away: the failure budget {attempts, started, left at,
     // connected for} as the trip began, which the resumed activity starts with.
     private static final String EXTRA_TRIP_BUDGET = "rubylight.tripBudget";
@@ -73,6 +88,11 @@ final class GameRecovery {
         again.removeExtra(Game.EXTRA_TRIP_RESUME_STARTED);
         // Only the press that asked for it joins: a recovery checks what it finds.
         again.removeExtra(EXTRA_JOIN_RUNNING);
+        putSessionBitrate(again, false);
+        if (game.conn != null) {
+            again.putExtra(EXTRA_RECOVERY_PACKET_SIZE, game.conn.resumePacketSize())
+                    .putExtra(EXTRA_RECOVERY_PACKET_NETWORK, game.conn.resumePacketNetwork());
+        }
         return again;
     }
 
@@ -143,8 +163,12 @@ final class GameRecovery {
     boolean isJoinRunningStream() {
         boolean join = game.getIntent().getBooleanExtra(EXTRA_JOIN_RUNNING, false);
         game.getIntent().removeExtra(EXTRA_JOIN_RUNNING);
+        joinedRunning = join;
         return join;
     }
+
+    // What isJoinRunningStream found for this start, for a restart of the same start.
+    private boolean joinedRunning;
 
     /** The user left while a press waited for the PC: the Reconnect prompt on the way back stands in for it, and like it never starts a game. */
     void leftDuringPress() {
@@ -160,7 +184,14 @@ final class GameRecovery {
         }
     }
 
+    /** How long a new start waits for the old connection to end before it says so instead of waiting on. */
+    long stopWaitMs = 10_000;
+
     private void startReconnect(boolean behindPin, final Intent retry, boolean resumeOnly) {
+        startReconnect(behindPin, retry, resumeOnly, game.getString(R.string.stream_reconnecting));
+    }
+
+    private void startReconnect(boolean behindPin, final Intent retry, boolean resumeOnly, String connectingText) {
         game.stoppedStreamResumeIntent = null;
         if (retry == null) {
             // A press names a game that is gone; an output change ends as quietly as it did.
@@ -178,12 +209,14 @@ final class GameRecovery {
         final Thread stopping = game.connectionStopThread;
         final int generation = game.foregroundGeneration;
         final int recovery = recoveryGeneration;
-        game.spinner = game.streamConnection.showConnecting(game.getString(R.string.stream_reconnecting));
+        game.spinner = game.streamConnection.showConnecting(connectingText);
         game.recoveryHandoffInProgress = true;
+        final long stopWait = stopWaitMs;
         new Thread(() -> {
             if (stopping != null) {
                 try {
-                    stopping.join();
+                    // Bounded: an old connection that never ends must not keep this screen up for good.
+                    stopping.join(stopWait);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;
@@ -193,19 +226,68 @@ final class GameRecovery {
                 if (game.foreground && generation == game.foregroundGeneration && recovery == recoveryGeneration &&
                         !game.isFinishing() && !game.isDestroyed()) {
                     game.recoveryHandoffInProgress = false;
-                    game.finishNow();
-                    game.startActivity(behindPin ? com.limelight.pin.PinLockActivity.forResume(game, retry, game.pcName) : retry);
+                    if (stopping != null && stopping.isAlive()) {
+                        // Never overlap the native global connection with a previous stop.
+                        LimeLog.warning("The previous connection did not end within " + stopWait + " ms; not starting over it");
+                        if (game.spinner != null) { game.spinner.dismiss(); game.spinner = null; }
+                        showReconnectDialog(R.string.conn_error_title, game.getString(R.string.stream_stop_timeout));
+                        return;
+                    }
+                    handOff(behindPin ? com.limelight.pin.PinLockActivity.forResume(game, retry, game.pcName) : retry);
                 }
             });
         }, "Stream reconnect").start();
     }
 
+    /**
+     * Replaces this stream screen with {@code next}: a new stream, or the PIN screen in front of one. A stream alone in
+     * its task (a shortcut's or a frontend's, or one an earlier hand-off started) in split screen or another window
+     * that is not picture-in-picture starts {@code next} in that task and finishes after. Finishing first emptied the
+     * task, so Android closed split screen and put the new stream's task behind the home screen: its stream stopped as
+     * it was paused, or Android removed the task before it started, as it does with a task excluded from Recents
+     * there (Retroid, Android 13). Anywhere else this screen finishes first, as before, so the singleTask start makes a
+     * new stream rather than handing this one a new intent.
+     */
+    void handOff(Intent next) {
+        boolean multiWindow = game.isInMultiWindowMode();
+        boolean pictureInPicture = game.isInPictureInPictureMode();
+        boolean inPlace = handsOffInPlace(game.isTaskRoot(), multiWindow, pictureInPicture);
+        Intent start = handOffIntent(next, game.getComponentName(), inPlace);
+        if (inPlace) {
+            game.startActivity(start);
+            game.finishNow();
+        } else {
+            game.finishNow();
+            game.startActivity(start);
+        }
+    }
+
+    /** Whether {@link #handOff} starts the next screen in this stream's own task before this one finishes. */
+    static boolean handsOffInPlace(boolean taskRoot, boolean multiWindow, boolean pictureInPicture) {
+        return NightjarPolicyJni.recoveryHandOffInPlace(taskRoot, multiWindow, pictureInPicture);
+    }
+
+    /**
+     * In place, a new stream clears this stream's task and becomes its root (CLEAR_TASK needs NEW_TASK; without it the
+     * singleTask start would hand this screen a new intent). The PIN screen just starts on top of this one.
+     */
+    static Intent handOffIntent(Intent next, ComponentName stream, boolean inPlace) {
+        if (inPlace && stream != null && stream.equals(next.getComponent())) {
+            next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        }
+        return next;
+    }
+
     boolean isRecoveryAttempt() {
-        return game.getIntent().getIntExtra(EXTRA_RECOVERY_ATTEMPTS, 0) > 0 || isTripResume();
+        return NightjarPolicyJni.recoveryIsAttempt(
+                game.getIntent().getIntExtra(EXTRA_RECOVERY_ATTEMPTS, 0), isTripResume());
     }
 
     boolean isResumeOnlyStream() {
-        return isRecoveryAttempt() || game.getIntent().getBooleanExtra(EXTRA_OUTPUT_RESUME_ONLY, false);
+        return NightjarPolicyJni.recoveryIsResumeOnly(
+                game.getIntent().getIntExtra(EXTRA_RECOVERY_ATTEMPTS, 0),
+                isTripResume(),
+                game.getIntent().getBooleanExtra(EXTRA_OUTPUT_RESUME_ONLY, false));
     }
 
     void cancelAutomaticRecovery() {
@@ -219,13 +301,23 @@ final class GameRecovery {
 
     /** {@code userTrip}: the user left (Home, Files, a lock), so no connection failure caused this stop. */
     void rememberStreamForResume(boolean userTrip) {
-        if (game.stoppedStreamResumeIntent != null || game.prefConfig == null || !game.prefConfig.autoReconnect ||
-                !game.connected || game.displayedFailureDialog || game.isFinishing() || game.isDestroyed() ||
-                game.recoveryCancelledOnPause || game.recoveryHandoffInProgress || game.recoveryAppId == 0 ||
-                game.app == null || game.app.getRole() != NvApp.Role.STREAM || game.app.isControlAction()) return;
+        if (!NightjarPolicyJni.recoveryCanRememberResume(
+                game.stoppedStreamResumeIntent != null,
+                game.prefConfig != null && game.prefConfig.autoReconnect,
+                game.connected,
+                game.displayedFailureDialog,
+                game.isFinishing() || game.isDestroyed(),
+                game.recoveryCancelledOnPause,
+                game.recoveryHandoffInProgress,
+                game.recoveryAppId,
+                game.app != null && game.app.getRole() == NvApp.Role.STREAM,
+                game.app != null && game.app.isControlAction())) return;
         // Count only time actually connected, never time spent locked or in another app.
         long now = SystemClock.elapsedRealtime();
-        game.recoveryPolicy.resetAfterStableConnection(now, connectedAt);
+        long[] reset = NightjarPolicyJni.recoveryResetAfterStableConnection(
+                game.recoveryAttempts, game.recoveryStartedAt, now, connectedAt);
+        game.recoveryAttempts = (int) reset[0];
+        game.recoveryStartedAt = reset[1];
         long connectedFor = connectedAt >= 0 ? now - connectedAt : 0;
         connectedAt = -1;
         game.stoppedStreamResumeIntent = createStreamHandoffIntent(LaunchSource.RETURN)
@@ -233,7 +325,7 @@ final class GameRecovery {
         // A failure already reported as the user left is a failure: its resume spends the budget.
         if (userTrip && !game.streamTerminated) {
             game.stoppedStreamResumeIntent.putExtra(EXTRA_TRIP_BUDGET,
-                    new long[] {game.recoveryPolicy.attempts(), game.recoveryPolicy.startedAt(), now, connectedFor});
+                    new long[] {game.recoveryAttempts, game.recoveryStartedAt, now, connectedFor});
         }
     }
 
@@ -250,15 +342,18 @@ final class GameRecovery {
     void readRecoveryBudget(long now) {
         long[] trip = game.getIntent().getLongArrayExtra(EXTRA_TRIP_BUDGET);
         if (trip == null) {
-            game.recoveryPolicy = new StreamRecoveryPolicy(game.getIntent().getIntExtra(EXTRA_RECOVERY_ATTEMPTS, 0),
-                    game.getIntent().getLongExtra(EXTRA_RECOVERY_STARTED, 0));
+            game.recoveryAttempts = Math.max(0, Math.min(NightjarPolicyJni.RECOVERY_MAX_ATTEMPTS,
+                    game.getIntent().getIntExtra(EXTRA_RECOVERY_ATTEMPTS, 0)));
+            game.recoveryStartedAt = Math.max(0L, game.getIntent().getLongExtra(EXTRA_RECOVERY_STARTED, 0));
             return;
         }
-        game.recoveryPolicy = StreamRecoveryPolicy.afterUserTrip((int) trip[0], trip[1], trip[2], now);
-        connectedBeforeTrip = game.recoveryPolicy.attempts() > 0 ? trip[3] : 0;
+        long[] after = NightjarPolicyJni.recoveryAfterUserTrip((int) trip[0], trip[1], trip[2], now);
+        game.recoveryAttempts = (int) after[0];
+        game.recoveryStartedAt = after[1];
+        connectedBeforeTrip = NightjarPolicyJni.recoveryTripConnectedBefore(game.recoveryAttempts, trip[3]);
         game.getIntent().removeExtra(EXTRA_TRIP_BUDGET);
-        game.getIntent().putExtra(EXTRA_RECOVERY_ATTEMPTS, game.recoveryPolicy.attempts())
-                .putExtra(EXTRA_RECOVERY_STARTED, game.recoveryPolicy.startedAt());
+        game.getIntent().putExtra(EXTRA_RECOVERY_ATTEMPTS, game.recoveryAttempts)
+                .putExtra(EXTRA_RECOVERY_STARTED, game.recoveryStartedAt);
     }
 
     /**
@@ -285,9 +380,18 @@ final class GameRecovery {
         if (!queueAutomaticRecovery(retry, false, retry.hasExtra(EXTRA_TRIP_BUDGET))) {
             game.displayedFailureDialog = true;
             if (game.spinner != null) { game.spinner.dismiss(); game.spinner = null; }
-            showReconnectDialog(R.string.conn_terminated_title, game.getString(R.string.stream_recovery_exhausted));
+            showReconnectDialog(R.string.conn_terminated_title, gaveUpText(gaveUpCause(lastFailureCause,
+                    game.getString(R.string.stream_recovery_unreachable))));
         }
         return true;
+    }
+
+    /** Why the stream this activity keeps for resuming ended, in the words its failure dialog would have used. */
+    String lastFailureCause;
+
+    /** The cause a recovery that gives up names: the last failure's, else that the PC could not be reached. */
+    static String gaveUpCause(String lastFailure, String unreachable) {
+        return NightjarPolicyJni.recoveryGaveUpCause(lastFailure, unreachable);
     }
 
     boolean tryAutomaticRecovery() {
@@ -300,7 +404,7 @@ final class GameRecovery {
      * session already runs without it or cannot reconnect now; the caller then ends the stream.
      */
     boolean reconnectWithoutPackedChroma(String reason) {
-        return reconnectWithoutPackedChroma("Packed full chroma stopped: " + reason, PackedFallback.toast());
+        return reconnectWithoutPackedChroma("Packed full chroma stopped: " + reason, game.getString(PackedFallback.toast()));
     }
 
     boolean reconnectWithoutPackedChroma(String logLine, String toast) {
@@ -309,6 +413,30 @@ final class GameRecovery {
         if (PackedFallback.onFailure(unpacked, canReconnect) != PackedFallback.Action.RECONNECT_WITHOUT_PACKED) return false;
         LimeLog.warning(logLine);
         if (!tryAutomaticRecovery(true)) return false;
+        Toast.makeText(game.getApplicationContext(), toast, Toast.LENGTH_LONG).show();
+        return true;
+    }
+
+    /**
+     * The PC refused full chroma in the handshake right after this start's launch: this same start
+     * is made again without it, once per session. Unlike {@link #reconnectWithoutPackedChroma} it is
+     * no recovery: the new start launches (or resumes, or joins) exactly as this one would have, and
+     * finds a game this one launched running, so it resumes it. Said every time, as the restart is
+     * slower than a stream that did not ask. False when this session already runs without full
+     * chroma or cannot start again now; the caller then shows the failure.
+     */
+    boolean restartWithoutPackedChroma(String logLine, String toast) {
+        boolean unpacked = game.getIntent().getBooleanExtra(Game.EXTRA_PACKED_OFF, false);
+        boolean canRestart = game.foreground && !game.isFinishing() && !game.isDestroyed() &&
+                !game.displayedFailureDialog && !game.recoveryHandoffInProgress && game.pendingRecovery == null;
+        if (PackedFallback.onFailure(unpacked, canRestart) != PackedFallback.Action.RECONNECT_WITHOUT_PACKED) return false;
+        LimeLog.warning(logLine);
+        rememberMicrophoneMute();
+        Intent again = LaunchSource.put(new Intent(game.getIntent()), LaunchSource.again(LaunchSource.RECONNECT, game.getIntent()))
+                .putExtra(Game.EXTRA_PACKED_OFF, true);
+        // Read and cleared when this start was configured; the same press still stands.
+        if (joinedRunning) again.putExtra(EXTRA_JOIN_RUNNING, true);
+        startReconnect(false, again, false, game.getString(R.string.conn_establishing_msg));
         Toast.makeText(game.getApplicationContext(), toast, Toast.LENGTH_LONG).show();
         return true;
     }
@@ -341,8 +469,10 @@ final class GameRecovery {
     // connectionTerminated tests the network and asks the PC (blocking calls), so never on the UI thread.
     private void endStreamAfterPackedFailure(String reason) {
         new Thread(() -> {
-            MoonBridge.bridgeClDisplayMessage("Packed full-chroma presentation stopped: " + reason);
-            MoonBridge.bridgeClConnectionTerminated(-1);
+            if (game.isFinishing() || game.isDestroyed() || game.displayedFailureDialog) return;
+            MoonBridge.markStartFailureReported(game);
+            game.displayMessage("Packed full-chroma presentation stopped: " + reason);
+            game.connectionTerminated(-1);
         }, "Packed chroma end").start();
     }
 
@@ -373,9 +503,69 @@ final class GameRecovery {
         Intent retry = createStreamHandoffIntent(LaunchSource.RECOVERY)
                 .putExtra(Game.EXTRA_APP_ID, resumeId).putExtra(Game.EXTRA_APP_UUID, resumeUuid);
         if (packedOff) retry.putExtra(Game.EXTRA_PACKED_OFF, true);
+        putSessionBitrate(retry, true);
         // Only a drop after video marks the chain; a restart before it (packed chroma) carries what it had.
         if (videoStarted()) retry.putExtra(EXTRA_RECOVERY_VIDEO, true);
         return queueAutomaticRecovery(retry, packedOff, false, immediate);
+    }
+
+    /**
+     * The bitrate this stream settled on, for the next start of it (desktop's Streaming::reconnect_plan does the
+     * same): a bitrate the player set starts every reconnect, with automatic bitrate off as it was; on an
+     * {@code automatic} reconnect, a rate automatic bitrate had cut to is where it starts again, below the same
+     * ceiling it may climb back to. Loss-based bitrate (the client-hint controller) carries its cut the same way, and
+     * automatic quality the step it had reached. A Foundation PC's own controller cannot be told where to start, so
+     * its cut is not carried.
+     */
+    void putSessionBitrate(Intent retry, boolean automatic) {
+        retry.removeExtra(EXTRA_RECOVERY_MANUAL_BITRATE);
+        retry.removeExtra(EXTRA_RECOVERY_AUTO_BITRATE);
+        retry.removeExtra(EXTRA_RECOVERY_QUALITY_STEP);
+        boolean hint = game.rateChanges != null && game.rateChanges.automaticOn();
+        int autoStart = NightjarPolicyJni.recoveryReconnectBitrateStart(
+                automatic,
+                game.adaptiveBitrate != null || game.pyroWaveBitrate != null || hint,
+                game.sessionManualBitrate > 0,
+                game.currentBitrate);
+        if (game.sessionManualBitrate > 0) {
+            retry.putExtra(EXTRA_RECOVERY_MANUAL_BITRATE, game.sessionManualBitrate);
+        } else if (autoStart > 0) {
+            retry.putExtra(EXTRA_RECOVERY_AUTO_BITRATE, autoStart);
+        }
+        AdaptiveQualityController quality = game.adaptiveQuality;
+        if (automatic && quality != null && quality.current() != quality.ceiling()) {
+            AdaptiveQualityController.Target step = quality.current();
+            retry.putExtra(EXTRA_RECOVERY_QUALITY_STEP, new int[] {step.width, step.height, step.fps});
+        }
+    }
+
+    /** The step automatic quality had reached before an automatic reconnect, {width, height, fps}, once; null without one. */
+    int[] takeQualityStep() {
+        int[] step = game.getIntent().getIntArrayExtra(EXTRA_RECOVERY_QUALITY_STEP);
+        game.getIntent().removeExtra(EXTRA_RECOVERY_QUALITY_STEP);
+        return step != null && step.length == 3 ? step : null;
+    }
+
+    /** Before the stream's configuration is built: a reconnect starts at the bitrate the player set. */
+    void restoreSessionBitrate() {
+        int manual = game.getIntent().getIntExtra(EXTRA_RECOVERY_MANUAL_BITRATE, 0);
+        if (manual <= 0 || game.prefConfig == null) return;
+        game.sessionManualBitrate = manual;
+        game.prefConfig.bitrate = manual;
+        // Set by the player, not the default for the stream's size: no link test lowers it.
+        game.prefConfig.automaticBitrate = false;
+    }
+
+    /** The rate automatic bitrate had cut to before an automatic reconnect, once; 0 without one. */
+    int takeAutomaticBitrateStart() {
+        int kbps = game.getIntent().getIntExtra(EXTRA_RECOVERY_AUTO_BITRATE, 0);
+        game.getIntent().removeExtra(EXTRA_RECOVERY_AUTO_BITRATE);
+        return kbps;
+    }
+
+    /** Where automatic bitrate's first claim starts: the encoder's rate, or the earlier cut when that is lower. */
+    static int automaticBitrateStart(int encoderKbps, int resumeKbps) {
+        return NightjarPolicyJni.recoveryAutomaticBitrateStart(encoderKbps, resumeKbps);
     }
 
     /**
@@ -386,8 +576,8 @@ final class GameRecovery {
      */
     boolean videoStarted() {
         MediaCodecDecoderRenderer videoRenderer = game.decoderRenderer;
-        return (videoRenderer != null && videoRenderer.hasReceivedVideo()) ||
-                game.getIntent().getBooleanExtra(EXTRA_RECOVERY_VIDEO, false);
+        return (videoRenderer != null && videoRenderer.hasReceivedVideo())
+                || game.getIntent().getBooleanExtra(EXTRA_RECOVERY_VIDEO, false);
     }
 
     /**
@@ -395,13 +585,23 @@ final class GameRecovery {
      * checks, and an attempt left in the budget. Spends nothing.
      */
     boolean recoversAutomatically() {
-        if (game.prefConfig == null || !game.prefConfig.autoReconnect || game.displayedFailureDialog || !game.connected || !game.foreground ||
-                !videoStarted() ||
-                game.isFinishing() || game.isDestroyed() || game.recoveryHandoffInProgress || game.pendingRecovery != null ||
-                game.app == null || game.app.getRole() != NvApp.Role.STREAM || game.app.isControlAction()) return false;
-        int resumeId = game.recoveryAppId != 0 ? game.recoveryAppId :
-                game.app.getControl() == NvApp.Control.NONE ? game.app.getAppId() : 0;
-        return resumeId != 0 && game.recoveryPolicy.allowsAttempt(SystemClock.elapsedRealtime(), connectedAt);
+        int resumeId = game.app == null ? 0 : (game.recoveryAppId != 0 ? game.recoveryAppId :
+                game.app.getControl() == NvApp.Control.NONE ? game.app.getAppId() : 0);
+        return NightjarPolicyJni.recoveryCanAutoRecover(
+                game.prefConfig != null && game.prefConfig.autoReconnect,
+                game.displayedFailureDialog,
+                game.connected,
+                game.foreground,
+                videoStarted(),
+                game.isFinishing() || game.isDestroyed(),
+                game.recoveryHandoffInProgress || game.pendingRecovery != null,
+                game.app != null && game.app.getRole() == NvApp.Role.STREAM,
+                game.app != null && game.app.isControlAction(),
+                resumeId != 0,
+                game.recoveryAttempts,
+                game.recoveryStartedAt,
+                SystemClock.elapsedRealtime(),
+                connectedAt);
     }
 
     private boolean queueAutomaticRecovery(final Intent retry, boolean ignoreAutoReconnectSetting) {
@@ -425,20 +625,25 @@ final class GameRecovery {
         long delay;
         final long deadlineFrom;
         if (tripResume) {
-            delay = StreamRecoveryPolicy.TRIP_RESUME_DELAY_MS;
+            delay = NightjarPolicyJni.RECOVERY_TRIP_RESUME_DELAY_MS;
             deadlineFrom = now;
             retry.putExtra(Game.EXTRA_TRIP_RESUME_STARTED, now);
         } else {
-            delay = game.recoveryPolicy.nextDelay(now, connectedAt);
+            long[] step = NightjarPolicyJni.recoveryNextDelay(
+                    game.recoveryAttempts, game.recoveryStartedAt, now, connectedAt);
+            delay = step[0];
+            game.recoveryAttempts = (int) step[1];
+            game.recoveryStartedAt = step[2];
             if (delay < 0) {
                 game.recoveryBudgetExhausted = true;
                 return false;
             }
             if (immediate) delay = 0;
-            deadlineFrom = game.recoveryPolicy.startedAt();
-            retry.putExtra(EXTRA_RECOVERY_ATTEMPTS, game.recoveryPolicy.attempts())
-                    .putExtra(EXTRA_RECOVERY_STARTED, game.recoveryPolicy.startedAt());
+            deadlineFrom = game.recoveryStartedAt;
+            retry.putExtra(EXTRA_RECOVERY_ATTEMPTS, game.recoveryAttempts)
+                    .putExtra(EXTRA_RECOVERY_STARTED, game.recoveryStartedAt);
         }
+        final long windowMs = NightjarPolicyJni.RECOVERY_WINDOW_MS;
         final String routeHost = game.getIntent().getStringExtra(Game.EXTRA_HOST);
         final int routePort = game.getIntent().getIntExtra(Game.EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
 
@@ -448,7 +653,7 @@ final class GameRecovery {
         if (game.spinner != null) game.spinner.dismiss();
         game.spinner = game.streamConnection.showConnecting(tripResume ?
                 game.getString(R.string.stream_reconnecting) :
-                game.getString(R.string.stream_recovery_attempt, game.recoveryPolicy.attempts(), StreamRecoveryPolicy.MAX_ATTEMPTS));
+                game.getString(R.string.stream_recovery_attempt, game.recoveryAttempts, NightjarPolicyJni.RECOVERY_MAX_ATTEMPTS));
         retry.putExtra(Game.EXTRA_MICROPHONE_MUTED, game.getIntent().getBooleanExtra(Game.EXTRA_MICROPHONE_MUTED, true));
         pendingRecoveryIntent = retry;
         final int generation = game.foregroundGeneration;
@@ -464,7 +669,7 @@ final class GameRecovery {
                 try {
                     // Never overlap the native global connection with a previous stop.
                     if (stopping != null) stopping.join(10000);
-                    waitForRouteToHost(routeHost, routePort, deadlineFrom + StreamRecoveryPolicy.WINDOW_MS, recovery);
+                    waitForRouteToHost(routeHost, routePort, deadlineFrom + windowMs, recovery);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     return;
@@ -472,15 +677,15 @@ final class GameRecovery {
                 game.runOnUiThread(() -> {
                     if (!game.foreground || generation != game.foregroundGeneration || recovery != recoveryGeneration || game.isFinishing() || game.isDestroyed()) return;
                     if ((stopping != null && stopping.isAlive()) ||
-                            SystemClock.elapsedRealtime() - deadlineFrom >= StreamRecoveryPolicy.WINDOW_MS) {
+                            SystemClock.elapsedRealtime() - deadlineFrom >= windowMs) {
                         game.recoveryHandoffInProgress = false;
                         if (game.spinner != null) { game.spinner.dismiss(); game.spinner = null; }
-                        showReconnectDialog(R.string.conn_terminated_title, game.getString(R.string.stream_recovery_exhausted));
+                        showReconnectDialog(R.string.conn_terminated_title,
+                                gaveUpText(game.getString(R.string.stream_recovery_unreachable)));
                         return;
                     }
                     game.recoveryHandoffInProgress = false;
-                    game.finishNow();
-                    game.startActivity(retry);
+                    handOff(retry);
                 });
             }, "Automatic stream recovery").start();
         };
@@ -489,58 +694,54 @@ final class GameRecovery {
     }
 
     /**
-     * On a recovery's worker: returns once the PC is reachable, at {@code deadline}, or when the
-     * recovery is cancelled. A network is often back before its address toward the PC (DHCP),
-     * so the attempt waits for a route instead of failing at once and backing off.
+     * On a recovery's worker: delegates route wait to {@code nightjar_core::route::wait_for_route}
+     * via {@link NightjarJni}.
      */
     private void waitForRouteToHost(String host, int port, long deadline, int recovery) throws InterruptedException {
         if (host == null) return;
-        NetworkReturnRecovery wait = new NetworkReturnRecovery(deadline);
-        long waitStarted = SystemClock.elapsedRealtime();
-        while (recovery == recoveryGeneration && !game.isFinishing() && !game.isDestroyed()) {
-            long checkedAt = SystemClock.elapsedRealtime();
-            String unreachable = routeProbe.problem(host, port);
-            long next = wait.next(SystemClock.elapsedRealtime(), unreachable == null);
-            if (next == 0) {
-                if (wait.unreachableChecks() > 0) {
-                    LimeLog.info("Recovery: the PC is reachable again after " +
-                            (SystemClock.elapsedRealtime() - waitStarted) + " ms");
+        NightjarJni.ensureLibraryLoaded();
+        NightjarJni.routeWait(host, port, deadline, new NightjarJni.RouteWaitCallback() {
+            @Override public long nowMs() { return SystemClock.elapsedRealtime(); }
+            @Override public String probe(String h, int p) { return routeProbe.problem(h, p); }
+            @Override public boolean isCancelled() {
+                return recovery != recoveryGeneration || game.isFinishing() || game.isDestroyed();
+            }
+            @Override public boolean sleep(long ms) {
+                try {
+                    Thread.sleep(Math.max(0, ms));
+                    return true;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
                 }
-                return;
             }
-            if (next < 0) {
-                LimeLog.warning("Recovery: the PC stayed unreachable until the recovery window ended: " + unreachable);
-                return;
-            }
-            if (wait.unreachableChecks() == 1) {
-                LimeLog.info("Recovery: no route to the PC yet (" + unreachable + "), checking every " +
-                        NetworkReturnRecovery.RETRY_MS + " ms");
-            }
-            Thread.sleep(Math.max(0, next - (SystemClock.elapsedRealtime() - checkedAt)));
+            @Override public void logInfo(String line) { LimeLog.info(line); }
+            @Override public void logWarn(String line) { LimeLog.warning(line); }
+        });
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException();
         }
     }
 
     // A recovery's route check toward the PC (tests replace it).
-    private Game.RouteProbe routeProbe = GameRecovery::routeProblem;
+    private Game.RouteProbe routeProbe = NightjarJni::routeProblem;
 
     /**
-     * Why there is no route toward the PC's HTTP port yet, or null to go on with the attempt: an
-     * answer, refused included, and also a check that timed out or failed otherwise (a slow link
-     * is not a missing one; the attempt itself decides, loudly).
+     * What an automatic recovery that gives up says, as desktop's recovery_gave_up: why its last attempt failed,
+     * then that it stopped and the game was not quit.
      */
-    private static String routeProblem(String host, int port) {
-        try (java.net.Socket socket = new java.net.Socket()) {
-            socket.connect(new java.net.InetSocketAddress(host, port), NetworkReturnRecovery.PROBE_TIMEOUT_MS);
-            return null;
-        } catch (java.io.IOException e) {
-            return Game.routeMissing(e) ? e.toString() : null;
-        }
+    String gaveUpText(String cause) {
+        return gaveUpText(cause, game.getString(R.string.stream_recovery_stopped));
+    }
+
+    static String gaveUpText(String cause, String stopped) {
+        return NightjarPolicyJni.recoveryGaveUpText(cause, stopped);
     }
 
     void showReconnectDialog(int title, String message) {
         if (title != R.string.conn_error_title) {
             // A stream that was running and ended: its message speaks of Reconnect, and this is no failed start.
-            game.menuActions.showStreamDialog(new NavigationDialogBuilder(game).setTitle(title).setMessage(message)
+            game.menuActions.showTerminalDialog(new NavigationDialogBuilder(game).setTitle(title).setMessage(message)
                     .setCancelable(false)
                     .setNegativeButton(R.string.stream_disconnect, (dialog, which) -> game.finish())
                     .setPositiveButton(R.string.stream_reconnect, (dialog, which) -> reconnectFromPrompt()).create());
@@ -579,7 +780,7 @@ final class GameRecovery {
                 });
         // After the stream ran only the menu's small copy is held: the panel reads the cover at its own size again.
         game.streamConnection.readCoverInto(screen);
-        game.menuActions.showStreamDialog(screen.dialog());
+        game.menuActions.showTerminalDialog(screen.dialog());
         screen.showFailure();
     }
 

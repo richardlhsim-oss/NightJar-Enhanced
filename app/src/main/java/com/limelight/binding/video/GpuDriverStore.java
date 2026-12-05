@@ -1,6 +1,8 @@
 package com.limelight.binding.video;
 
 import android.annotation.SuppressLint;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -35,7 +37,7 @@ public final class GpuDriverStore {
     private static final Map<String, Integer> active = new HashMap<>();
 
     public static final class Driver {
-        public final String id, name, description, libraryName;
+        public final String id, name, vendor, description, libraryName;
         public final File directory;
 
         private Driver(File directory, JSONObject metadata) throws JSONException, IOException {
@@ -45,11 +47,11 @@ public final class GpuDriverStore {
             int minApi = integerField(metadata, "minApi");
             if (minApi < 21 || minApi > Build.VERSION.SDK_INT) throw new IOException("Driver requires a different Android version");
             name = field(metadata, "name", 120);
-            field(metadata, "author", 120);
-            field(metadata, "packageVersion", 120);
-            field(metadata, "driverVersion", 120);
-            String vendor = field(metadata, "vendor", 120);
-            if (!vendor.equals("Mesa") && !vendor.equals("Qualcomm")) throw new IOException("Driver is not for Adreno");
+            optionalField(metadata, "author", 120);
+            optionalField(metadata, "packageVersion", 120);
+            optionalField(metadata, "driverVersion", 120);
+            vendor = field(metadata, "vendor", 120);
+            validateVendor(vendor, PyroWaveDecoderRenderer.hasAdrenoGpu(), PyroWaveDecoderRenderer.hasMaliGpu());
             libraryName = field(metadata, "libraryName", 128);
             if (!safeName(libraryName) || !libraryName.endsWith(".so")) throw new IOException("Invalid driver library name");
             description = metadata.optString("description", "");
@@ -59,10 +61,26 @@ public final class GpuDriverStore {
 
     private GpuDriverStore() { }
 
+    static void validateVendor(String vendor, boolean hasAdreno, boolean hasMali) throws IOException {
+        boolean mesa = vendor.equals("Mesa");
+        boolean adrenoVendor = vendor.equals("Qualcomm");
+        boolean maliVendor = vendor.equals("ARM") || vendor.equals("Arm")
+                || vendor.equals("Mali") || vendor.equals("MediaTek") || vendor.equals("PanVK");
+        if (!mesa && !adrenoVendor && !maliVendor) {
+            throw new IOException("Driver is not for Adreno or Mali");
+        }
+        if (adrenoVendor && hasMali && !hasAdreno) {
+            throw new IOException("Driver is for Adreno, not Mali");
+        }
+        if (maliVendor && hasAdreno && !hasMali) {
+            throw new IOException("Driver is for Mali, not Adreno");
+        }
+    }
+
     public static boolean isSupported() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Process.is64Bit() &&
                 Build.SUPPORTED_ABIS.length != 0 && "arm64-v8a".equals(Build.SUPPORTED_ABIS[0]) &&
-                PyroWaveDecoderRenderer.hasAdrenoGpu();
+                (PyroWaveDecoderRenderer.hasAdrenoGpu() || PyroWaveDecoderRenderer.hasMaliGpu());
     }
 
     private static SharedPreferences preferences(Context context) {
@@ -81,8 +99,31 @@ public final class GpuDriverStore {
         return (String) value;
     }
 
+    private static String optionalField(JSONObject metadata, String key, int limit) throws IOException {
+        Object value = metadata.opt(key);
+        if (value == null || value == JSONObject.NULL) {
+            return "";
+        }
+        if (!(value instanceof String) || ((String) value).length() > limit) {
+            throw new IOException("Invalid driver metadata: " + key);
+        }
+        return (String) value;
+    }
+
     private static boolean safeName(String name) {
-        return name.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") && !name.contains("..");
+        return name.matches("[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}") && !name.contains("..");
+    }
+
+    /** The parts of a ZIP entry name, or null for an absolute, traversing or backslashed path. */
+    private static String[] entrySegments(String name) {
+        if (name == null || name.isEmpty() || name.startsWith("/") || name.contains("\\") || name.contains(":")) {
+            return null;
+        }
+        String[] segments = name.split("/", -1);
+        for (String segment : segments) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) return null;
+        }
+        return segments;
     }
 
     private static int integerField(JSONObject metadata, String key) throws JSONException, IOException {
@@ -148,16 +189,23 @@ public final class GpuDriverStore {
 
     @SuppressLint("ApplySharedPref")
     public static synchronized Driver selected(Context context) {
+        VulkanRendererBridge.setAppContext(context);
         SharedPreferences prefs = preferences(context);
         String selected = prefs.getString("selected", "");
         String interrupted = prefs.getString("active", "");
         if (!interrupted.isEmpty() && !active.containsKey(interrupted)) {
-            SharedPreferences.Editor edit = prefs.edit().remove("active").putBoolean("fallback", true);
-            if (selected.equals(interrupted)) {
-                edit.remove("selected");
-                selected = "";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !wasCrashExit(context)) {
+                prefs.edit().remove("active").commit();
+            } else {
+                // A crash names no reason: the notice says only that the custom driver failed.
+                SharedPreferences.Editor edit = prefs.edit().remove("active").putBoolean("fallback", true)
+                        .remove("fallbackReason");
+                if (selected.equals(interrupted)) {
+                    edit.remove("selected");
+                    selected = "";
+                }
+                edit.commit();
             }
-            edit.commit();
         }
         if (selected.isEmpty()) return null;
         for (Driver driver : list(context)) if (driver.id.equals(selected)) return driver;
@@ -167,17 +215,82 @@ public final class GpuDriverStore {
 
     @SuppressLint("ApplySharedPref")
     public static synchronized void select(Context context, Driver driver) {
-        preferences(context).edit().putString("selected", driver == null ? "" : driver.id)
-                .putBoolean("fallback", false).commit();
+        VulkanRendererBridge.setAppContext(context);
+        SharedPreferences.Editor edit = preferences(context).edit()
+                .putString("selected", driver == null ? "" : driver.id)
+                .putBoolean("fallback", false)
+                .remove("fallbackReason");
+        if (driver != null) {
+            edit.remove(videoImportFailedKey(driver.id));
+        }
+        edit.commit();
+        VulkanRendererBridge.onCustomDriverChanged();
+    }
+
+    private static String videoImportFailedKey(String driverId) {
+        return "videoImportFailed:" + driverId;
+    }
+
+    /** Whether {@code driver} previously failed to import MediaCodec AHardwareBuffers (#234). */
+    public static synchronized boolean videoImportFailed(Context context, Driver driver) {
+        return driver != null && preferences(context).getBoolean(videoImportFailedKey(driver.id), false);
+    }
+
+    /**
+     * Remembers that {@code driver} could not import decoded MediaCodec frames so future
+     * MediaCodec streams use the system Vulkan driver while PyroWave keeps using {@code driver}.
+     */
+    @SuppressLint("ApplySharedPref")
+    public static synchronized void markVideoImportFailed(Context context, Driver driver) {
+        if (context == null || driver == null) return;
+        preferences(context).edit().putBoolean(videoImportFailedKey(driver.id), true).commit();
     }
 
     public static boolean usedFallback(Context context) {
         return preferences(context).getBoolean("fallback", false);
     }
 
-    @SuppressLint("ApplySharedPref")
+    private static boolean wasCrashExit(Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return true;
+        }
+        try {
+            ActivityManager am = context.getSystemService(ActivityManager.class);
+            if (am == null) {
+                return true;
+            }
+            List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 1);
+            if (reasons == null || reasons.isEmpty()) {
+                return true;
+            }
+            int reason = reasons.get(0).getReason();
+            return reason == ApplicationExitInfo.REASON_CRASH
+                    || reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                    || reason == ApplicationExitInfo.REASON_ANR
+                    || reason == ApplicationExitInfo.REASON_SIGNALED
+                    || reason == ApplicationExitInfo.REASON_INITIALIZATION_FAILURE
+                    || reason == ApplicationExitInfo.REASON_UNKNOWN;
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    /** The notice for the last custom-driver failure, which names its reason when one is known. */
+    public static int fallbackSummary(Context context) {
+        return PyroWaveDecoderRenderer.customDriverFailureSummary(preferences(context).getInt("fallbackReason", 0));
+    }
+
     static synchronized boolean beginUse(Context context, Driver driver) {
-        if (!preferences(context).edit().putString("active", driver.id).putBoolean("fallback", false).commit()) {
+        return beginUse(context, driver, true);
+    }
+
+    @SuppressLint("ApplySharedPref")
+    static synchronized boolean beginUse(Context context, Driver driver, boolean clearFallback) {
+        SharedPreferences.Editor edit = preferences(context).edit().putString("active", driver.id);
+        if (clearFallback) {
+            edit.putBoolean("fallback", false).remove("fallbackReason");
+        }
+        if (!edit.commit()) {
             return false;
         }
         active.put(driver.id, active.getOrDefault(driver.id, 0) + 1);
@@ -185,7 +298,8 @@ public final class GpuDriverStore {
     }
 
     @SuppressLint("ApplySharedPref")
-    static synchronized void endUse(Context context, Driver driver, boolean failed) {
+    /** failure is 0 when the driver worked, else why it failed (PyroWaveDecoderRenderer.customDriverFailureSummary). */
+    static synchronized void endUse(Context context, Driver driver, int failure) {
         int remaining = active.getOrDefault(driver.id, 1) - 1;
         SharedPreferences.Editor edit = preferences(context).edit();
         if (remaining == 0) {
@@ -194,8 +308,22 @@ public final class GpuDriverStore {
         } else {
             active.put(driver.id, remaining);
         }
-        if (failed) edit.putBoolean("fallback", true);
+        if (failure != 0) edit.putBoolean("fallback", true).putInt("fallbackReason", failure);
         edit.commit();
+    }
+
+    /**
+     * Synchronizes cached readiness fallback flags asynchronously when the native probe already ran
+     * earlier in this process and cannot crash on re-query (avoids blocking UI-thread commit fsyncs).
+     */
+    static synchronized void syncCachedProbeFallback(Context context, int failure) {
+        SharedPreferences.Editor edit = preferences(context).edit();
+        if (failure == 0) {
+            edit.putBoolean("fallback", false).remove("fallbackReason");
+        } else {
+            edit.putBoolean("fallback", true).putInt("fallbackReason", failure);
+        }
+        edit.apply();
     }
 
     public static Driver importDriver(Context context, InputStream source) throws IOException {
@@ -211,11 +339,40 @@ public final class GpuDriverStore {
             }
             Set<String> names = new HashSet<>();
             long unpacked = 0;
+            // A ZIP may keep its files in one top folder (a GitHub release unpacked into a folder, say): that
+            // folder is stripped, while paths, traversal and a second nesting level are still refused.
+            String rootFolder = null;
+            boolean layoutChosen = false;
             try (ZipInputStream zip = new ZipInputStream(new FileInputStream(archive))) {
                 ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
-                    String name = entry.getName();
-                    if (entry.isDirectory() || !safeName(name) || !names.add(name) || names.size() > MAX_FILES) {
+                    boolean directory = entry.isDirectory();
+                    String path = directory ? entry.getName().substring(0, entry.getName().length() - 1) : entry.getName();
+                    String[] segments = entrySegments(path);
+                    if (segments == null) {
+                        throw new IOException("Driver ZIP must contain unique files without paths");
+                    }
+                    if (directory) continue;
+                    if (!layoutChosen) {
+                        layoutChosen = true;
+                        if (segments.length == 2) rootFolder = segments[0];
+                        else if (segments.length != 1) {
+                            throw new IOException("Driver ZIP must contain one folder of files, not nested folders");
+                        }
+                    }
+                    String name;
+                    if (rootFolder == null) {
+                        if (segments.length != 1) {
+                            throw new IOException("Driver ZIP must contain unique files without folders or paths");
+                        }
+                        name = segments[0];
+                    } else {
+                        if (segments.length != 2 || !rootFolder.equals(segments[0])) {
+                            throw new IOException("Driver ZIP must contain one folder of files, not nested folders");
+                        }
+                        name = segments[1];
+                    }
+                    if (!safeName(name) || !names.add(name) || names.size() > MAX_FILES) {
                         throw new IOException("Driver ZIP must contain unique files without folders or paths");
                     }
                     File file = new File(staging, name);
@@ -257,6 +414,7 @@ public final class GpuDriverStore {
     public static synchronized void remove(Context context, Driver driver) throws IOException {
         if (active.containsKey(driver.id)) throw new IOException("Stop the stream before removing its driver");
         if (driver.id.equals(preferences(context).getString("selected", ""))) select(context, null);
+        PyroWaveDecoderRenderer.clearCustomDriverReadinessCache();
         deleteInside(root(context), driver.directory);
     }
 

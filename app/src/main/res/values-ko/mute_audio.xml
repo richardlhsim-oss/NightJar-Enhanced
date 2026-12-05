@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_checkbox_mute_audio">오디오 음소거</string>
-    <string name="summary_checkbox_mute_audio">이 기기에서 스트림 오디오를 재생하지 않습니다. 마이크와 PC의 오디오는 그대로입니다.</string>
+    <string name="summary_checkbox_mute_audio">마이크 전달과 PC 오디오는 유지하면서 이 기기의 스트림 소리만 음소거합니다.</string>
 </resources>

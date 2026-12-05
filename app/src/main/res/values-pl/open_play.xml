@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">Po otwarciu Nightjar</string>
-    <string name="summary_open_on_start">Twoje komputery albo 3-sekundowe odliczanie do gry.</string>
+    <string name="title_open_on_start">Ekran startowy</string>
+    <string name="summary_open_on_start">Wybierz, co otwiera się przy starcie: Start, lista komputerów lub 3-sekundowe odliczanie do ostatniej albo ulubionej gry (z możliwością anulowania).</string>
     <string name="open_play_menu">Otwieraj przy uruchomieniu Nightjar</string>
     <string name="open_play_menu_stop">Nie otwieraj przy uruchomieniu Nightjar</string>
     <string name="open_play_countdown">Start na %1$s za %2$d</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">Brak sieci, więc Nightjar otworzył się normalnie.</string>
     <string name="open_play_waiting_network">Oczekiwanie na sieć…</string>
     <string name="open_play_no_answer">%1$s nie odpowiedział na czas.</string>
-    <string-array name="open_on_start_names">
-        <item>Pokaż moje komputery</item>
-        <item>Kontynuuj ostatnią grę</item>
-        <item>Wybrana gra</item>
-    </string-array>
 </resources>

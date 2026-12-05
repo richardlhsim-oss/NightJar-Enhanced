@@ -1,6 +1,6 @@
 # Pairing and host permissions
 
-[Documentation](index.md)
+[Nightjar docs](index.md) › [Get started](index.md#get-started)
 
 Each Nightjar installation pairs with a PC's host once. Pairing exchanges certificates; afterwards the host recognizes the installation by its client certificate, and Nightjar recognizes the PC by the host's certificate. The steps are the same on Android and on Nightjar for Windows and Linux unless a step names one of them.
 
@@ -15,12 +15,14 @@ Each Nightjar installation pairs with a PC's host once. Pairing exchanges certif
 
 Keep the host running and the PC awake on the same network. Select the PC Nightjar discovered, or choose **Add PC** and enter a host name, IPv4 address or IPv6 address. A custom port can be given as `hostname:port` or `[IPv6-address]:port`; it is the streaming service's HTTP port, not the port of the host's web UI.
 
+Nightjar keeps a PC's pairing when the PC comes back at a new address after a reboot, an update or a wake, and when another program or device answers at the PC's old address: the PC shows as unavailable with the reason instead of asking to pair again.
+
 Discovery does not cross guest networks, VLANs or VPNs. Add the PC by its address there; manual entry works over any route that reaches the PC through its firewall.
 
 ## PIN flow
 
 1. Select the unpaired PC in Nightjar.
-2. Keep the PIN dialog open.
+2. Keep the pairing panel open: it shows the PIN in large digits, says where to type it and waits for the PC. A failed pairing says why on the same panel (on the desktop with **Try again**).
 3. Enter the PIN in the host's web UI or settings on the PC.
 4. Wait for Nightjar to report success, then open the PC's library.
 5. If the host grants permissions per device, enable this device and set its permissions there.
@@ -47,7 +49,7 @@ Create a one-time PIN and passphrase in the host's web UI. In Nightjar, open the
 
 A host with QR pairing (Rubylight 3.0) shows a QR code on its **Devices** page for each of the PC's network addresses. The code carries a one-time PIN that works once and expires after three minutes.
 
-- **Android:** choose **Add PC**, then **Scan QR code**, and point the camera at the code. Nightjar asks for camera access only at this point; without it, enter the address instead. Devices without a camera do not show the button.
+- **Android:** choose **Add PC**, then **Scan QR code**, and point the camera at the code; the viewfinder's corners light up when they read a pairing code. Nightjar asks for camera access only at this point; without it, enter the address instead. Devices without a camera do not show the button.
 - **Windows and Linux:** choose **Copy pairing link** under the code on the PC, then **Paste link** in Nightjar's **Add PC** dialog, or paste the link into its address field.
 - **Any device with Nightjar:** choose **Open in Nightjar** under the code, or scan the code with another QR reader and open the link. See [Open a pairing link](#open-a-pairing-link).
 
@@ -104,7 +106,7 @@ For normal play, grant list, view, launch and the input permissions you use. A d
 
 Hosts that list these roles also offer two restricted ones: **Remote Monitor** watches only, and **Input-only** sends controls without starting the video and audio decoders. Rubylight and Vibepollo list both; Apollo lists a Remote Input entry when its input-only mode is on. On other hosts, [Input-only on any PC](controls.md#input-only-on-any-pc) provides the same through a small stream and needs view and input permissions.
 
-During a stream, **stream menu → Host → Permissions and frame limits** shows the host's status and this device's permissions. The host's per-app restrictions can limit an action further.
+During a stream, **Permissions and frame limits** on the Control Center's PC page shows the host's status and this device's permissions. The host's per-app restrictions can limit an action further.
 
 ## Identity, updates and removal
 
@@ -114,6 +116,8 @@ Updates of the same installation keep its pairing. Android backups and device tr
 
 ## Wake a sleeping PC
 
-Pair once while the PC is awake, so Nightjar learns the MAC address of its network adapter. Enable Wake-on-LAN in the PC's firmware and adapter settings. Then select the offline PC, or choose **Wake PC** from its menu (desktop: **Wake up**).
+Pair once while the PC is awake, so Nightjar learns the MAC address of its network adapter. Enable Wake-on-LAN in the PC's firmware and adapter settings. Then select the offline PC, or choose **Wake up** from its menu.
+
+If the PC has another network adapter that wakes it while the one used for streaming cannot, add that adapter's MAC address under **Other wake addresses**: in the PC's settings under **Connection** on Android, in the PC's details on desktop. Nightjar then wakes the PC through every address it knows.
 
 Whether a PC wakes from sleep, from shutdown or from another subnet depends on the PC and the network. A sent wake packet does not confirm that the PC woke; the PC is ready when Nightjar shows it online.

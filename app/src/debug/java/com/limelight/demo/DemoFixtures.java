@@ -31,7 +31,7 @@ public final class DemoFixtures {
     // Living-room PC's host: a Rubylight with every permission, so the stream menu and the PC settings
     // show their full layouts. It has no PyroWave, and nothing here is ever sent to or read from a host.
     private static final String HOST = "{\"v\":1,\"gameStream\":false,\"sunshineVersion\":true,\"paired\":true," +
-            "\"rustHostVersion\":\"2.2.21\",\"permission\":4294967295,\"serverCommands\":1,\"frameLimiter\":true," +
+            "\"rustHostVersion\":\"6.4.5\",\"permission\":4294967295,\"serverCommands\":1,\"frameLimiter\":true," +
             "\"virtualDisplayCapable\":true,\"pyroWaveFields\":false,\"pyroWaveProbeBytes\":0,\"pyroWaveCodecs\":0," +
             "\"encoderBitrate\":true,\"hardwareMetricsVersion\":1,\"networkPathVersion\":0," +
             "\"controllerPreparation\":true,\"currentGameUuid\":true}";
@@ -114,7 +114,7 @@ public final class DemoFixtures {
                 .putString("list_resolution", "1920x1080").putString("list_fps", Integer.toString(fps))
                 .putInt("seekbar_bitrate_kbps", 40000).putString("video_format", "auto")
                 .putString("frame_pacing", "balanced").putString("upscaling_mode", "fsr1")
-                .putBoolean("checkbox_vrr", true).putBoolean("checkbox_enable_hdr", false)
+                .putBoolean("checkbox_vrr", true).putBoolean("checkbox_real_vrr", true).putBoolean("checkbox_enable_hdr", false)
                 .putBoolean("checkbox_drop_late_frames", false).putBoolean("checkbox_reduce_refresh_rate", false)
                 .putBoolean("checkbox_codec_performance", true).putBoolean("checkbox_phone_performance_hints", true)
                 .putBoolean("checkbox_small_icon_mode", smallTiles)

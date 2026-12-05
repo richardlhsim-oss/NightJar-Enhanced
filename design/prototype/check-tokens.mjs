@@ -36,12 +36,45 @@ const WHITE = [255, 255, 255]; const BLACK = [0, 0, 0];
 const night = [hex(t['color.label']), hex(t['color.labelSecondary'])];
 const day = [hex(t['day.color.label']), hex(t['day.color.labelSecondary'])];
 for (const m of ['chrome', 'panel', 'menu', 'chip']) {
-  for (const tier of ['lens', 'live', 'baked']) glass('', m, tier, WHITE, ...night);
+  for (const tier of ['live', 'baked']) glass('', m, tier, WHITE, ...night);
   glass('', m, 'solid', WHITE, hex(t['hc.color.label']), hex(t['hc.color.labelSecondary']));
-  for (const tier of ['lens', 'live', 'baked']) glass('day.', m, tier, BLACK, ...day);
+  for (const tier of ['live', 'baked']) glass('day.', m, tier, BLACK, ...day);
 }
 glass('', 'menu', 'window', WHITE, ...night);
 line('stats on a white frame, label', [contrast(night[0], over(hex(t['stats.fill']), WHITE))]);
+
+// Console Control Center (surface.controlCenter.*): sheet, baked, solid, and quick-toggle cards over worst-case white stream frame.
+const ccLabel = hex(t['surface.controlCenter.label']);
+const ccSecondary = hex(t['surface.controlCenter.labelSecondary']);
+const ccScrimWhite = over(hex(t['surface.controlCenter.scrim']), WHITE);
+const ccLive = over(hex(t['surface.controlCenter.fill']), WHITE);
+const ccLiveScrim = over(hex(t['surface.controlCenter.fill']), ccScrimWhite);
+const ccBaked = over(hex(t['surface.controlCenter.baked.fill']), WHITE);
+const ccSolid = hex(t['surface.controlCenter.solid.fill']);
+const ccCardOff = over(hex(t['surface.controlCenter.card.fill']), ccLiveScrim);
+const ccCardOn = over(hex(t['surface.controlCenter.card.fillOn']), ccLiveScrim);
+line('surface.controlCenter.live over white', [contrast(ccLabel, ccLive), contrast(ccSecondary, ccLive)]);
+line('surface.controlCenter.baked over white', [contrast(ccLabel, ccBaked), contrast(ccSecondary, ccBaked)]);
+line('surface.controlCenter.solid (hc)', [contrast(hex(t['hc.color.label']), ccSolid), contrast(hex(t['hc.color.labelSecondary']), ccSolid)], 7);
+line('surface.controlCenter.card off/on', [contrast(ccLabel, ccCardOff), contrast(ccSecondary, ccCardOff), contrast(ccLabel, ccCardOn)]);
+
+// Stream HUD pill (surface.hud.*): zero-blur overlay over worst-case white video frame.
+const hudBase = over(hex(t['surface.hud.fill']), WHITE);
+line('surface.hud.label over white frame', [contrast(hex(t['surface.hud.label']), hudBase)]);
+
+// Virtual Controller Studio & Touch Pad Skin (pad.studio.*, pad.skin.*).
+const padInspector = over(hex(t['pad.studio.inspector.fill']), WHITE);
+line('pad.studio.inspector over white', [contrast(night[0], padInspector), contrast(night[1], padInspector)]);
+const MID = [128, 128, 128];
+const padDark = over(hex(t['pad.skin.fill']), BLACK);
+const padMid = over(hex(t['pad.skin.fill']), MID);
+const padWhite = over(hex(t['pad.skin.fill']), WHITE);
+line('pad.skin.label on dark & mid game', [contrast(over(hex(t['pad.skin.label']), padDark), padDark), contrast(over(hex(t['pad.skin.label']), padMid), padMid)]);
+line('pad.skin.label & rims UI 3:1', [
+  contrast(over(hex(t['pad.skin.label']), padWhite), padWhite),
+  contrast(over(hex(t['pad.skin.rim']), BLACK), BLACK),
+  contrast(hex(t['pad.skin.pressed.rim']), over(hex(t['pad.skin.pressed.fill']), BLACK)),
+], 3);
 
 // Ambient: text straight on the bake, at the clamp.
 line('night ambient, ceiling', night.map((c) => lumaText(c, t['ambient.textZoneMaxLuma'])));
@@ -54,6 +87,10 @@ line('moon label', [contrast(hex(t['color.onMoon']), hex(t['play.fillTop'])), co
 line('day moon ink on canvas', [contrast(hex(t['day.color.moonInk']), hex(t['day.color.canvas']))]);
 line('day status ok, error on canvas', [contrast(hex(t['day.color.ok']), hex(t['day.color.canvas'])), contrast(hex(t['day.color.error']), hex(t['day.color.canvas']))]);
 line('danger fill', [contrast(hex(t['color.onDangerFill']), hex(t['color.dangerFill'])), contrast(hex(t['day.color.onDangerFill']), hex(t['day.color.dangerFill']))]);
+line('danger soft outlined', [contrast(hex(t['color.dangerText']), hex(t['color.dangerSoftFill'])), contrast(hex(t['day.color.dangerText']), hex(t['day.color.dangerSoftFill']))]);
+line('ruby text on dark surfaces', [contrast(hex(t['color.moonInk']), hex(t['color.night'])), contrast(hex(t['color.moonInk']), hex(t['color.surface'])), contrast(hex(t['color.moonInk']), hex(t['color.surfaceHigh'])), contrast(hex(t['color.moonInk']), hex(t['color.surfaceHighest']))]);
+line('zero stream-time blur', [t['surface.hud.blur'] === 0 && t['surface.controlCenter.blur'] === 0 && t['glass.menu.window.blur'] === 0 ? 10 : 0], 1);
+line('no retired lens tokens', [Object.keys(t).some((k) => k.includes('.lens.') || /lens(Width|Blur|Saturate|Brightness)$/.test(k)) ? 0 : 10], 1);
 
 // Focus: a ring has to stand off its gap, 3:1 for non-text.
 line('focus ring on gap, night', [contrast(hex(t['focus.ringColor']), over(hex(t['focus.gapColor']), BLACK))], 3);

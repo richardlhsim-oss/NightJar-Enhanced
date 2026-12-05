@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Copyright © 2021 Billy Laws
 
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -16,7 +21,21 @@
 #include <adrenotools/driver.h>
 #include <unistd.h>
 
-void *adrenotools_open_libvulkan(int dlopenFlags, int featureFlags, const char *tmpLibDir, const char *hookLibDir, const char *customDriverDir, const char *customDriverName, const char *fileRedirectDir, void **userMappingHandle, uint32_t *customDriverLoaded) {
+namespace {
+// Nightjar: serialises namespace/unique-SONAME creation across callers in the process and caches
+// each immutable custom driver package once for all renderers.
+std::mutex gOpenMutex;
+std::mutex gCustomDriverCacheMutex;
+
+struct CachedCustomDriver {
+    void *library = nullptr;
+    uint32_t loaded = 0;
+    char error[512] = {};
+};
+}  // namespace
+
+void *adrenotools_open_libvulkan(int dlopenFlags, int featureFlags, const char *tmpLibDir, const char *hookLibDir, const char *customDriverDir, const char *customDriverName, const char *fileRedirectDir, void **userMappingHandle, uint32_t *customDriverLoaded, char *customDriverError, size_t customDriverErrorSize) {
+    std::lock_guard<std::mutex> lock(gOpenMutex);
     // Bail out if linkernsbypass failed to load, this probably means we're on api < 28
     if (!linkernsbypass_load_status())
         return nullptr;
@@ -84,13 +103,58 @@ void *adrenotools_open_libvulkan(int dlopenFlags, int featureFlags, const char *
         }
     }()};
 
-    initHookParam(new HookImplParams(featureFlags, tmpLibDir, hookLibDir, customDriverDir, customDriverName, fileRedirectDir, importMapping, customDriverLoaded));
+    initHookParam(new HookImplParams(featureFlags, tmpLibDir, hookLibDir, customDriverDir, customDriverName, fileRedirectDir, importMapping, customDriverLoaded, customDriverError, customDriverErrorSize));
 
     // Load the libvulkan hook into the isolated namespace
     if (!linkernsbypass_namespace_dlopen("libmain_hook.so", RTLD_GLOBAL, hookNs))
         return nullptr;
 
     return linkernsbypass_namespace_dlopen_unique("/system/lib64/libvulkan.so", tmpLibDir, dlopenFlags, hookNs);
+}
+
+// Nightjar: opens each custom Vulkan driver package once per process using ADRENOTOOLS_DRIVER_CUSTOM
+// only (never KGSL mapping hooks), so both PyroWave and the Vulkan video presenter share the same
+// hooked loader namespace, atomic loaded flag and linker error buffer.
+__attribute__((visibility("default"))) bool adrenotools_open_cached_custom_libvulkan(
+        int dlopenMode,
+        const char *hookLibDir,
+        const char *customDriverDir,
+        const char *customDriverName,
+        struct adrenotools_custom_driver_handle *out) {
+    if (!out)
+        return false;
+    *out = {};
+    if (!hookLibDir || !customDriverDir || !customDriverName ||
+        hookLibDir[0] == '\0' || customDriverDir[0] == '\0' || customDriverName[0] == '\0')
+        return false;
+
+    static std::map<std::pair<std::string, std::string>, std::unique_ptr<CachedCustomDriver>> cache;
+    std::lock_guard<std::mutex> lock(gCustomDriverCacheMutex);
+    auto key = std::make_pair(std::string(customDriverDir), std::string(customDriverName));
+    auto &entry = cache[key];
+    if (!entry) {
+        entry = std::make_unique<CachedCustomDriver>();
+        entry->library = adrenotools_open_libvulkan(
+                dlopenMode,
+                ADRENOTOOLS_DRIVER_CUSTOM,
+                nullptr,
+                hookLibDir,
+                customDriverDir,
+                customDriverName,
+                nullptr,
+                nullptr,
+                &entry->loaded,
+                entry->error,
+                sizeof(entry->error));
+        if (!entry->library && entry->error[0] == '\0') {
+            snprintf(entry->error, sizeof(entry->error),
+                     "adrenotools could not open the system Vulkan loader with its hooks");
+        }
+    }
+    out->library = entry->library;
+    out->loaded = &entry->loaded;
+    out->error = entry->error;
+    return entry->library != nullptr;
 }
 
 bool adrenotools_import_user_mem(void *handle, void *hostPtr, uint64_t size) {

@@ -30,7 +30,7 @@
     <string name="files_no_upload_permission">Bu cihaz bu bilgisayara dosya gönderemez. Bilgisayarda web arayüzünün “Devices” sayfasını açın ve bu cihaz için “Upload files” iznini verin.</string>
     <string name="files_no_download_permission">Bu cihaz bu bilgisayarın dosyalarını indiremez. Bilgisayarda web arayüzünün “Devices” sayfasını açın ve bu cihaz için “Download files” iznini verin.</string>
     <string name="files_off">Bu bilgisayarda dosya aktarımı kapalı. Bilgisayarın web arayüzünde “File transfer” altından açın.</string>
-    <string name="files_unavailable">Bu bilgisayarın host yazılımında dosya aktarımı yok.</string>
+    <string name="files_unavailable">Bu bilgisayarın yayın uygulamasında dosya aktarımı yok.</string>
     <string name="files_no_library">Nightjar’ın bu sürümü dosya aktaramaz.</string>
     <string name="files_offline">Bilgisayar çevrimiçi değil.</string>
     <string name="files_pick_pc">Hangi bilgisayara gönderilsin?</string>
@@ -55,4 +55,7 @@
     <string name="files_problem_host">Bilgisayar bir hatayla yanıt verdi.</string>
     <string name="files_save_lost">Kaydetme penceresi açıkken indirme kayboldu, bu yüzden hiçbir şey kaydedilmedi. Yeniden İndir’e dokunun.</string>
     <string name="files_partial_left">Bitmemiş bir indirme silinemedi: %1$s hâlâ kaydettiğiniz yerde ve tam dosya değil. Onu orada silin.</string>
+    <string name="files_running">Süren dosya aktarımları: %1$d</string>
+    <string name="files_busy_other_pc">Dosyalar hâlâ başka bir bilgisayarla aktarılıyor. Bitmelerini bekleyin veya o bilgisayarın Dosyalar sayfasından iptal edin, ardından tekrar deneyin.</string>
+    <string name="files_failed">Başarısız dosya aktarımları: %1$d</string>
 </resources>

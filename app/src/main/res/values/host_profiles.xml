@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="host_profile_title">%1$s streaming settings</string>
     <string name="host_profile_status_global">Every value follows the settings for all PCs.</string>
     <string name="host_profile_status_custom">Puts every value back to the settings for all PCs.</string>
     <string name="host_profile_explanation">Values you set here apply to this PC only. Everything marked “Same as all PCs” follows the main Stream settings, including later changes.</string>
-    <string name="host_profile_resolution">Resolution (width × height)</string>
     <string name="host_profile_width">Width</string>
     <string name="host_profile_height">Height</string>
     <string name="host_profile_match_screen">Use this screen</string>
@@ -12,11 +10,7 @@
     <string name="host_profile_refresh">Frame rate (FPS)</string>
     <string name="host_profile_bitrate">Bitrate (Mbps)</string>
     <string name="host_profile_scale">PC render resolution (%)</string>
-    <string name="host_profile_codec">Video codec</string>
-    <string name="host_profile_virtual_display">Host virtual display</string>
     <string name="host_profile_hdr">HDR</string>
-    <string name="host_profile_full_range">Full-range video</string>
-    <string name="host_profile_yuv444">Prefer YUV 4:4:4</string>
     <string name="host_profile_save">Save</string>
     <string name="host_profile_reset">Same as all PCs for everything</string>
     <string name="host_profile_saved">PC streaming settings saved</string>

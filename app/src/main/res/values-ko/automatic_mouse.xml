@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">마우스: 데스크톱 포인터, 고정</string>
+    <string name="stream_mouse_mode_captured_locked">마우스: 캡처, 고정</string>
+    <string name="stream_mouse_mode_automatic">마우스: 자동</string>
+    <string name="stream_mouse_status_automatic_desktop">마우스: 자동, 데스크톱 포인터</string>
+    <string name="stream_mouse_status_automatic_captured">마우스: 자동, 캡처</string>
+    <string name="stream_mouse_status_desktop_locked">마우스: 데스크톱 포인터(고정)</string>
+    <string name="stream_mouse_status_captured_locked">마우스: 캡처(고정)</string>
+    <string name="stream_mouse_status_unsupported">마우스: 캡처(이 PC는 전환할 수 없음)</string>
+    <string name="stream_mouse_status_waiting">마우스: 캡처(PC 대기 중)</string>
+</resources>

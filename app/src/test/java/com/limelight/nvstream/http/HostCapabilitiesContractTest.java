@@ -67,6 +67,8 @@ public class HostCapabilitiesContractTest {
             case HOST_TIMING: return "host_timing";
             case WEB_UI: return "web_ui";
             case CURSOR_SHAPE: return "cursor_shape";
+            case AUTOMATIC_MOUSE: return "automatic_mouse";
+            case FRAME_WARP: return "frame_warp";
             case NATIVE_API: return "native_api";
             case SLEEP: return "sleep";
             case FILE_UPLOAD: return "file_upload";
@@ -81,15 +83,26 @@ public class HostCapabilitiesContractTest {
             case TEXT_INPUT: return "text_input";
             case CLIENT_KEYBOARD_LAYOUT: return "client_keyboard_layout";
             case PEN_BARREL_ROLL: return "pen_barrel_roll";
+            case CONTROLLER_IDENTITY: return "controller_identity";
             case PIPELINE_RATES: return "pipeline_rates";
+            case SECOND_SCREEN: return "second_screen";
+            case INTERNET_PLAY: return "internet_play";
             case IMAGE_CLIPBOARD: return "image_clipboard";
             case SHARED_FOLDERS: return "shared_folders";
             case COOP: return "coop";
+            case NEURAL_FRAME_GENERATION: return "neural_frame_generation";
             case MIC_ONLY: return "mic_only";
             case PC_RESTART: return "pc_restart";
             case PC_SHUTDOWN: return "pc_shutdown";
             case HOST_UPDATE: return "host_update";
             case PAIRING_APPROVE: return "pairing_approve";
+            case QUICK_SUSPEND: return "quick_suspend";
+            case STREAM_DVR: return "stream_dvr";
+            case AWAY_WAKE_RELAY: return "away_wake_relay";
+            case STREAM_DOCTOR_V2: return "stream_doctor_v2";
+            case LAUNCH_CURTAIN: return "launch_curtain";
+            case HUB_SYNC: return "hub_sync";
+            case PARTY_AUDIO: return "party_audio";
             default: return null;
         }
     }

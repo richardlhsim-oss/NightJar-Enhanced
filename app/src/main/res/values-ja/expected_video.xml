@@ -6,8 +6,6 @@
     <string name="refresh_diag_battery_saver">画面は要求された%1$s Hzではなく%2$s Hzのままです。バッテリーセーバーが制限しています。</string>
     <string name="refresh_diag_thermal">画面は要求された%1$s Hzではなく%2$s Hzのままです。端末が高温のため60 Hzに制限されています。</string>
     <string name="refresh_diag_unexplained">画面は要求された%1$s Hzではなく%2$s Hzのままです。Androidは理由を示していません（モード：%3$s Hz）。</string>
-    <string name="stream_vrr_old_android">可変リフレッシュレートにはAndroid 16が必要なため、画面は最高のレートで動作します。Rubylight の PC では、ゲームのフレームレートが最高レートではカクつき、暗転せずに切り替えられる場合にのみ、合う低いレートに切り替えます。</string>
-    <string name="stream_vrr_no_arr">この画面は可変リフレッシュレートに対応していないため、最高のレートで動作します。Rubylight の PC では、ゲームのフレームレートが最高レートではカクつき、暗転せずに切り替えられる場合にのみ、合う低いレートに切り替えます。</string>
     <string name="stream_vrr_arr_half_rate">画面には %2$d FPS のうち %1$d FPS しか表示されていません。Android がストリームの半分のレートに制限しています。</string>
     <string name="stream_hdr_mode_unsupported">この画面モードはHDRを表示できないため、ストリームはSDRです。</string>
     <string name="stream_hdr_not_negotiated">HDRを要求しましたが、PCがHDR映像を送らなかったため、ストリームはSDRです。</string>
@@ -18,10 +16,11 @@
     <string name="stream_hdr_pq_on_hlg_screen">この画面はHDRをHLGでしか表示できませんが、PCはHDR10を送っているため、明るさや色が正しく見えない場合があります。</string>
     <string name="stream_hdr_vulkan_shown_as_sdr">%1$sはSDRで表示されています。画面が「Vulkanで描画」からのHDRを受け付けませんでした。</string>
     <string name="stream_hdr_vulkan_no_dolby_vision">Dolby Visionには「Vulkanで描画」をオフにする必要があるため、ストリームはHDR10です。</string>
-    <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+には「Vulkanで描画」をオフにする必要があるため、ストリームはHDR10+なしのHDR10です。</string>
+    <string name="stream_hdr_frame_warp_no_dolby_vision">Dolby VisionにはFrame Warpをオフにする必要があるため、ストリームはHDR10です。</string>
+    <string name="stream_hdr_vulkan_no_hdr10_plus">このAndroidバージョンでは「Vulkanで描画」でHDR10+が渡されないため、ストリームはHDR10+なしのHDR10です。</string>
     <string name="stream_hdr_pyrowave_no_dolby_vision">Dolby VisionにはHEVCかAV1が必要なため、PyroWaveは%1$sでストリーミングします。</string>
     <string name="stream_hdr_pyrowave_no_hdr10_plus">HDR10+にはHEVCかAV1が必要なため、PyroWaveはHDR10+なしのHDR10でストリーミングします。</string>
-    <string name="stream_hdr_pq_on_hlg_screen_host_update">この画面はHDRをHLGでしか表示できませんが、PCはPyroWaveでHDR10を送っているため、明るさや色が正しく見えない場合があります。PCのホストを更新するとPyroWaveでHLGが使えます。</string>
+    <string name="stream_hdr_pq_on_hlg_screen_host_update">この画面はHDRをHLGでしか表示できませんが、PCはPyroWaveでHDR10を送っているため、明るさや色が正しく見えない場合があります。PCのストリーミングアプリを更新するとPyroWaveでHLGが使えます。</string>
     <string name="stream_hdr_pq_on_hlg_screen_display_refused">この画面はHDRをHLGでしか表示できませんが、PyroWaveのHLGを拒否したため、PCはHDR10を送っており、明るさや色が正しく見えない場合があります。</string>
     <string name="stream_hdr_pyrowave_hlg_lost">この画面はストリーム開始前にPyroWaveのHLGを受け入れましたが、ストリームをHLGで表示しませんでした。</string>
 </resources>

@@ -1,10 +1,10 @@
 # Early decode
 
-[Documentation](index.md) · [Beam racing](beam-racing.md) · [PyroWave GPU decoding](pyrowave-decode.md)
+[Nightjar docs](index.md) › [Engineering notes](index.md#engineering-notes) · [PyroWave GPU decoding](pyrowave-decode.md)
 
 The Nightjar desktop client can decode the blocks of a PyroWave frame while the rest of the
-frame is still arriving. It is the `early_decode` setting (off by default) or
-`NIGHTJAR_EARLY_DECODE=1` for a measurement run. Nothing changes on the wire, so it works
+frame is still arriving. It is off by default and enabled with `NIGHTJAR_EARLY_DECODE=1` for
+a measurement run. Nothing changes on the wire, so it works
 against any host that sends PyroWave record framing, Vibepollo-compatible hosts included.
 
 This document records what the bitstream allows, what was built, what it can and cannot gain
@@ -156,9 +156,7 @@ the receive path packet by packet, and the decoder takes them as they come.
 
 ### nightjar-desktop
 
-- `Settings::early_decode` (default false; a settings file without the key stays off) and the
-  `NIGHTJAR_EARLY_DECODE` override. There is no toggle in the settings screen yet (the screen
-  is being reworked elsewhere); it is a file or environment setting for now.
+- `NIGHTJAR_EARLY_DECODE=1` enables early decode (default off; no UI toggle or config key).
 - `stream::pyrowave::Decoder::chunk` feeds `Records` and decodes each record as it completes
   into the planes (with a first chunk the planes are cleared and the frame state resets).
   `Decoder::coefficients` then decides: if the chunks add up to exactly this frame's envelope
@@ -217,9 +215,7 @@ the receive path packet by packet, and the decoder takes them as they come.
 ## Measuring
 
 All of this is for the gate in the plan: the NUC (`ssh nuc`, wired), Nightjar desktop, a host
-on this PC, with A8 records on both sides. Do the idle check first
-(`(Invoke-WebRequest http://127.0.0.1:47989/serverinfo).Content` must show
-`RustHostSessionCount` and `RustHostPendingSessionCount` at 0) and take
+on this PC, with A8 records on both sides. Take
 `C:\src\butterpollo-release\GPU-LOCK`.
 
 1. Build a release Nightjar desktop on this PC and copy it to the NUC (the same binary for
@@ -242,13 +238,11 @@ Without a link, `cargo test -p nightjar-desktop --release --bin nightjar -- --ig
 --nocapture cpu_costs_of_a_pyrowave_frame` prints the CPU pieces early decode moves: entropy
 decode time per megabyte of blocks, the plane clear and the half conversion of a 1080p frame.
 
-## Step 3 and 4, built
+## Step 3 and 4, historical note
 
-The host's row order (`pyrowaveRowOrder`) and the client's slice decodes are in: with the
-`beam_race` setting on, the first quarter of a 1080p frame is decoded 1.65 ms (p50) after its first
-packet while the frame takes 6.48 ms to arrive (loopback, 399 Mbps, 3589 frames, all row ordered).
-[beam-racing.md](beam-racing.md) has the design, the measurements and what is still open. The list
-below is the plan as it stood before that.
+The host's row order (`pyrowaveRowOrder`) was measured with an experimental beam-racing slice
+presenter, which missed its default-on gate and was later removed. The list below is the plan as it
+stood before that.
 
 ## Next steps (not part of this change)
 

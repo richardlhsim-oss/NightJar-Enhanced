@@ -15,6 +15,7 @@ import android.app.Application;
 import com.limelight.nativeapi.NativeApiFixtures;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
+import com.limelight.nvstream.jni.NightjarJni;
 
 import org.junit.After;
 import org.junit.Before;
@@ -58,17 +59,16 @@ public class HomeLibraryRowsTest {
     }
 
     static String found(String title, String store) {
+        return found(title, store, true);
+    }
+
+    static String found(String title, String store, boolean installed) {
         return "{\"install_id\":null,\"title\":\"" + title + "\",\"game_id\":\"found:" + title + "\","
-                + "\"store\":{\"source\":\"" + store + "\"},\"installed\":true,\"added\":false}";
+                + "\"store\":{\"source\":\"" + store + "\"},\"installed\":" + installed + ",\"added\":false}";
     }
 
     private static String in(String game, String... collections) {
         return game.substring(0, game.length() - 1) + ",\"collections\":[\"" + String.join("\",\"", collections) + "\"]}";
-    }
-
-    @After
-    public void forgetTheGroups() {
-        CollectionGroups.use(null);
     }
 
     @Test
@@ -77,11 +77,6 @@ public class HomeLibraryRowsTest {
                 in(game(1, "Alpha", "steam", true, null), "VR", "Couch"),
                 game(2, "Beta", "steam", true, null),
                 in(game(3, "Gamma", "steam", true, null), "couch"));
-        CollectionGroups.use(request -> {
-            assertEquals("{\"games\":[[\"VR\",\"Couch\"],[],[\"couch\"]]}", request);
-            return "{\"ok\":{\"groups\":[{\"name\":\"Couch\",\"games\":[0,2]},{\"name\":\"VR\",\"games\":[0]},"
-                    + "{\"name\":null,\"games\":[1]}]}}";
-        });
         HomeModel model = model();
         assertTrue(model.hasCollections());
         List<HomeModel.Row> rows = model.rows(HomeView.Group.COLLECTION);
@@ -105,12 +100,14 @@ public class HomeLibraryRowsTest {
     @Test
     public void withNoCollectionsGroupingByThemShowsStoresAndIsNotOffered() throws Exception {
         tower(Collections.emptyList(), game(1, "Alpha", "steam", true, null));
-        CollectionGroups.use(request -> {
-            throw new AssertionError("asked: " + request);
-        });
-        HomeModel model = model();
-        assertFalse(model.hasCollections());
-        assertEquals(model.rows(HomeView.Group.STORE), model.rows(HomeView.Group.COLLECTION));
+        NightjarJni.forceUnavailableForTest(new AssertionError("asked"));
+        try {
+            HomeModel model = model();
+            assertFalse(model.hasCollections());
+            assertEquals(model.rows(HomeView.Group.STORE), model.rows(HomeView.Group.COLLECTION));
+        } finally {
+            NightjarJni.forceUnavailableForTest(null);
+        }
     }
 
     @Test
@@ -286,6 +283,28 @@ public class HomeLibraryRowsTest {
     }
 
     @Test
+    public void theUngroupedLibraryCardsPlayTimeIsTheLongestItsPcsReport() throws Exception {
+        tower(Collections.emptyList(), playedFor(game(1, "Portal", "steam", true, null), 40));
+        rig.transport.reply("den", "capabilities", ok("{\"api_version\":1,\"features\":[\"library\"],"
+                + "\"permissions\":{\"list\":true,\"view\":true,\"launch\":true}}"));
+        rig.transport.reply("den", "library", ok(library("d", playedFor(game(1, "Portal", "steam", false, null), 600))));
+        rig.transport.reply("den", "session", ok(NativeApiFixtures.IDLE));
+        List<ComputerDetails> hosts = Arrays.asList(nativeHost("tower", "Tower", true), nativeHost("den", "Den", true));
+        HomeModel model = HomeModel.of(rig.repository.refresh(hosts), new HashSet<>(Arrays.asList("tower", "den")));
+        HomeModel.GameCard card = model.rows(HomeView.Group.NONE).get(0).cards.get(0);
+        assertEquals("Portal", card.title);
+        assertEquals("the longest its PCs report, as in the store rows and All games", Long.valueOf(600),
+                card.playtimeMinutes());
+    }
+
+    @Test
+    public void theNotAddedRowLeadsWithTheInstalledGames() throws Exception {
+        tower(Collections.singletonList("library.unadded"), game(1, "Portal", "steam", true, null),
+                found("Alpha", "gog", false), found("Beta", "gog", true));
+        assertEquals(Arrays.asList("Beta", "Alpha"), titles(model().row("shelf:unadded").cards));
+    }
+
+    @Test
     public void gamesNotAddedAreARowOnlyWhenTheHostListsThem() throws Exception {
         tower(Collections.emptyList(), game(1, "Portal", "steam", true, null), found("Celeste", "gog"));
         HomeModel without = model();
@@ -315,7 +334,7 @@ public class HomeLibraryRowsTest {
         HomeModel model = model();
         List<String> filters = new ArrayList<>();
         for (HomeModel.Filter filter : model.filters) filters.add(filter.key + "=" + filter.count);
-        assertEquals(Arrays.asList("all=4", "installed=3", "games=3", "store:steam=2", "store:epic=1", "other=1", "unadded=1"),
+        assertEquals(Arrays.asList("all=4", "installed=3", "not-installed=1", "games=3", "store:steam=2", "store:epic=1", "other=1", "unadded=1"),
                 filters);
         List<String> steam = new ArrayList<>();
         for (HomeModel.GameCard card : model.allGames) {
@@ -325,7 +344,7 @@ public class HomeLibraryRowsTest {
         int installed = 0;
         for (HomeModel.GameCard card : model.allGames) if (HomeModel.matches("installed", card)) installed++;
         assertEquals(3, installed);
-        assertNotNull(model.filters.get(3).storeName);
+        assertNotNull(AllGamesActivity.filterOf(model, "store:steam").storeName);
         // Games is every store's games, without Desktop.
         int games = 0;
         for (HomeModel.GameCard card : model.allGames) if (HomeModel.matches(HomeModel.FILTER_GAMES, card)) games++;
@@ -480,7 +499,6 @@ public class HomeLibraryRowsTest {
     @Test
     public void aCollectionRowsCardStillKnowsItsLibraryCardForWhichPc() throws Exception {
         tower(Collections.emptyList(), in(game(1, "Alpha", "steam", true, null), "VR"));
-        CollectionGroups.use(request -> "{\"ok\":{\"groups\":[{\"name\":\"VR\",\"games\":[0]}]}}");
         HomeModel model = model();
         HomeModel.GameCard card = model.rows(HomeView.Group.COLLECTION).get(0).cards.get(0);
         assertFalse(card.key.startsWith("game:"));
@@ -489,16 +507,14 @@ public class HomeLibraryRowsTest {
 
     @Test
     public void aCollectionsChipHoldsTheCardsItsGroupPlacesOnItNotAComparisonOfNames() throws Exception {
-        // The shared code groups these two; Java's trim and ignore-case would not.
+        // The shared code trims and folds case; Java's plain equalsIgnoreCase would miss surrounding spaces.
         tower(Collections.emptyList(),
-                in(game(1, "Alpha", "steam", true, null), "Straße"),
-                in(game(2, "Beta", "steam", true, null), "STRASSE"),
+                in(game(1, "Alpha", "steam", true, null), "  VR  "),
+                in(game(2, "Beta", "steam", true, null), "vr"),
                 game(3, "Gamma", "steam", true, null));
-        CollectionGroups.use(request -> "{\"ok\":{\"groups\":[{\"name\":\"Straße\",\"games\":[0,1]},"
-                + "{\"name\":null,\"games\":[2]}]}}");
         HomeModel model = model();
         assertEquals(Arrays.asList("Alpha", "Beta"),
-                titles(AllGamesActivity.cardsOf(model, HomeModel.COLLECTION_FILTER + "Straße")));
+                titles(AllGamesActivity.cardsOf(model, HomeModel.COLLECTION_FILTER + "VR")));
         assertEquals(Collections.singletonList("Gamma"),
                 titles(AllGamesActivity.cardsOf(model, HomeModel.FILTER_NO_COLLECTION)));
         assertEquals(Collections.emptyList(), AllGamesActivity.cardsOf(model, HomeModel.COLLECTION_FILTER + "Gone"));
@@ -541,5 +557,134 @@ public class HomeLibraryRowsTest {
         assertEquals(recent.toString(), 10, recent.size());
         assertFalse(recent.contains("Game 1"));
         assertTrue("the place goes to the next one", recent.contains("Game 11"));
+    }
+
+    private static String playedFor(String game, long minutes) {
+        return game.substring(0, game.length() - 1) + ",\"playtime_minutes\":" + minutes + "}";
+    }
+
+    private void fourGames() {
+        tower(Collections.emptyList(), playedFor(game(1, "Hades", "steam", true, 300L), 40),
+                game(2, "Celeste", "steam", false, 900L), playedFor(game(3, "balatro", "steam", true, 0L), 600),
+                game(4, "Apex", "steam", false, null));
+    }
+
+    private static final HomeView NEWEST = new HomeView(HomeView.Layout.ROWS, HomeView.Group.STORE, HomeView.Size.MEDIUM,
+            HomeView.Sort.LAST_PLAYED, HomeView.Order.DESCENDING);
+
+    @Test
+    public void rowsAndAllGamesFollowTheChosenSortWithTheInstalledFirst() throws Exception {
+        fourGames();
+        HomeModel model = model();
+        assertEquals(Long.valueOf(40), model.row("shelf:store:steam").cards.get(1).playtimeMinutes());
+        HomeModel sorted = model.sorted(NEWEST);
+        assertEquals(Arrays.asList("Hades", "balatro", "Celeste", "Apex"), titles(sorted.row("shelf:store:steam").cards));
+        assertEquals(Arrays.asList("Celeste", "Hades", "Apex", "balatro"), titles(sorted.allGames));
+        assertEquals("Recently played keeps its own order", titles(model.row("shelf:recent").cards),
+                titles(sorted.row("shelf:recent").cards));
+        assertTrue("by title, A to Z, is the model as it is",
+                model == model.sorted(new HomeView(HomeView.Layout.ROWS, HomeView.Group.STORE, HomeView.Size.MEDIUM)));
+    }
+
+    @Test
+    public void groupedByInstallationTheInstalledComeInARowOfTheirOwn() throws Exception {
+        fourGames();
+        HomeModel model = model().sorted(NEWEST);
+        assertTrue(model.hasInstallationSplit());
+        List<HomeModel.Row> rows = model.rows(HomeView.Group.INSTALLATION);
+        assertEquals(2, rows.size());
+        assertEquals(HomeModel.RowKind.INSTALLED, rows.get(0).kind);
+        assertEquals(Arrays.asList("Hades", "balatro"), titles(rows.get(0).cards));
+        assertEquals(HomeModel.RowKind.NOT_INSTALLED, rows.get(1).kind);
+        assertEquals(Arrays.asList("Celeste", "Apex"), titles(rows.get(1).cards));
+        // Each row is exactly its chip.
+        for (HomeModel.Row row : rows) {
+            assertNotNull(row.filter, AllGamesActivity.filterOf(model, row.filter));
+            assertEquals(row.total, AllGamesActivity.cardsOf(model, row.filter).size());
+        }
+    }
+
+    @Test
+    public void withEveryGameInstalledInstallationIsNotOfferedAndShowsStores() throws Exception {
+        tower(Collections.emptyList(), game(1, "Alpha", "steam", true, null), game(2, "Beta", "steam", true, null));
+        HomeModel model = model();
+        assertFalse(model.hasInstallationSplit());
+        assertEquals(model.rows, model.rows(HomeView.Group.INSTALLATION));
+    }
+
+    @Test
+    public void aLibraryThatCannotSortKeepsTheTitles() throws Exception {
+        fourGames();
+        HomeModel model = model();
+        assertNull(LibraryOrder.parseOrder("{\"error\":\"invalid\",\"detail\":\"no\"}", model.allGames.size()));
+        NightjarJni.forceUnavailableForTest(new UnsatisfiedLinkError("no library"));
+        try {
+            assertEquals(titles(model.allGames), titles(model.sorted(NEWEST).allGames));
+        } finally {
+            NightjarJni.forceUnavailableForTest(null);
+        }
+    }
+
+    @Test
+    public void aSortedRowOverTheCapStillEndsInItsAllTile() throws Exception {
+        String[] games = new String[HomeModel.ROW_CAP + 5];
+        for (int i = 0; i < games.length; i++) games[i] = game(i + 1, "Game " + (100 + i), "steam", true, 1000L + i);
+        tower(Collections.emptyList(), games);
+        HomeModel.Row steam = model().sorted(NEWEST).row("shelf:store:steam");
+        assertTrue(steam.hasMore());
+        assertEquals(HomeModel.ROW_CAP, steam.cards.size());
+        assertEquals(games.length, steam.total);
+        assertEquals("Game " + (100 + games.length - 1), steam.cards.get(0).title);
+    }
+
+    @Test
+    public void playTimeSortsOnlyWhenSomePcSendsIt() throws Exception {
+        tower(Collections.emptyList(), game(1, "Beta", "steam", true, null), game(2, "Alpha", "steam", true, null));
+        HomeModel model = model();
+        assertFalse(model.hasPlaytime());
+        HomeView byPlaytime = new HomeView(HomeView.Layout.ROWS, HomeView.Group.STORE, HomeView.Size.MEDIUM,
+                HomeView.Sort.PLAYTIME, HomeView.Order.ASCENDING);
+        NightjarJni.forceUnavailableForTest(new AssertionError("asked"));
+        try {
+            assertTrue("by title, A to Z, without asking", model == model.sorted(byPlaytime));
+        } finally {
+            NightjarJni.forceUnavailableForTest(null);
+        }
+    }
+
+    @Test
+    public void hostOrderPreservesHostRankingAndNotAddedDefaultsToIt() throws Exception {
+        tower(Collections.singletonList("library.unadded"),
+                game(1, "Zeta", "steam", true, 100L),
+                game(2, "Alpha", "steam", true, 500L),
+                found("Best Match", "gog", true),
+                found("Alpha Pick", "gog", true),
+                found("Third Pick", "gog", true));
+        HomeModel raw = model();
+        // Default Title A-Z keeps added games alphabetical, while Not added preserves host ranking.
+        assertEquals(Arrays.asList("Alpha", "Zeta"), titles(raw.row("shelf:store:steam").cards));
+        assertEquals(Arrays.asList("Best Match", "Alpha Pick", "Third Pick"), titles(raw.row("shelf:unadded").cards));
+        assertEquals(Arrays.asList("Best Match", "Alpha Pick", "Third Pick"),
+                titles(AllGamesActivity.cardsOf(raw, HomeModel.FILTER_UNADDED)));
+
+        // Last played sorts added games by recency without collapsing Not added to A-Z.
+        HomeModel byRecent = raw.sorted(NEWEST);
+        assertEquals(Arrays.asList("Alpha", "Zeta"), titles(byRecent.row("shelf:store:steam").cards));
+        assertEquals(Arrays.asList("Best Match", "Alpha Pick", "Third Pick"),
+                titles(AllGamesActivity.cardsOf(byRecent, HomeModel.FILTER_UNADDED)));
+
+        // Host order ascending keeps exact host ranking across added and unadded games.
+        HomeView hostAsc = new HomeView(HomeView.Layout.ROWS, HomeView.Group.STORE, HomeView.Size.MEDIUM,
+                HomeView.Sort.HOST_ORDER, HomeView.Order.ASCENDING);
+        HomeModel byHost = raw.sorted(hostAsc);
+        assertEquals(Arrays.asList("Zeta", "Alpha"), titles(byHost.row("shelf:store:steam").cards));
+        assertEquals(Arrays.asList("Best Match", "Alpha Pick", "Third Pick"),
+                titles(AllGamesActivity.cardsOf(byHost, HomeModel.FILTER_UNADDED)));
+
+        // Host order descending flips the ranking.
+        HomeModel byHostDesc = raw.sorted(hostAsc.with(HomeView.Order.DESCENDING));
+        assertEquals(Arrays.asList("Alpha", "Zeta"), titles(byHostDesc.row("shelf:store:steam").cards));
+        assertEquals(Arrays.asList("Third Pick", "Alpha Pick", "Best Match"),
+                titles(AllGamesActivity.cardsOf(byHostDesc, HomeModel.FILTER_UNADDED)));
     }
 }

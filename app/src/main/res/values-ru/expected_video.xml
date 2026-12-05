@@ -6,8 +6,6 @@
     <string name="refresh_diag_battery_saver">Экран остаётся на %2$s Гц вместо запрошенных %1$s Гц: её ограничивает режим энергосбережения.</string>
     <string name="refresh_diag_thermal">Экран остаётся на %2$s Гц вместо запрошенных %1$s Гц: устройство нагрето и ограничивает её до 60 Гц.</string>
     <string name="refresh_diag_unexplained">Экран остаётся на %2$s Гц вместо запрошенных %1$s Гц. Android не называет причину (режимы: %3$s Гц).</string>
-    <string name="stream_vrr_old_android">Переменная частота требует Android 16, поэтому экран работает на максимальной частоте. С ПК с Rubylight он переходит на подходящую меньшую частоту, только если игра на максимальной дёргалась бы и экран может переключиться без затемнения.</string>
-    <string name="stream_vrr_no_arr">У этого экрана нет адаптивной частоты обновления, поэтому он работает на максимальной частоте. С ПК с Rubylight он переходит на подходящую меньшую частоту, только если игра на максимальной дёргалась бы и экран может переключиться без затемнения.</string>
     <string name="stream_vrr_arr_half_rate">Экран показывает только %1$d из %2$d FPS: Android ограничивает его половиной частоты потока.</string>
     <string name="stream_hdr_mode_unsupported">Этот режим экрана не показывает HDR, поэтому поток идёт в SDR.</string>
     <string name="stream_hdr_not_negotiated">HDR запрошен, но ПК не прислал HDR-видео, поэтому поток идёт в SDR.</string>
@@ -18,10 +16,11 @@
     <string name="stream_hdr_pq_on_hlg_screen">Этот экран показывает HDR только как HLG, но ПК отправляет HDR10, поэтому яркость и цвета могут выглядеть неправильно.</string>
     <string name="stream_hdr_vulkan_shown_as_sdr">%1$s показывается как SDR: экран отклонил HDR от «Рендеринга через Vulkan».</string>
     <string name="stream_hdr_vulkan_no_dolby_vision">Для Dolby Vision нужно выключить «Рендеринг через Vulkan», поэтому поток идёт в HDR10.</string>
-    <string name="stream_hdr_vulkan_no_hdr10_plus">Для HDR10+ нужно выключить «Рендеринг через Vulkan», поэтому поток идёт в HDR10 без HDR10+.</string>
+    <string name="stream_hdr_frame_warp_no_dolby_vision">Для Dolby Vision нужно выключить Frame Warp, поэтому поток идёт в HDR10.</string>
+    <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+ не передаётся с «Рендерингом через Vulkan» на этой версии Android, поэтому поток идёт в HDR10 без HDR10+.</string>
     <string name="stream_hdr_pyrowave_no_dolby_vision">Для Dolby Vision нужен HEVC или AV1, поэтому PyroWave передаёт поток в %1$s.</string>
     <string name="stream_hdr_pyrowave_no_hdr10_plus">Для HDR10+ нужен HEVC или AV1, поэтому PyroWave передаёт HDR10 без HDR10+.</string>
-    <string name="stream_hdr_pq_on_hlg_screen_host_update">Этот экран показывает HDR только как HLG, но ПК отправляет HDR10 через PyroWave, поэтому яркость и цвета могут выглядеть неправильно. Обновление хоста на ПК добавит HLG для PyroWave.</string>
+    <string name="stream_hdr_pq_on_hlg_screen_host_update">Этот экран показывает HDR только как HLG, но ПК отправляет HDR10 через PyroWave, поэтому яркость и цвета могут выглядеть неправильно. Обновление приложения для трансляции на ПК добавит HLG для PyroWave.</string>
     <string name="stream_hdr_pq_on_hlg_screen_display_refused">Этот экран показывает HDR только как HLG, но отклонил HLG от PyroWave, поэтому ПК отправляет HDR10, и яркость и цвета могут выглядеть неправильно.</string>
     <string name="stream_hdr_pyrowave_hlg_lost">Этот экран принял HLG от PyroWave до начала трансляции, но затем не показал трансляцию как HLG.</string>
 </resources>

@@ -61,6 +61,10 @@ final class ConsoleHomeAdapter extends RecyclerView.Adapter<ConsoleHomeAdapter.S
         /** What Go on the hero's Play or Favourite says while it has focus; null when neither has it any more. */
         default void onHeroFocus(CharSequence go) {
         }
+
+        /** Called when a card's three-dots action becomes marked or unmarked; {@code clear} unmarks it. */
+        default void onHostMoreMark(Object owner, Runnable clear) {
+        }
     }
 
     /** The shelf's view: a row of cards, the phone's carousel or the handheld's hero. */
@@ -631,6 +635,8 @@ final class ConsoleHomeAdapter extends RecyclerView.Adapter<ConsoleHomeAdapter.S
             layout.setRecycleChildrenOnDetach(true);
             layout.setItemPrefetchEnabled(true);
             cards.setLayoutManager(layout);
+            // As Home's list: a finger leaves the keys' focus nowhere, never on a strip whose shelf would scroll under the tap.
+            cards.setFocusableInTouchMode(false);
             if (type == HERO_WIDE) cards.addItemDecoration(new HomeHeroViews.PanelLines(view.getContext()));
             hero = type == HERO_PHONE ? HomeHeroViews.phone(view, cards, layout, adapter, listener, ConsoleHomeAdapter.this::onCarouselMiddle)
                     : type == HERO_WIDE ? HomeHeroViews.wide(view, env.context, listener, () -> heroEnv.covers, env.hosts) : null;

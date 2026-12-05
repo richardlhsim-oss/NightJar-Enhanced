@@ -4,6 +4,8 @@ import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
 
+import com.limelight.R;
+
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -12,6 +14,9 @@ import org.junit.rules.TemporaryFolder;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowBuild;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -62,6 +67,20 @@ public class GpuDriverStoreTest {
     }
 
     @Test
+    public void acceptsEmptyDriverVersionInQualcommMetadata() throws Exception {
+        String qualcommMeta = "{\"schemaVersion\":1,\"name\":\"886.6\",\"description\":\"\",\"author\":\"Qualcomm\","
+                + "\"packageVersion\":\"1\",\"vendor\":\"Qualcomm\",\"driverVersion\":\"\",\"minApi\":29,"
+                + "\"libraryName\":\"vulkan.adr886.so\"}";
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("meta.json", qualcommMeta.getBytes(StandardCharsets.UTF_8));
+        files.put("vulkan.adr886.so", elf());
+        GpuDriverStore.Driver driver = install(files);
+        assertEquals("886.6", driver.name);
+        assertEquals("Qualcomm", driver.vendor);
+        assertEquals("vulkan.adr886.so", driver.libraryName);
+    }
+
+    @Test
     public void rejectsTraversalAbsoluteAndNestedPathsAndLeavesExistingSelection() throws Exception {
         GpuDriverStore.Driver existing = install(packageFiles());
         GpuDriverStore.select(context, existing);
@@ -72,6 +91,47 @@ public class GpuDriverStoreTest {
         }
         assertEquals(existing.id, GpuDriverStore.selected(context).id);
         assertEquals(1, new File(storage.getRoot(), "gpu-drivers").list().length);
+        assertFalse(new File(storage.getRoot(), "outside.so").exists());
+    }
+
+    @Test
+    public void acceptsASingleRootFolderAndStillRejectsDeeperOrMixedFolders() throws Exception {
+        Map<String, byte[]> folder = new LinkedHashMap<>();
+        folder.put("turnip-25/", new byte[0]);
+        folder.put("turnip-25/meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        folder.put("turnip-25/libvulkan_freedreno.so", elf());
+        GpuDriverStore.Driver driver = install(folder);
+        assertEquals("Turnip test", driver.name);
+        assertEquals(1, GpuDriverStore.list(context).size());
+        assertTrue(new File(driver.directory, driver.libraryName).isFile());
+        GpuDriverStore.remove(context, driver);
+
+        Map<String, byte[]> deeper = new LinkedHashMap<>();
+        deeper.put("turnip-25/meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        deeper.put("turnip-25/lib/driver.so", elf());
+        assertThrows(IOException.class, () -> install(deeper));
+
+        Map<String, byte[]> twoFolders = new LinkedHashMap<>();
+        twoFolders.put("a/meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        twoFolders.put("b/libvulkan_freedreno.so", elf());
+        assertThrows(IOException.class, () -> install(twoFolders));
+
+        Map<String, byte[]> mixed = new LinkedHashMap<>();
+        mixed.put("turnip-25/meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        mixed.put("libvulkan_freedreno.so", elf());
+        assertThrows(IOException.class, () -> install(mixed));
+
+        Map<String, byte[]> traversing = new LinkedHashMap<>();
+        traversing.put("../meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        traversing.put("../libvulkan_freedreno.so", elf());
+        assertThrows(IOException.class, () -> install(traversing));
+
+        Map<String, byte[]> traversalInsideTheFolder = new LinkedHashMap<>();
+        traversalInsideTheFolder.put("turnip-25/meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
+        traversalInsideTheFolder.put("turnip-25/../outside.so", elf());
+        assertThrows(IOException.class, () -> install(traversalInsideTheFolder));
+
+        assertEquals(0, new File(storage.getRoot(), "gpu-drivers").list().length);
         assertFalse(new File(storage.getRoot(), "outside.so").exists());
     }
 
@@ -131,11 +191,11 @@ public class GpuDriverStoreTest {
         assertTrue(GpuDriverStore.beginUse(context, driver));
         assertEquals(driver.id, GpuDriverStore.selected(context).id);
         assertThrows(IOException.class, () -> GpuDriverStore.remove(context, driver));
-        GpuDriverStore.endUse(context, driver, true);
+        GpuDriverStore.endUse(context, driver, PyroWaveDecoderRenderer.DRIVER_NOT_LOADED);
         assertTrue(GpuDriverStore.usedFallback(context));
         assertEquals(driver.id, GpuDriverStore.selected(context).id);
         assertTrue(GpuDriverStore.beginUse(context, driver));
-        GpuDriverStore.endUse(context, driver, false);
+        GpuDriverStore.endUse(context, driver, 0);
         assertFalse(GpuDriverStore.usedFallback(context));
         context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).edit().putString("active", driver.id).commit();
         assertNull(GpuDriverStore.selected(context));
@@ -145,16 +205,43 @@ public class GpuDriverStoreTest {
         assertFalse(GpuDriverStore.usedFallback(context));
     }
 
+    // nightjar#116: the fallback notice names why the custom driver failed, until the next use or choice.
+    @Test
+    public void fallbackNoticeNamesTheFailureUntilTheDriverIsUsedAgain() throws Exception {
+        GpuDriverStore.Driver driver = install(packageFiles());
+        GpuDriverStore.select(context, driver);
+        assertTrue(GpuDriverStore.beginUse(context, driver));
+        GpuDriverStore.endUse(context, driver, PyroWaveDecoderRenderer.DRIVER_NO_GPU);
+        assertTrue(GpuDriverStore.usedFallback(context));
+        assertEquals(R.string.gpu_driver_failed_no_gpu, GpuDriverStore.fallbackSummary(context));
+        assertTrue(GpuDriverStore.beginUse(context, driver));
+        GpuDriverStore.endUse(context, driver, PyroWaveDecoderRenderer.DRIVER_STREAM_FAILED);
+        assertEquals(R.string.gpu_driver_failed_stream, GpuDriverStore.fallbackSummary(context));
+        // A new use that works clears the notice, and a later crash names no reason.
+        assertTrue(GpuDriverStore.beginUse(context, driver));
+        assertFalse(GpuDriverStore.usedFallback(context));
+        GpuDriverStore.endUse(context, driver, 0);
+        assertFalse(GpuDriverStore.usedFallback(context));
+        assertTrue(GpuDriverStore.beginUse(context, driver));
+        GpuDriverStore.endUse(context, driver, PyroWaveDecoderRenderer.DRIVER_NOT_LOADED);
+        context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).edit().putString("active", driver.id).commit();
+        assertNull(GpuDriverStore.selected(context));
+        assertEquals(R.string.gpu_driver_system_fallback, GpuDriverStore.fallbackSummary(context));
+        GpuDriverStore.select(context, driver);
+        assertFalse(GpuDriverStore.usedFallback(context));
+        assertEquals(R.string.gpu_driver_system_fallback, GpuDriverStore.fallbackSummary(context));
+    }
+
     @Test
     public void probeCompletionDoesNotClearAnActiveStreamsCrashMarker() throws Exception {
         GpuDriverStore.Driver driver = install(packageFiles());
         GpuDriverStore.select(context, driver);
         assertTrue(GpuDriverStore.beginUse(context, driver));
         assertTrue(GpuDriverStore.beginUse(context, driver));
-        GpuDriverStore.endUse(context, driver, false);
+        GpuDriverStore.endUse(context, driver, 0);
         assertEquals(driver.id, context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).getString("active", ""));
         assertThrows(IOException.class, () -> GpuDriverStore.remove(context, driver));
-        GpuDriverStore.endUse(context, driver, false);
+        GpuDriverStore.endUse(context, driver, 0);
         assertEquals("", context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).getString("active", ""));
         GpuDriverStore.remove(context, driver);
     }
@@ -176,6 +263,250 @@ public class GpuDriverStoreTest {
         files.put("meta.json", METADATA.getBytes(StandardCharsets.UTF_8));
         files.put("libvulkan_freedreno.so", elf());
         return files;
+    }
+
+    @Test
+    @Config(sdk = 34)
+    public void nonCrashProcessKillClearsActiveFlagWithoutDisablingSelectedDriver() throws Exception {
+        GpuDriverStore.Driver driver = install(packageFiles());
+        GpuDriverStore.select(context, driver);
+        context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).edit()
+                .putString("active", driver.id)
+                .putBoolean("fallback", false)
+                .commit();
+
+        org.robolectric.shadows.ShadowActivityManager am = org.robolectric.Shadows.shadowOf(
+                context.getSystemService(android.app.ActivityManager.class));
+        am.addApplicationExitInfo(context.getPackageName(), 123,
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY, 0);
+
+        GpuDriverStore.Driver kept = GpuDriverStore.selected(context);
+        assertNotNull("LMK kill must keep custom driver selected", kept);
+        assertEquals(driver.id, kept.id);
+        assertFalse(GpuDriverStore.usedFallback(context));
+        assertEquals("", context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).getString("active", ""));
+    }
+
+    @Test
+    @Config(sdk = 34)
+    public void nativeCrashOnApi34TriggersFallbackAndDeselectsActiveDriver() throws Exception {
+        GpuDriverStore.Driver driver = install(packageFiles());
+        GpuDriverStore.select(context, driver);
+        context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).edit()
+                .putString("active", driver.id)
+                .putBoolean("fallback", false)
+                .commit();
+
+        org.robolectric.shadows.ShadowActivityManager am = org.robolectric.Shadows.shadowOf(
+                context.getSystemService(android.app.ActivityManager.class));
+        am.addApplicationExitInfo(context.getPackageName(), 124,
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE, 11);
+
+        assertNull("Native crash must deselect active driver", GpuDriverStore.selected(context));
+        assertTrue(GpuDriverStore.usedFallback(context));
+    }
+
+    @Implements(value = PyroWaveDecoderRenderer.class, isInAndroidSdk = false)
+    public static class MaliOnlyGpu {
+        @Implementation protected static boolean hasAdrenoGpu() { return false; }
+        @Implementation protected static boolean hasMaliGpu() { return true; }
+    }
+
+    @Implements(value = PyroWaveDecoderRenderer.class, isInAndroidSdk = false)
+    public static class AdrenoOnlyGpu {
+        @Implementation protected static boolean hasAdrenoGpu() { return true; }
+        @Implementation protected static boolean hasMaliGpu() { return false; }
+    }
+
+    @Implements(value = PyroWaveDecoderRenderer.class, isInAndroidSdk = false)
+    public static class NoSupportedGpu {
+        @Implementation protected static boolean hasAdrenoGpu() { return false; }
+        @Implementation protected static boolean hasMaliGpu() { return false; }
+    }
+
+    @Test
+    @Config(sdk = 29, shadows = MaliOnlyGpu.class, instrumentedPackages = "com.limelight.binding.video")
+    public void isSupportedAllowsArm64MaliDevicesAndAcceptsMaliVendorsWhileRejectingQualcomm() throws Exception {
+        ShadowBuild.setSupportedAbis(new String[] {"arm64-v8a"});
+        assertTrue("arm64 Android 10+ Mali device must be supported", GpuDriverStore.isSupported());
+
+        for (String vendor : new String[] {"Mesa", "ARM", "Arm", "Mali", "MediaTek", "PanVK"}) {
+            Map<String, byte[]> files = new LinkedHashMap<>();
+            String meta = METADATA.replace("\"vendor\":\"Mesa\"", "\"vendor\":\"" + vendor + "\"")
+                    .replace("libvulkan_freedreno.so", "libvulkan_panfrost.so");
+            files.put("meta.json", meta.getBytes(StandardCharsets.UTF_8));
+            files.put("libvulkan_panfrost.so", elf());
+            GpuDriverStore.Driver installed = install(files);
+            assertEquals(vendor, installed.vendor);
+            GpuDriverStore.remove(context, installed);
+        }
+
+        Map<String, byte[]> qcomFiles = packageFiles();
+        qcomFiles.put("meta.json", METADATA.replace("\"vendor\":\"Mesa\"", "\"vendor\":\"Qualcomm\"")
+                .getBytes(StandardCharsets.UTF_8));
+        assertThrows("Qualcomm driver must be rejected on Mali-only device", IOException.class,
+                () -> install(qcomFiles));
+    }
+
+    @Test
+    @Config(sdk = 29, shadows = AdrenoOnlyGpu.class, instrumentedPackages = "com.limelight.binding.video")
+    public void isSupportedAllowsArm64AdrenoDevicesAndRejectsMaliOnlyVendors() throws Exception {
+        ShadowBuild.setSupportedAbis(new String[] {"arm64-v8a"});
+        assertTrue("arm64 Android 10+ Adreno device must be supported", GpuDriverStore.isSupported());
+
+        for (String vendor : new String[] {"Mesa", "Qualcomm"}) {
+            Map<String, byte[]> files = packageFiles();
+            files.put("meta.json", METADATA.replace("\"vendor\":\"Mesa\"", "\"vendor\":\"" + vendor + "\"")
+                    .getBytes(StandardCharsets.UTF_8));
+            GpuDriverStore.Driver installed = install(files);
+            assertEquals(vendor, installed.vendor);
+            GpuDriverStore.remove(context, installed);
+        }
+
+        for (String vendor : new String[] {"ARM", "Arm", "Mali", "MediaTek", "PanVK"}) {
+            Map<String, byte[]> files = packageFiles();
+            files.put("meta.json", METADATA.replace("\"vendor\":\"Mesa\"", "\"vendor\":\"" + vendor + "\"")
+                    .getBytes(StandardCharsets.UTF_8));
+            assertThrows(vendor + " driver must be rejected on Adreno-only device", IOException.class,
+                    () -> install(files));
+        }
+    }
+
+    @Test
+    @Config(sdk = 29, shadows = NoSupportedGpu.class, instrumentedPackages = "com.limelight.binding.video")
+    public void isSupportedRejectsDevicesWithoutAdrenoOrMali() {
+        ShadowBuild.setSupportedAbis(new String[] {"arm64-v8a"});
+        assertFalse(GpuDriverStore.isSupported());
+    }
+
+    @Test
+    @Config(sdk = 29, shadows = MaliOnlyGpu.class, instrumentedPackages = "com.limelight.binding.video")
+    public void maliDeviceNeverAppliesAdrenoKgslMaxClocksAndClearsStaleMarker() {
+        android.content.SharedPreferences defaults = android.preference.PreferenceManager.getDefaultSharedPreferences(context);
+        defaults.edit().putBoolean("pyrowave_max_clocks_active", true).commit();
+        PyroWaveDecoderRenderer renderer = new PyroWaveDecoderRenderer();
+        renderer.setMaxClocks(context, true);
+        assertFalse("Mali device must never activate Adreno KGSL max clocks", renderer.hasMaxClocks());
+        assertFalse("Stale max-clocks marker must be cleared without opening KGSL",
+                defaults.getBoolean("pyrowave_max_clocks_active", true));
+    }
+
+    @Test
+    public void vendorValidationMatrixEnforcesGpuFamilyWhenDistinguishable() throws Exception {
+        // Mesa is cross-family (Turnip on Adreno and PanVK on Mali).
+        for (boolean adreno : new boolean[] {false, true}) {
+            for (boolean mali : new boolean[] {false, true}) {
+                GpuDriverStore.validateVendor("Mesa", adreno, mali);
+                assertThrows(IOException.class, () -> GpuDriverStore.validateVendor("Other", adreno, mali));
+                assertThrows(IOException.class, () -> GpuDriverStore.validateVendor("NVIDIA", adreno, mali));
+            }
+        }
+        // Adreno-only rejects Mali-specific vendors.
+        GpuDriverStore.validateVendor("Qualcomm", true, false);
+        for (String maliVendor : new String[] {"ARM", "Arm", "Mali", "MediaTek", "PanVK"}) {
+            assertThrows(maliVendor, IOException.class, () -> GpuDriverStore.validateVendor(maliVendor, true, false));
+        }
+        // Mali-only rejects Qualcomm.
+        assertThrows(IOException.class, () -> GpuDriverStore.validateVendor("Qualcomm", false, true));
+        for (String maliVendor : new String[] {"ARM", "Arm", "Mali", "MediaTek", "PanVK"}) {
+            GpuDriverStore.validateVendor(maliVendor, false, true);
+        }
+        // When device GPU nodes are absent (host JVM tests), all known vendors pass.
+        for (String valid : new String[] {"Mesa", "Qualcomm", "ARM", "Arm", "Mali", "MediaTek", "PanVK"}) {
+            GpuDriverStore.validateVendor(valid, false, false);
+        }
+    }
+
+    @Test
+    public void beginUseWithoutClearingFallbackPreservesPyroWaveNoticeWhileGuardingCrash() throws Exception {
+        GpuDriverStore.Driver driver = install(packageFiles());
+        GpuDriverStore.select(context, driver);
+        assertTrue(GpuDriverStore.beginUse(context, driver));
+        GpuDriverStore.endUse(context, driver, PyroWaveDecoderRenderer.DRIVER_NO_GPU);
+        assertTrue(GpuDriverStore.usedFallback(context));
+        assertEquals(R.string.gpu_driver_failed_no_gpu, GpuDriverStore.fallbackSummary(context));
+
+        assertTrue(GpuDriverStore.beginUse(context, driver, false));
+        assertEquals(driver.id, context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).getString("active", ""));
+        assertTrue(GpuDriverStore.usedFallback(context));
+        assertEquals(R.string.gpu_driver_failed_no_gpu, GpuDriverStore.fallbackSummary(context));
+        GpuDriverStore.endUse(context, driver, 0);
+        assertEquals("", context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE).getString("active", ""));
+        assertEquals(driver.id, GpuDriverStore.selected(context).id);
+        assertEquals(R.string.gpu_driver_failed_no_gpu, GpuDriverStore.fallbackSummary(context));
+    }
+
+    @Test
+    public void importsDriverZipContainingHidlAtVersionedSharedLibraries() throws Exception {
+        Map<String, byte[]> files = packageFiles();
+        files.put("vk_dor.qti.hardware.display.mapper@2.0.so", elf());
+        files.put("vk_roid.hardware.graphics.common@1.2.so", elf());
+        files.put("libc++_shared.so", elf());
+        GpuDriverStore.Driver driver = install(files);
+        assertTrue(new File(driver.directory, "vk_dor.qti.hardware.display.mapper@2.0.so").isFile());
+        assertTrue(new File(driver.directory, "vk_roid.hardware.graphics.common@1.2.so").isFile());
+        assertTrue(new File(driver.directory, "libc++_shared.so").isFile());
+    }
+
+    @Test
+    public void cachedCustomDriverReadinessSkipsBlockingCommitFsyncsAndClearsOnRemove() throws Exception {
+        GpuDriverStore.Driver driver = install(packageFiles());
+        GpuDriverStore.select(context, driver);
+        java.util.concurrent.atomic.AtomicInteger commitCount = new java.util.concurrent.atomic.AtomicInteger();
+        android.content.SharedPreferences rawPrefs = context.getSharedPreferences("gpu-drivers", Context.MODE_PRIVATE);
+        android.content.SharedPreferences countingPrefs = (android.content.SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+                android.content.SharedPreferences.class.getClassLoader(),
+                new Class<?>[] { android.content.SharedPreferences.class },
+                (proxy, method, args) -> {
+                    if ("edit".equals(method.getName())) {
+                        android.content.SharedPreferences.Editor editor = rawPrefs.edit();
+                        return java.lang.reflect.Proxy.newProxyInstance(
+                                android.content.SharedPreferences.Editor.class.getClassLoader(),
+                                new Class<?>[] { android.content.SharedPreferences.Editor.class },
+                                (ep, em, ea) -> {
+                                    if ("commit".equals(em.getName())) {
+                                        commitCount.incrementAndGet();
+                                    }
+                                    Object res = em.invoke(editor, ea);
+                                    return res == editor ? ep : res;
+                                });
+                    }
+                    return method.invoke(rawPrefs, args);
+                });
+        Context countingContext = new ContextWrapper(context) {
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                return "gpu-drivers".equals(name) ? countingPrefs : super.getSharedPreferences(name, mode);
+            }
+        };
+
+        // Prime the process-wide readiness cache and confirm repeated calls skip beginUse/endUse commit() fsyncs.
+        String cacheKey = driver.id + ":0";
+        java.util.Map<String, Integer> cache = org.robolectric.util.ReflectionHelpers.getStaticField(
+                PyroWaveDecoderRenderer.class, "CUSTOM_DRIVER_READINESS_CACHE");
+        try {
+            cache.put(cacheKey, 0);
+            assertEquals(0,
+                    (int) org.robolectric.util.ReflectionHelpers.callStaticMethod(
+                            PyroWaveDecoderRenderer.class,
+                            "customDriverReadiness",
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Context.class, countingContext),
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(GpuDriverStore.Driver.class, driver),
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false)));
+            assertEquals(0,
+                    (int) org.robolectric.util.ReflectionHelpers.callStaticMethod(
+                            PyroWaveDecoderRenderer.class,
+                            "customDriverReadiness",
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Context.class, countingContext),
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(GpuDriverStore.Driver.class, driver),
+                            org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false)));
+            assertEquals("cached readiness must not call blocking SharedPreferences.Editor.commit()", 0, commitCount.get());
+
+            // Removing the driver must evict its cached readiness entry.
+            GpuDriverStore.remove(context, driver);
+            assertFalse("removing driver clears readiness cache entry", cache.containsKey(cacheKey));
+        } finally {
+            cache.remove(cacheKey);
+        }
     }
 
     private static byte[] elf() {

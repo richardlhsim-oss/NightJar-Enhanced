@@ -61,7 +61,7 @@ if [[ -n $sdk ]]; then
 	for path in "$sdk/libpyrowave-shared.so" "$sdk/build-info.txt" "$sdk/licenses"; do
 		[[ -e $path ]] || { echo "error: $path is missing; build the SDK with scripts/build-pyrowave-sdk.sh" >&2; exit 1; }
 	done
-	pin=$here/pyrowave-sdk.pin
+	pin=$workspace/desktop-media/pyrowave-sdk.pin
 	for key in pyrowave_commit api_version patches; do
 		[[ $(value "$sdk/build-info.txt" $key) == "$(value "$pin" $key)" ]] ||
 			{ echo "error: the PyroWave SDK in $sdk has $key=$(value "$sdk/build-info.txt" $key), pyrowave-sdk.pin says $(value "$pin" $key)" >&2; exit 1; }
@@ -90,6 +90,16 @@ if [[ -n $sdk ]]; then
 	cp -r "$sdk/licenses" "$stage/licenses-pyrowave"
 fi
 cp "$here/README.md" "$stage/"
+# sonora's BSD notice: the microphone's noise suppression and automatic gain are built in.
+install -Dm644 "$here/assets/NOTICE-SONORA.txt" "$stage/licenses-sonora/NOTICE-SONORA.txt"
+# Nightjar GPL-3.0 licence, contributors, Figtree OFL, and shader notices.
+client_root=$(cd "$here/../.." && pwd)
+install -Dm644 "$client_root/LICENSE.txt" "$stage/licenses-nightjar/Nightjar-GPL-3.0.txt"
+install -Dm644 "$client_root/CONTRIBUTORS.md" "$stage/licenses-nightjar/CONTRIBUTORS.md"
+install -Dm644 "$here/assets/Figtree-OFL.txt" "$stage/licenses-nightjar/Figtree-OFL.txt"
+for notice in pyrowave_notices.txt NOTICE-FSR1.txt NOTICE-SGSR1.txt; do
+	install -Dm644 "$client_root/app/src/main/assets/$notice" "$stage/licenses-nightjar/$notice"
+done
 # The desktop entry, the icon in the hicolor sizes and the AppStream data, laid out as under
 # /usr/share: packaging/linux/build-packages.sh makes the .deb, .rpm and AppImage from them, and
 # the AUR and Flatpak recipes install them from this archive.

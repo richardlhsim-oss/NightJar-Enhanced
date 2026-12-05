@@ -39,6 +39,33 @@ public class CursorShapeMessageTest {
         return image(7, width, height, 0, 0, CursorShapeMessage.FORMAT_RGBA8888, 100);
     }
 
+    /** A version 2 IMAGE: the version 1 fields, then the host's original extent, then the pixels. */
+    private static byte[] imageV2(int id, int width, int height, int hotspotX, int hotspotY,
+                                  int scalePercent, int originalWidth, int originalHeight) {
+        byte[] message = new byte[CursorShapeMessage.HEADER_BYTES
+                + CursorShapeMessage.IMAGE_HEADER_BYTES_V2 + width * height * 4];
+        System.arraycopy(header(2, 3, id), 0, message, 0, CursorShapeMessage.HEADER_BYTES);
+        int[] fields = {width, height, hotspotX, hotspotY};
+        for (int i = 0; i < fields.length; i++) {
+            message[8 + i * 2] = (byte) fields[i];
+            message[9 + i * 2] = (byte) (fields[i] >> 8);
+        }
+        message[16] = (byte) CursorShapeMessage.FORMAT_RGBA8888;
+        message[18] = (byte) scalePercent;
+        message[19] = (byte) (scalePercent >> 8);
+        message[20] = (byte) originalWidth;
+        message[21] = (byte) (originalWidth >> 8);
+        message[22] = (byte) originalHeight;
+        message[23] = (byte) (originalHeight >> 8);
+        for (int i = 0; i < width * height; i++) {
+            message[24 + i * 4] = (byte) i;
+            message[25 + i * 4] = (byte) (i + 1);
+            message[26 + i * 4] = (byte) (i + 2);
+            message[27 + i * 4] = (byte) (255 - i);
+        }
+        return message;
+    }
+
     private static void assertRejected(String expected, byte[] message) {
         try {
             CursorShapeMessage.parse(message);
@@ -76,8 +103,13 @@ public class CursorShapeMessageTest {
     @Test
     public void largestImageIsAccepted() throws MalformedException {
         byte[] largest = image(CursorShapeMessage.MAX_EDGE, CursorShapeMessage.MAX_EDGE);
-        assertEquals(CursorShapeMessage.MAX_BYTES, largest.length);
+        assertEquals(CursorShapeMessage.MAX_BYTES - 4, largest.length);
         assertEquals(CursorShapeMessage.MAX_EDGE * CursorShapeMessage.MAX_EDGE, CursorShapeMessage.parse(largest).argbPixels().length);
+        byte[] largestV2 = imageV2(7, CursorShapeMessage.MAX_EDGE, CursorShapeMessage.MAX_EDGE,
+                0, 0, 400, 256, 256);
+        assertEquals(CursorShapeMessage.MAX_BYTES, largestV2.length);
+        assertEquals(CursorShapeMessage.MAX_EDGE * CursorShapeMessage.MAX_EDGE,
+                CursorShapeMessage.parse(largestV2).argbPixels().length);
         assertEquals(1, CursorShapeMessage.parse(image(1, 1)).argbPixels().length);
         assertEquals(400, CursorShapeMessage.parse(image(7, 2, 2, 1, 1, 1, 400)).scalePercent);
     }
@@ -109,7 +141,7 @@ public class CursorShapeMessageTest {
         assertRejected("cut short", header(1, 3, 7));
         assertRejected("size 0x2", image(7, 0, 2, 0, 0, 1, 100));
         assertRejected("size 2x0", image(7, 2, 0, 0, 0, 1, 100));
-        assertRejected("size 97x1", image(7, 97, 1, 0, 0, 1, 100));
+        assertRejected("size 128x1", image(7, 128, 1, 0, 0, 1, 100));
         assertRejected("hotspot 2,0", image(7, 2, 2, 2, 0, 1, 100));
         assertRejected("hotspot 0,2", image(7, 2, 2, 0, 2, 1, 100));
         assertRejected("pixel format 0", image(7, 2, 2, 0, 0, 0, 100));
@@ -126,6 +158,26 @@ public class CursorShapeMessageTest {
         byte[] lying = image(2, 2);
         lying[8] = 96;
         assertRejected("96x2 image has 36 bytes", lying);
+    }
+
+    @Test
+    public void version2ImagesCarryTheOriginalExtent() throws MalformedException {
+        CursorShapeMessage shrunk = CursorShapeMessage.parse(
+                imageV2(7, 127, 127, 10, 20, 198, 256, 256));
+        assertEquals(Kind.IMAGE, shrunk.kind);
+        assertEquals(127 * 127, shrunk.argbPixels().length);
+        assertEquals(0xFF000102, shrunk.argbPixels()[0]);
+        assertEquals(256, shrunk.originalWidth);
+        assertEquals(256, shrunk.originalHeight);
+        assertEquals(198, shrunk.scalePercent);
+        // A version 1 image has no original extent.
+        assertEquals(0, CursorShapeMessage.parse(image(2, 2)).originalWidth);
+
+        assertRejected("original extent 64x64 outside 127x127",
+                imageV2(7, 127, 127, 0, 0, 198, 64, 64));
+        assertRejected("original extent 1025x127 outside 127x127-1024",
+                imageV2(7, 127, 127, 0, 0, 198, 1025, 127));
+        assertRejected("HIDE in version 2", header(2, 0, 0));
     }
 
     @Test(expected = IllegalStateException.class)

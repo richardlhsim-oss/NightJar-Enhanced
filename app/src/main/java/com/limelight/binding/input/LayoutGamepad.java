@@ -6,18 +6,29 @@ package com.limelight.binding.input;
  */
 public final class LayoutGamepad {
     private final HeldInputState.Sink sink;
-    private final int[] flags = new int[TouchLayout.MAX_BUTTONS];
-    private final int[] stickSide = new int[TouchLayout.MAX_BUTTONS];
-    private final float[] stickX = new float[TouchLayout.MAX_BUTTONS], stickY = new float[TouchLayout.MAX_BUTTONS];
-    private final int[] triggerSide = new int[TouchLayout.MAX_BUTTONS];
-    private final float[] trigger = new float[TouchLayout.MAX_BUTTONS];
+    private final int[] flags;
+    private final int[] stickSide;
+    private final float[] stickX, stickY;
+    private final int[] triggerSide;
+    private final float[] trigger;
     private int sentButtons;
     private short sentLx, sentLy, sentRx, sentRy;
     private byte sentLt, sentRt;
     private boolean sent;
 
     public LayoutGamepad(HeldInputState.Sink sink) {
+        this(sink, TouchLayout.MAX_BUTTONS);
+    }
+
+    public LayoutGamepad(HeldInputState.Sink sink, int slotCount) {
+        int slots = Math.max(TouchLayout.MAX_BUTTONS, slotCount);
         this.sink = sink;
+        this.flags = new int[slots];
+        this.stickSide = new int[slots];
+        this.stickX = new float[slots];
+        this.stickY = new float[slots];
+        this.triggerSide = new int[slots];
+        this.trigger = new float[slots];
         clearSlots();
     }
 
@@ -29,17 +40,19 @@ public final class LayoutGamepad {
 
     /** Buttons this slot holds, as {@link com.limelight.nvstream.input.ControllerPacket} flags. */
     public void setButtons(int slot, int buttons) {
-        if (flags[slot] == buttons) return;
+        if (slot < 0 || slot >= flags.length || flags[slot] == buttons) return;
         flags[slot] = buttons;
         report();
     }
 
     public boolean holds(int slot) {
-        return flags[slot] != 0 || stickX[slot] != 0 || stickY[slot] != 0 || trigger[slot] != 0;
+        return slot >= 0 && slot < flags.length
+                && (flags[slot] != 0 || stickX[slot] != 0 || stickY[slot] != 0 || trigger[slot] != 0);
     }
 
     /** Stick position from -1 to 1, with up positive. */
     public void setStick(int slot, int side, float x, float y) {
+        if (slot < 0 || slot >= flags.length) return;
         if (stickSide[slot] == side && stickX[slot] == x && stickY[slot] == y) return;
         stickSide[slot] = side; stickX[slot] = x; stickY[slot] = y;
         report();
@@ -47,6 +60,7 @@ public final class LayoutGamepad {
 
     /** Trigger pull from 0 to 1. */
     public void setTrigger(int slot, int side, float value) {
+        if (slot < 0 || slot >= flags.length) return;
         if (triggerSide[slot] == side && trigger[slot] == value) return;
         triggerSide[slot] = side; trigger[slot] = value;
         report();

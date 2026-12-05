@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tag_unused_without_any">Не використовується без: %1$s або %2$s</string>
+    <string name="tag_unused_without">Не використовується без: %1$s</string>
+</resources>

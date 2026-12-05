@@ -30,11 +30,11 @@
     <string name="files_no_upload_permission">このデバイスはこの PC にファイルを送信できません。PC でウェブ UI の「Devices」ページを開き、このデバイスに「Upload files」を許可してください。</string>
     <string name="files_no_download_permission">このデバイスはこの PC のファイルをダウンロードできません。PC でウェブ UI の「Devices」ページを開き、このデバイスに「Download files」を許可してください。</string>
     <string name="files_off">この PC ではファイル転送がオフです。PC のウェブ UI の「File transfer」でオンにしてください。</string>
-    <string name="files_unavailable">この PC のホストにはファイル転送がありません。</string>
+    <string name="files_unavailable">この PC のストリーミングアプリにはファイル転送がありません。</string>
     <string name="files_no_library">このビルドの Nightjar はファイルを転送できません。</string>
     <string name="files_offline">PC がオンラインではありません。</string>
     <string name="files_pick_pc">どの PC に送信しますか？</string>
-    <string name="files_no_pc">オンラインのペアリング済み PC がありません。先に PC 一覧で起動するかペアリングしてください。</string>
+    <string name="files_no_pc">オンラインのペアリング済み PC がありません。先に PC 一覧で [ウェイク] するかペアリングしてください。</string>
     <string name="files_waiting_to_send">送信待ちのファイル: %1$d。このデバイスが送信を許可されると送信されます。</string>
     <plurals name="files_share_refused">
         <item quantity="other">共有された %1$d 件は送信されませんでした。送信できるのは他のアプリのファイルだけです。</item>
@@ -54,4 +54,7 @@
     <string name="files_problem_host">PC がエラーを返しました。</string>
     <string name="files_save_lost">保存ダイアログを開いている間にダウンロードが失われたため、何も保存されませんでした。もう一度ダウンロードをタップしてください。</string>
     <string name="files_partial_left">未完了のダウンロードを削除できませんでした: %1$s は保存した場所に残っており、完全なファイルではありません。そこで削除してください。</string>
+    <string name="files_running">実行中のファイル転送：%1$d</string>
+    <string name="files_busy_other_pc">別の PC とのファイル転送がまだ続いています。完了を待つか、その PC の「ファイル」ページでキャンセルしてから、もう一度お試しください。</string>
+    <string name="files_failed">失敗したファイル転送：%1$d</string>
 </resources>

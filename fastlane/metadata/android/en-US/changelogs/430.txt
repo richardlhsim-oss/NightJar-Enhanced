@@ -1,0 +1,3 @@
+• New default Automatic mouse mode, Micro overlay with opacity slider, custom Control Center combo, and Host order library sort.
+• Added direct HDR10+ output, fixed AV1 Dolby Vision startup, raised PyroWave to 8 Gbps, and added audio stats plus one-click Problem report export.
+• Restored the Nightjar launcher name and fixed Trackpad cursor visibility, external-display overlays, cached Home load, PC keyboard opacity, Bluetooth rumble, and idle Steam Controller 2026 pucks.

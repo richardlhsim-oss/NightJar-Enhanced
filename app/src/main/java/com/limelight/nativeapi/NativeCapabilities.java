@@ -1,8 +1,7 @@
 package com.limelight.nativeapi;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
+import com.limelight.nvstream.jni.Json;
+import com.limelight.nvstream.jni.NightjarConsoleJni;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,6 +17,10 @@ public final class NativeCapabilities {
     public static final String COUCH_MENU = "session.couch_menu";
     /** POST /session/continue-here moves the running game's stream here; GET /session carries playing_on and moved_to. */
     public static final String CONTINUE_HERE = "session.continue_here";
+    /** A device that resumes another device's game joins it as a guest; the device playing lets it in. */
+    public static final String SESSION_GUESTS = "session.guests";
+    /** POST /session/guests/invites: links that pair a friend's Nightjar as a guest over the internet. */
+    public static final String GUEST_INVITES = "session.guest-invites";
     /** GET /wake lists the PC's wake targets: every adapter's MAC and subnet broadcasts. */
     public static final String WAKE = "wake";
     /** USB devices this device forwards to the host during a stream (control message 0x553A). */
@@ -32,10 +35,22 @@ public final class NativeCapabilities {
     public static final String NIGHT_MODE = "audio.night_mode";
     /** GET /audio and POST /audio/settings carry headphone surround for this device's stream. */
     public static final String HEADPHONE_SURROUND = "audio.headphone_surround";
+    /** GET/POST /audio/party carry Couch Party Audio mix, per-guest spatial controls, and PC speaker mirroring. */
+    public static final String AUDIO_PARTY = "audio.party";
+    /** GET /session/suspend reads Quick Suspend's state; POST /session/suspend and /session/resume pause and resume the game. */
+    public static final String QUICK_SUSPEND = "session.quick_suspend";
 
     public final int apiVersion;
     public final String hostName;
     public final String hostVersion;
+    /** Optional host OS description advertised by Native API v1 (null on older/third-party hosts). */
+    public final String hostOs;
+    /** Optional primary host GPU model advertised by Native API v1 (null on older/third-party hosts). */
+    public final String hostGpu;
+    /** Optional host GPU driver version advertised by Native API v1 (null on older/third-party hosts). */
+    public final String hostGpuDriver;
+    /** Optional short host git commit hash advertised by Native API v1 (null on older/third-party hosts). */
+    public final String hostGitCommit;
     public final List<String> features;
     public final boolean list;
     public final boolean view;
@@ -44,23 +59,50 @@ public final class NativeCapabilities {
     public final boolean hostControl;
     /** The per-device USB permission: only {@code true} allows it. */
     public final boolean usb;
+    /** The per-device "Approve new devices" permission. */
+    public final boolean pairingApprove;
 
     NativeCapabilities(int apiVersion, String hostName, String hostVersion, List<String> features,
-                       boolean list, boolean view, boolean launch, boolean hostControl, boolean usb) {
+                       boolean list, boolean view, boolean launch, boolean hostControl, boolean usb,
+                       boolean pairingApprove) {
+        this(apiVersion, hostName, hostVersion, null, null, null, null, features,
+                list, view, launch, hostControl, usb, pairingApprove);
+    }
+
+    NativeCapabilities(int apiVersion, String hostName, String hostVersion,
+                       String hostOs, String hostGpu, String hostGpuDriver, String hostGitCommit,
+                       List<String> features,
+                       boolean list, boolean view, boolean launch, boolean hostControl, boolean usb,
+                       boolean pairingApprove) {
         this.apiVersion = apiVersion;
         this.hostName = hostName;
         this.hostVersion = hostVersion;
+        this.hostOs = hostOs;
+        this.hostGpu = hostGpu;
+        this.hostGpuDriver = hostGpuDriver;
+        this.hostGitCommit = hostGitCommit;
         this.features = Collections.unmodifiableList(features);
         this.list = list;
         this.view = view;
         this.launch = launch;
         this.hostControl = hostControl;
         this.usb = usb;
+        this.pairingApprove = pairingApprove;
+    }
+
+    /** Whether this device may make invites to play over the internet: Approve new devices or Host control. */
+    public boolean mayInvite() {
+        return has(GUEST_INVITES) && (pairingApprove || hostControl);
     }
 
     /** Whether the host forwards USB devices and lets this device do it. */
     public boolean offersUsbForwarding() {
         return usb && has(USB);
+    }
+
+    /** Whether the host pauses the running game on request and this device may ask: Launch or Host control. */
+    public boolean offersQuickSuspend() {
+        return (launch || hostControl) && has(QUICK_SUSPEND);
     }
 
     /** Whether the host offers the audio setting {@code id} and lets this device change it: View or Launch. */
@@ -74,9 +116,21 @@ public final class NativeCapabilities {
             return false;
         }
         try {
-            NativeCapabilities capabilities = parse(new JSONObject(knownJson));
+            NativeCapabilities capabilities = parse(knownJson);
             return capabilities.view && capabilities.launch && capabilities.has(CONTINUE_HERE);
-        } catch (JSONException e) {
+        } catch (Json.SyntaxException e) {
+            return false;
+        }
+    }
+
+    /** Whether a host's stored capabilities say a stream of another device's game joins it as a guest ({@code session.guests}). */
+    public static boolean offersSessionGuests(String knownJson) {
+        if (knownJson == null) {
+            return false;
+        }
+        try {
+            return parse(knownJson).has(SESSION_GUESTS);
+        } catch (Json.SyntaxException e) {
             return false;
         }
     }
@@ -86,19 +140,75 @@ public final class NativeCapabilities {
         return features.contains(feature);
     }
 
-    static NativeCapabilities parse(JSONObject json) throws JSONException {
-        JSONObject host = json.optJSONObject("host");
-        JSONObject permissions = json.getJSONObject("permissions");
-        List<String> features = new ArrayList<>();
-        JSONArray array = json.optJSONArray("features");
-        for (int i = 0; array != null && i < array.length(); i++) {
-            // A feature this client cannot read is one it does not use.
-            Object feature = array.opt(i);
-            if (feature instanceof String) features.add((String) feature);
+    private static String optNonEmpty(Json.Obj obj, String key) {
+        if (obj == null) return null;
+        String value = obj.optString(key, null);
+        return (value == null || value.trim().isEmpty()) ? null : value.trim();
+    }
+
+    /**
+     * Parses cached `/capabilities` JSON for optional host metadata, returning {@code null} when absent or invalid.
+     * Falls back to direct JSON parsing of the {@code host} object when the native JNI parser is unavailable.
+     */
+    public static NativeCapabilities parseOptional(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
         }
-        return new NativeCapabilities(json.optInt("api_version"), host == null ? null : host.optString("name", null),
-                host == null ? null : host.optString("version", null), features,
+        try {
+            return parse(raw);
+        } catch (UnsatisfiedLinkError | NoClassDefFoundError ignored) {
+            try {
+                Json.Obj src = Json.parseObject(raw);
+                Json.Obj host = src.optObject("host");
+                if (host == null) return null;
+                return new NativeCapabilities(
+                        src.optInt("api_version", 0),
+                        optNonEmpty(host, "name"),
+                        optNonEmpty(host, "version"),
+                        optNonEmpty(host, "os"),
+                        optNonEmpty(host, "gpu"),
+                        optNonEmpty(host, "gpu_driver"),
+                        optNonEmpty(host, "git_commit"),
+                        Collections.emptyList(),
+                        false, false, false, false, false, false);
+            } catch (Json.SyntaxException ignoredJson) {
+                return null;
+            }
+        } catch (Json.SyntaxException ignored) {
+            return null;
+        }
+    }
+
+    static NativeCapabilities parse(String raw) {
+        Json.Obj env = Json.parseObject(NightjarConsoleJni.parseCapabilitiesLenient(raw));
+        Json.Obj ok = env.optObject("ok");
+        if (ok == null) {
+            Json.Obj err = env.optObject("error");
+            throw new Json.SyntaxException(err != null ? err.optString("message", "malformed capabilities") : "malformed capabilities");
+        }
+        Json.Obj src = Json.parseObject(raw);
+        Json.Obj host = src.optObject("host");
+        Json.Obj permissions = ok.getObject("permissions");
+        List<String> features = new ArrayList<>();
+        Json.Arr array = ok.optArray("features");
+        for (int i = 0; array != null && i < array.length(); i++) {
+            String feature = array.getString(i);
+            if (!feature.isEmpty()) features.add(feature);
+        }
+        return new NativeCapabilities(ok.optInt("api_version", 0),
+                optNonEmpty(host, "name"),
+                optNonEmpty(host, "version"),
+                optNonEmpty(host, "os"),
+                optNonEmpty(host, "gpu"),
+                optNonEmpty(host, "gpu_driver"),
+                optNonEmpty(host, "git_commit"),
+                features,
                 permissions.optBoolean("list"), permissions.optBoolean("view"), permissions.optBoolean("launch"),
-                permissions.optBoolean("host_control"), Boolean.TRUE.equals(permissions.opt("usb")));
+                permissions.optBoolean("host_control"), permissions.optBoolean("usb"),
+                permissions.optBoolean("pairing_approve"));
+    }
+
+    static NativeCapabilities parse(Json.Obj json) {
+        return parse(json.toString());
     }
 }

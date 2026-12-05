@@ -1,4 +1,4 @@
-"""Run after assembleNonRootDebug, or select an APK with --apk.
+"""Run after assembleDebug, or select an APK with --apk.
 
 Needs Python 3 and an Android 35+ AVD (Google APIs, not Google Play).
 Uses a disposable, read-only AVD session and a loopback serverinfo fixture.
@@ -32,6 +32,8 @@ ADDRESS_REQUIRED = "Enter an IP address or PC name"
 PC_SETTINGS = "PC settings\u2026"
 DEBUGGABLE = True
 EXPECTED_ROTATION = 0
+TV = False
+LANDSCAPE_DEFAULT = False
 UI_CASES = {
     "393dp-font-1": (393, 1.0, 0),
     "412dp-font-1": (412, 1.0, 0),
@@ -57,12 +59,21 @@ def set_rotation(rotation):
     # UIAutomation saves/restores the *actual* display rotation when it connects.
     # Wait for the window transition without connecting UIAutomation, or it can
     # save the portrait launcher's old rotation and undo the requested landscape.
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 30
     matched_since = None
+    want_landscape = LANDSCAPE_DEFAULT ^ (rotation in (1, 3))
+    width = height = 0
     while time.monotonic() < deadline:
-        png = adb("exec-out", "screencap", "-p", binary=True)
+        try:
+            png = adb("exec-out", "screencap", "-p", binary=True)
+        except subprocess.CalledProcessError:
+            time.sleep(0.5)
+            continue
+        if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n":
+            time.sleep(0.25)
+            continue
         width, height = struct.unpack(">II", png[16:24])
-        if (width > height) == (rotation in (1, 3)):
+        if (width > height) == want_landscape:
             if matched_since is None:
                 matched_since = time.monotonic()
             elif time.monotonic() - matched_since >= 0.5:
@@ -78,7 +89,14 @@ def tree():
         try:
             adb("shell", "uiautomator", "dump", "/sdcard/nightjar-smoke.xml")
             return ET.fromstring(adb("shell", "cat", "/sdcard/nightjar-smoke.xml"))
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError):
+        except subprocess.CalledProcessError as e:
+            if attempt == 4:
+                out = (e.stdout or b"").decode("utf-8", "ignore").strip()
+                err = (e.stderr or b"").decode("utf-8", "ignore").strip()
+                print(f"uiautomator dump failed ({e.returncode}): {out} {err}", flush=True)
+                raise
+            time.sleep(2)
+        except (subprocess.TimeoutExpired, ET.ParseError):
             if attempt == 4:
                 raise
             time.sleep(2)
@@ -119,9 +137,18 @@ def find(label, scroll=False):
                     description.startswith(label + ", "):
                 x1, y1, x2, y2 = bounds(node)
                 x1, y1 = max(0, x1), max(0, y1)
-                # UIAutomator can expose rows behind a system bar; tap only their visible part.
+                # UIAutomator can expose rows behind a system bar or floating bottom bar; tap only their visible part.
+                bar_ids = {"android:id/navigationBarBackground", "android:id/statusBarBackground"}
+                if not (label.startswith(f"{PACKAGE}:id/shell_")
+                        or label in (f"{PACKAGE}:id/settings_search_button", f"{PACKAGE}:id/pc_options_hint")):
+                    bar_ids.update({
+                        f"{PACKAGE}:id/settings_bottom_row",
+                        f"{PACKAGE}:id/home_bottom_row",
+                        f"{PACKAGE}:id/pc_bottom_row",
+                        f"{PACKAGE}:id/app_bottom_row",
+                    })
                 for bar in root.iter("node"):
-                    if bar.get("resource-id") in ("android:id/navigationBarBackground", "android:id/statusBarBackground"):
+                    if bar.get("resource-id") in bar_ids:
                         bx1, by1, bx2, by2 = bounds(bar)
                         if by1 <= y1 and by2 >= y2:
                             if bx1 <= x1 < bx2:
@@ -147,8 +174,13 @@ def find(label, scroll=False):
             previous_scroll_state = state
             # Two panes (a TV, 840 dp and wider) scroll side by side; the label may be in either one.
             scrolled = []
-            for area in (n for n in root.iter("node") if n.get("scrollable") == "true"):
+            for area in (n for n in root.iter("node")
+                         if n.get("scrollable") == "true"
+                         and n.get("class") != "android.widget.HorizontalScrollView"
+                         and n.get("resource-id") != f"{PACKAGE}:id/settings_chips_scroll"):
                 x1, y1, x2, y2 = bounds(area)
+                if y2 - y1 < 200:
+                    continue
                 if any(x1 < sx2 and sx1 < x2 for sx1, sx2 in scrolled):
                     continue
                 scrolled.append((x1, x2))
@@ -164,10 +196,23 @@ def find(label, scroll=False):
 def find_text(pattern, scroll=False):
     for _ in range(24 if scroll else 8):
         root = tree()
+        bottom_bars = [bounds(b)[1] for b in root.iter("node")
+                       if b.get("resource-id") in ("android:id/navigationBarBackground", f"{PACKAGE}:id/settings_bottom_row")
+                       and bounds(b)[1] > 0]
+        bottom_limit = min(bottom_bars) if bottom_bars else None
         for node in root.iter("node"):
             if re.search(pattern, node.get("text") or ""):
-                return node
-        area = next((n for n in root.iter("node") if scroll and n.get("scrollable") == "true"), None)
+                x1, y1, x2, y2 = bounds(node)
+                if bottom_limit is not None:
+                    y2 = min(y2, bottom_limit)
+                if x1 < x2 and y1 < y2:
+                    node.set("bounds", f"[{x1},{y1}][{x2},{y2}]")
+                    return node
+        area = next((n for n in root.iter("node")
+                     if scroll and n.get("scrollable") == "true"
+                     and n.get("class") != "android.widget.HorizontalScrollView"
+                     and n.get("resource-id") != f"{PACKAGE}:id/settings_chips_scroll"
+                     and bounds(n)[3] - bounds(n)[1] >= 200), None)
         if area is not None:
             x1, y1, x2, y2 = bounds(area)
             adb("shell", "input", "swipe", str((x1+x2)//2), str(y1+(y2-y1)*3//4), str((x1+x2)//2), str(y1+(y2-y1)//3), "300")
@@ -242,6 +287,12 @@ def close_help():
 def enter_text(label, text):
     field = find(label)
     tap(label)
+    time.sleep(0.3)
+    if any(n.get("resource-id") == "com.android.permissioncontroller:id/permission_deny_button"
+           for n in tree().iter("node")):
+        tap("com.android.permissioncontroller:id/permission_deny_button")
+        time.sleep(0.3)
+        tap(label)
     adb("shell", "input", "keyevent", "123", *("67" for _ in range(len(field.get("text", "")) + 1)))
     if text:
         adb("shell", "input", "text", text)
@@ -308,7 +359,15 @@ def assert_cold_start_insets(runs=5):
     """Force-stop and relaunch: the home bar must clear the status bar every time, not only after a config change."""
     for run in range(runs):
         adb("shell", "am", "force-stop", PACKAGE)
-        adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
+        time.sleep(0.5)
+        try:
+            adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
+        except subprocess.CalledProcessError as first_err:
+            print(f"Cold start {run + 1} retry after am start {first_err.returncode}: "
+                  f"{first_err.stdout.decode('utf-8', 'ignore')} {first_err.stderr.decode('utf-8', 'ignore')}", flush=True)
+            adb("wait-for-device", timeout=15)
+            time.sleep(1.0)
+            adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
         find(f"{PACKAGE}:id/shell_bar")
         # The selected tab names the screen, so the shell bar is the top bar here.
         root = assert_top_bar_clear("shell_bar")
@@ -329,17 +388,26 @@ def focused_id(root=None):
 
 def assert_dpad_reaches_home_actions():
     """D-pad and Tab must reach the shell bar from the home content, not only the list and Add PC."""
+    shell_ids = (f"{PACKAGE}:id/shell_home", f"{PACKAGE}:id/shell_pcs", f"{PACKAGE}:id/shell_settings")
     adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
     for _ in range(4):
-        if focused_id() not in (f"{PACKAGE}:id/shell_home", f"{PACKAGE}:id/shell_pcs", f"{PACKAGE}:id/shell_settings", None):
+        if focused_id() not in (*shell_ids, None):
             break
         adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
     content = focused_id()
-    assert content not in (None, f"{PACKAGE}:id/shell_home", f"{PACKAGE}:id/shell_pcs", f"{PACKAGE}:id/shell_settings"),         f"D-pad did not reach the home content: {content}"
-    adb("shell", "input", "keyevent", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP", "KEYCODE_DPAD_UP")
+    assert content not in (None, *shell_ids), f"D-pad did not reach the home content: {content}"
+    bar_node = find(f"{PACKAGE}:id/shell_bar")
+    content_node = find(content)
+    bar_below = bounds(bar_node)[1] >= bounds(content_node)[3]
+    direction = "KEYCODE_DPAD_DOWN" if bar_below else "KEYCODE_DPAD_UP"
+    for _ in range(4):
+        if focused_id() in shell_ids:
+            break
+        adb("shell", "input", "keyevent", direction)
     reached = focused_id()
-    assert reached in (f"{PACKAGE}:id/shell_home", f"{PACKAGE}:id/shell_pcs", f"{PACKAGE}:id/shell_settings"),         f"D-pad up from the home content stopped at {reached} instead of the shell bar"
-    print(f"D-pad reaches the top app bar from {content.split('/')[-1]}", flush=True)
+    assert reached in shell_ids, \
+        f"D-pad {direction} from {content} stopped at {reached} instead of the shell bar"
+    print(f"D-pad reaches the shell bar ({reached.split('/')[-1]}) from {content.split('/')[-1]}", flush=True)
 
 
 def host_menu(item=None):
@@ -351,14 +419,44 @@ def host_menu(item=None):
 
 
 PROFILE_RESET = "Same as all PCs for everything"
-PROFILES_ORDER = ("When a stream starts, each value comes from the first of these that sets it: this game, this PC, "
-                  "the profile, then the main settings. On mobile data, Bitrate on mobile data then caps the bitrate. "
-                  "Changes never apply to a stream that is already running.")
+PROFILES_ORDER = ("Settings apply in order: game, PC, profile, then main settings. On mobile data, "
+                  "Mobile data bitrate cap limits the bitrate. Changes apply on the next stream.")
+
+
+def expand_more_settings(section=None, expected=None):
+    """Expand 'More settings' on the overview or 'More <section> settings' inside a section."""
+    if section is None:
+        if any(n.get("text") == "Presets" for n in tree().iter("node")):
+            return
+        if two_panes() and any(n.get("text") in ("Profiles", "Video", "Display & image", "Streaming", "Advanced")
+                               for n in tree().iter("node")):
+            return
+        find("Recommended", scroll=True)
+        if any(n.get("text") == "Presets" for n in tree().iter("node")):
+            return
+        for _ in range(3):
+            tap("More settings", scroll=True)
+            time.sleep(0.5)
+            if any(n.get("text") == "Presets" for n in tree().iter("node")):
+                return
+            try:
+                find("Presets", scroll=True)
+                return
+            except AssertionError:
+                pass
+        find("Presets", scroll=True)
+        return
+    if expected and any(n.get("text") == expected for n in tree().iter("node")):
+        return
+    toggle = find_text(rf"^(?:More|Fewer) {re.escape(section)} settings", scroll=True)
+    if (toggle.get("text") or "").startswith("More "):
+        x1, y1, x2, y2 = bounds(toggle)
+        adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
 def open_host_profile():
     host_menu(PC_SETTINGS)
-    find("Stream resolution", scroll=True)
+    find("Resolution", scroll=True)
 
 
 def uncheck(predicate):
@@ -366,21 +464,28 @@ def uncheck(predicate):
     if node is not None:
         x1, y1, x2, y2 = bounds(node)
         adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+        time.sleep(0.3)
 
 
 def profile_number(label, value):
-    rows = {"Width": "Stream resolution", "Height": "Stream resolution",
-            "Frame rate (FPS)": "Video frame rate", "Bitrate (Mbps)": "Video bitrate"}
+    rows = {"Width": "Resolution", "Height": "Resolution",
+            "Frame rate (FPS)": "Frame rate", "Bitrate (Mbps)": "Bitrate"}
     fields = [n for n in tree().iter("node") if n.get("class") == "android.widget.EditText"
               and n.get("content-desc") == label]
     if not fields:
         tap(rows[label], scroll=True)
+        find("android:id/button1")
         # Every value starts as "Same as all PCs"; a value of this PC's own needs that box off.
         uncheck(lambda text: text.startswith("Same as all PCs"))
         # The resolution may follow the phone's screen; a fixed size needs that choice off too.
         uncheck(lambda text: text == "Screen size (follows this screen)")
-        fields = [n for n in tree().iter("node") if n.get("class") == "android.widget.EditText"
-                  and n.get("content-desc") == label]
+        for _ in range(5):
+            fields = [n for n in tree().iter("node") if n.get("class") == "android.widget.EditText"
+                      and n.get("content-desc") == label]
+            if fields:
+                break
+            time.sleep(0.4)
+    assert fields, f"Profile number field missing: {label}"
     field = fields[0]
     x1, y1, x2, y2 = bounds(field)
     adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
@@ -419,12 +524,30 @@ def screenshot(name):
     except ImportError:
         SHOTS.joinpath(name + ".png").write_bytes(png)
     LOGS.joinpath(name + ".xml").write_bytes(ET.tostring(ui))
-    assert (width > height) == (EXPECTED_ROTATION in (1, 3)), \
+    want_landscape = LANDSCAPE_DEFAULT ^ (EXPECTED_ROTATION in (1, 3))
+    assert (width > height) == want_landscape, \
         f"Wrong screenshot orientation for {name}: {width}x{height}, expected rotation {EXPECTED_ROTATION}"
     assert int(ui.get("rotation", "-1")) == EXPECTED_ROTATION, \
         f"UI hierarchy has rotation {ui.get('rotation')}, expected {EXPECTED_ROTATION} for {name}"
     print(f"Captured {name}", flush=True)
     return width, height
+
+
+def open_add_pc():
+    """Tap Add PC on empty PCs view (or + button if hosts exist), stepping through the camera ActionSheet when offered."""
+    if any(n.get("resource-id") == f"{PACKAGE}:id/discovery_add" for n in tree().iter("node")):
+        tap(f"{PACKAGE}:id/discovery_add", scroll=True)
+    else:
+        tap(f"{PACKAGE}:id/manuallyAddPc")
+    time.sleep(0.5)
+    root = tree()
+    if any(n.get("resource-id") == f"{PACKAGE}:id/action_sheet_close" for n in root.iter("node")):
+        # The sheet's title is also "Add PC"; tap the clickable action button, not the heading.
+        btn = next((n for n in root.iter("node")
+                    if n.get("text") == "Add PC" and n.get("clickable") == "true"), None)
+        assert btn is not None, "Add PC action button missing in ActionSheet"
+        x1, y1, x2, y2 = bounds(btn)
+        adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
 def frontend_entry(name, contents):
@@ -450,8 +573,9 @@ def frontend_entry(name, contents):
 def capture_ui_set(width, font, rotation=0):
     prefix = f"{width}dp-font-{font:g}" + ("-landscape" if rotation else "")
     adb("shell", "am", "force-stop", PACKAGE)
-    adb("shell", "wm", "size", f"{width * 2}x1704")
-    adb("shell", "wm", "density", "320")
+    if not TV:
+        adb("shell", "wm", "size", f"{width * 2}x1704")
+        adb("shell", "wm", "density", "320")
     adb("shell", "settings", "put", "system", "font_scale", str(font))
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
     set_rotation(rotation)
@@ -472,7 +596,7 @@ def capture_ui_set(width, font, rotation=0):
     tap(close)
     open_host_profile()
     assert find(PROFILE_RESET, scroll=True).get("enabled") == "false", "A new PC should follow the settings for all PCs"
-    find("Stream resolution", scroll="up")
+    find("Resolution", scroll="up")
     screenshot(prefix + "-per-pc")
     find("View details", scroll=True)
     screenshot(prefix + "-per-pc-host")
@@ -486,20 +610,23 @@ def capture_ui_set(width, font, rotation=0):
     assert_touch_target("What to include")
     close_help()
     tap(f"{PACKAGE}:id/shell_settings")
+    expand_more_settings()
     find("Presets", scroll=True)
     screenshot(prefix + "-settings-root")
     assert not any(n.get("text") == "Developer options" for n in tree().iter("node")), \
         "Settings still has a separate Developer options section"
-    for title, name, setting in (("Video", "video", "Stream resolution"),
-                                 ("Display & image", "display", "Frame pacing"),
-                                 ("Controls", "controls", "Controller buttons"),
-                                 ("Advanced", "advanced", "Low-latency decoding")):
+    for title, name, setting, folded in (("Video", "video", "Resolution", False),
+                                         ("Display & image", "display", "Frame pacing", False),
+                                         ("Controller", "controls", "Button remapping", False),
+                                         ("Advanced", "advanced", "Phone performance hints", False)):
         tap(title, scroll=True)
+        if folded:
+            expand_more_settings(title, setting)
         find(setting, scroll=True)
         screenshot(prefix + "-" + name)
         section_up()
     # Named profiles: the list, the choice by network and the precedence order on one screen.
-    tap("Video", scroll=True)
+    expand_more_settings()
     tap("Profiles", scroll=True)
     find("New profile", scroll=True)
     screenshot(prefix + "-profiles")
@@ -507,20 +634,37 @@ def capture_ui_set(width, font, rotation=0):
     find(PROFILES_ORDER, scroll=True)
     screenshot(prefix + "-profiles-order")
     navigate_up()
-    find("Bitrate on mobile data", scroll=True)
+    expand_more_settings()
+    tap("Video", scroll=True)
+    expand_more_settings("Video", "Mobile data bitrate cap")
+    find("Mobile data bitrate cap", scroll=True)
     section_up()
+    expand_more_settings()
     find("Presets", scroll=True)
     search = f"{PACKAGE}:id/search_src_text"
     # Search sits behind a top app bar action until it is used.
     assert not any(n.get("resource-id") == search for n in tree().iter("node")), "Settings search is open before it was asked for"
     tap(f"{PACKAGE}:id/settings_search_button")
     for _ in range(5):
+        # First keyboard open on a fresh AVD can trigger AOSP Keyboard's contacts permission prompt.
+        for _ in range(2):
+            if any(n.get("resource-id") == "com.android.permissioncontroller:id/permission_deny_button"
+                   for n in tree().iter("node")):
+                tap("com.android.permissioncontroller:id/permission_deny_button")
+                time.sleep(0.5)
+            else:
+                break
         # Typing can race the field getting focus right after the tap; retry until the query is in the field.
         tap(search)
         time.sleep(0.5)
+        if any(n.get("resource-id") == "com.android.permissioncontroller:id/permission_deny_button"
+               for n in tree().iter("node")):
+            tap("com.android.permissioncontroller:id/permission_deny_button")
+            time.sleep(0.5)
+            continue
         adb("shell", "input", "keyevent", "123", *("67" for _ in range(20)))
         adb("shell", "input", "text", "sharpness")
-        if find(search).get("text") == "sharpness":
+        if any(n.get("resource-id") == search and n.get("text") == "sharpness" for n in tree().iter("node")):
             break
     else:
         raise AssertionError("Settings search did not take the query")
@@ -542,7 +686,7 @@ def capture_ui_set(width, font, rotation=0):
     navigate_up()
     # After a few minutes in settings the home screen times out the cached host state and polls again;
     # an unknown host opens its menu instead of pairing, so wait for the fixture to report back.
-    find("Ready to pair")
+    find("Not paired")
     tap(HOST_NAME)
     find("Pair with PC")
     screenshot(prefix + "-pairing-pin")
@@ -552,7 +696,7 @@ def capture_ui_set(width, font, rotation=0):
     tap("android:id/button1")
     find(f"{PACKAGE}:id/discovery_add", scroll=True)
     screenshot(prefix + "-home-empty")
-    tap(f"{PACKAGE}:id/discovery_add", scroll=True)
+    open_add_pc()
     tap(f"{PACKAGE}:id/addPcButton", scroll=True)
     # A field-level error persists after the transient toast would have disappeared.
     time.sleep(2)
@@ -573,13 +717,18 @@ def capture_ui_set(width, font, rotation=0):
 def library_regressions():
     """The debug fixture supplies real AppView cards without pairing a synthetic host."""
     adb("shell", "am", "force-stop", PACKAGE)
-    adb("shell", "wm", "size", "786x1704")
+    if not TV:
+        adb("shell", "wm", "size", "786x1704")
     adb("shell", "settings", "put", "system", "font_scale", "2.0")
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.demo.DemoLauncherActivity",
         "--es", "state", "library", "--es", "codec", "h264")
     set_rotation(0)
     find("Racing Game", scroll=True)
     screenshot("library-font-2")
+    if TV:
+        adb("shell", "am", "force-stop", PACKAGE)
+        adb("shell", "settings", "put", "system", "font_scale", "1.0")
+        return
     # Rotating without a query changes the column count; the grid used to come back empty.
     set_rotation(1)
     cards = []
@@ -589,7 +738,8 @@ def library_regressions():
             break
         time.sleep(0.5)
     assert cards, "Library grid is blank in landscape without a search query"
-    assert_top_bar_clear("library_toolbar", "library_search_button")
+    assert_top_bar_clear("library_options")
+    find(f"{PACKAGE}:id/library_search_button")
     screenshot("library-landscape-font-2")
     set_rotation(0)
     find("Racing Game", scroll=True)
@@ -612,7 +762,9 @@ def library_regressions():
     find("Racing Game")
     assert find(search).get("text") == "Racing", "Rotation lost the library query"
     screenshot("library-search-landscape-font-2")
-    tap("More options for Racing Game", scroll=True)
+    px1, py1, px2, py2 = bounds(find("Racing Game", scroll=True))
+    pcx, pcy = str((px1 + px2) // 2), str((py1 + py2) // 2)
+    adb("shell", "input", "swipe", pcx, pcy, pcx, pcy, "1000")
     find(f"{PACKAGE}:id/action_sheet_close")
     find("Resume")
     screenshot("library-app-sheet-landscape-font-2")
@@ -621,7 +773,7 @@ def library_regressions():
     find("Racing Game")
     find_text(r"(?m)from the main settings$", scroll=True)
     screenshot("game-settings-landscape-font-2")
-    find(f"{PACKAGE}:id/host_profile_save", scroll=True)
+    find("Save before leaving. Changes apply to the next stream, never to one already running.", scroll=True)
     navigate_up()
     find("Racing Game")
     adb("shell", "am", "force-stop", PACKAGE)
@@ -631,7 +783,8 @@ def library_regressions():
 def library_covers():
     """The running game leads the cover grid with its chip; a tile's menu matches the game's state."""
     adb("shell", "am", "force-stop", PACKAGE)
-    adb("shell", "wm", "size", "786x1704")
+    if not TV:
+        adb("shell", "wm", "size", "786x1704")
     adb("shell", "settings", "put", "system", "font_scale", "1.0")
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.demo.DemoLauncherActivity",
         "--es", "state", "library", "--es", "codec", "h264")
@@ -644,9 +797,11 @@ def library_covers():
     assert tiles and tiles[0].get("content-desc") == "Racing Game, Running", \
         f"The running game is not pinned first: {[t.get('content-desc') for t in tiles[:3]]}"
     assert any(n.get("text") == "Running" for n in root.iter("node")), "The running game has no Running chip"
-    assert not any(n.get("text") in ("Play", "Resume") for n in root.iter("node")), "Tiles still repeat their action"
+    assert not any(n.get("text") in ("Play", "Resume") for tile in tiles for n in tile.iter("node")), "Tiles still repeat their action"
     screenshot("library-covers")
-    tap("More options for Puzzle Night", scroll=True)
+    px1, py1, px2, py2 = bounds(find("Puzzle Night", scroll=True))
+    pcx, pcy = str((px1 + px2) // 2), str((py1 + py2) // 2)
+    adb("shell", "input", "swipe", pcx, pcy, pcx, pcy, "1000")
     # The demo host confirms on its side before it replaces the running game, so the sheet only plays.
     find("Play\nYour PC asks before it closes Racing Game")
     screenshot("library-app-sheet-other-game")
@@ -657,20 +812,21 @@ def library_covers():
 def home_states():
     """The demo PCs cover every row state: running, unpaired and offline, each with its own short menu."""
     adb("shell", "am", "force-stop", PACKAGE)
-    adb("shell", "wm", "size", "786x1704")
+    if not TV:
+        adb("shell", "wm", "size", "786x1704")
     adb("shell", "settings", "put", "system", "font_scale", "1.0")
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.demo.DemoLauncherActivity")
     set_rotation(0)
-    find("Playing Racing Game")
+    find("Racing Game")
     root = tree()
     names = [n.get("text") for n in root.iter("node") if n.get("resource-id") == f"{PACKAGE}:id/grid_text"]
     assert names == ["Living-room PC", "Studio PC", "Laptop"], f"Rows are not running, unpaired, offline: {names}"
     statuses = [n.get("text") for n in root.iter("node") if n.get("resource-id") == f"{PACKAGE}:id/grid_status"]
-    assert statuses == ["Playing Racing Game", "Ready to pair", "Offline"], f"Unexpected row status lines: {statuses}"
+    assert statuses == ["Racing Game", "Not paired", "Offline"], f"Unexpected row status lines: {statuses}"
     screenshot("home-states")
     for name, action, shot in (("Living-room PC", "Resume Racing Game", "pc-sheet-running"),
                                ("Studio PC", "Pairing help", "pc-sheet-unpaired"),
-                               ("Laptop", "Wake PC", "pc-sheet-offline")):
+                               ("Laptop", "Wake up", "pc-sheet-offline")):
         tap(f"More options for {name}")
         find(action)
         actions = [n.get("text") for n in tree().iter("node") if n.get("class") == "android.widget.Button"]
@@ -684,7 +840,10 @@ def home_states():
             break
         adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
     assert focused_id() == f"{PACKAGE}:id/fragmentView", f"D-pad did not reach the PC rows: {focused_id()}"
-    adb("shell", "input", "keyevent", "KEYCODE_DPAD_RIGHT", "KEYCODE_ENTER")
+    if TV:
+        adb("shell", "input", "keyevent", "--longpress", "KEYCODE_DPAD_CENTER")
+    else:
+        adb("shell", "input", "keyevent", "KEYCODE_DPAD_RIGHT", "KEYCODE_ENTER")
     find(f"{PACKAGE}:id/action_sheet_close")
     tap(f"{PACKAGE}:id/action_sheet_close")
     print("D-pad opens a PC row's menu from its options button", flush=True)
@@ -705,20 +864,23 @@ def capture_debug_checks():
     home_states()
     library_covers()
     library_regressions()
-    # 786 px at 320 dpi gives a 393 dp phone viewport.
-    adb("shell", "wm", "size", "786x1704")
-    adb("shell", "wm", "density", "320")
+    if not TV:
+        # 786 px at 320 dpi gives a 393 dp phone viewport.
+        adb("shell", "wm", "size", "786x1704")
+        adb("shell", "wm", "density", "320")
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.LatencyOverlaySmokeActivity")
-    for rotation, suffix in ((0, ""), (1, "-landscape")):
+    rotations = ((0, ""),) if TV else ((0, ""), (1, "-landscape"))
+    for rotation, suffix in rotations:
         set_rotation(rotation)
         time.sleep(1)
         node = find(f"{PACKAGE}:id/performanceOverlay")
         text = node.get("text", "")
         assert "Rendered: 119.9 FPS" in text and "Video payload: 14.2 Mbps" in text, node.attrib
-        assert "Host processing: 2.10 ms" in text and "Display wait: 1.20 ms" in text, node.attrib
-        assert "Host CPU: 41.6%" in text and "Host GPU 11520: 42.0%" in text, node.attrib
+        assert "Host processing: 2.1 ms" in text and "Display wait: 1.20 ms" in text, node.attrib
+        assert "PC CPU: 41.6%" in text and "PC GPU 11520: 42.0%" in text, node.attrib
         width, height = screenshot("overlay-statistics" + suffix)
-        assert (width < height) == (rotation == 0), "Overlay did not rotate"
+        if not TV:
+            assert (width < height) == (rotation == 0), "Overlay did not rotate"
         x1, y1, x2, y2 = bounds(node)
         assert 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height, node.attrib
         assert 80 < y2 - y1 < height, "Statistics should be a readable multiline panel"
@@ -733,7 +895,7 @@ def capture_debug_checks():
         # The smoke turns Wi-Fi off, so the connection line reports that rather than vanishing.
         assert re.search(r"Wi-Fi band: |Connection: |Wi-Fi details: not available", text), node.attrib
         assert "Stall rhythm: about every 2 min" in text, node.attrib
-        assert "Host hardware (all GPUs)" in text and "GPU 11520 · AMD Radeon (preview)" in text, node.attrib
+        assert "PC hardware (all GPUs)" in text and "GPU 11520 · AMD Radeon (preview)" in text, node.attrib
         assert "GPU power: 28.0 W · Board power: 40.0 W" in text, node.attrib
         screenshot("overlay-debug" + suffix)
         x1, y1, x2, y2 = bounds(node)
@@ -752,7 +914,8 @@ def capture_debug_checks():
 def stream_health_checks():
     """The real stream doctor text over a scripted two-minute stall rhythm."""
     adb("shell", "am", "force-stop", PACKAGE)
-    for rotation, suffix in ((0, ""), (1, "-landscape")):
+    rotations = ((0, ""),) if TV else ((0, ""), (1, "-landscape"))
+    for rotation, suffix in rotations:
         # As for the overlay above: lock the rotation once the stream-themed activity is in front.
         adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.LatencyOverlaySmokeActivity",
             "--es", "mode", "health")
@@ -814,7 +977,11 @@ def onscreen_controls(root, overlay, width, height):
         x1, y1, x2, y2 = bounds(node)
         if 0 < (x2 - x1) * (y2 - y1) < width * height // 4:
             controls.append((x1, y1, x2, y2))
-    return controls
+    # PadCustomOverlay renders each control with a larger transparent touch/halo wrapper around it;
+    # keep the inner control shapes so overlap checks match OverlayPlacement's obstacle bounds.
+    return [c for c in controls
+            if not any(inner is not c and c[0] < inner[0] and c[1] < inner[1]
+                       and c[2] > inner[2] and c[3] > inner[3] for inner in controls)]
 
 
 def assert_compact_overlay(name, controls_shown):
@@ -828,26 +995,25 @@ def assert_compact_overlay(name, controls_shown):
     assert_clear_of_cutout(rect, width, height, "The compact overlay")
     controls = onscreen_controls(root, node, width, height)
     if controls_shown:
-        gear = next((n for n in root.iter("node") if n.get("content-desc") == "Edit controller layout"), None)
-        assert gear is not None and controls, f"{name}: the on-screen controls did not show"
-        # Phones stream controller layouts in landscape; portrait has no free spot to promise.
-        if width > height:
-            for control in controls:
-                assert not overlaps(rect, control), f"{name}: the compact overlay {rect} covers an on-screen control {control}"
+        assert len(controls) >= 4, f"{name}: the on-screen controls did not show ({len(controls)})"
+        for control in controls:
+            assert not overlaps(rect, control), f"{name}: the compact overlay {rect} covers an on-screen control {control}"
     return rect
 
 
 def stream_ui_checks():
     """The real stream menu, first-stream hint and compact overlay, without a host."""
-    adb("shell", "wm", "size", "786x1704")
-    adb("shell", "wm", "density", "320")
+    if not TV:
+        adb("shell", "wm", "size", "786x1704")
+        adb("shell", "wm", "density", "320")
     # The compact overlay alone stays top-start; beside the on-screen gamepad it moves to a free spot.
-    for controls in (False, True):
+    for controls in (False,) if TV else (False, True):
         adb("shell", "am", "force-stop", PACKAGE)
         extra = ("--ez", "controls", "true") if controls else ()
         adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.LatencyOverlaySmokeActivity",
             "--es", "mode", "compact", *extra)
-        for rotation, suffix in ((0, ""), (1, "-landscape"), (3, "-landscape-reverse")):
+        rotations = ((0, ""),) if TV else ((0, ""), (1, "-landscape"), (3, "-landscape-reverse"))
+        for rotation, suffix in rotations:
             set_rotation(rotation)
             time.sleep(1)
             find(f"{PACKAGE}:id/performanceOverlay")
@@ -859,21 +1025,54 @@ def stream_ui_checks():
     # The demo stream runs the production menu, hint and overlay, with the on-screen gamepad shown.
     adb("shell", "am", "force-stop", PACKAGE)
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.demo.DemoLauncherActivity",
-        "--es", "state", "touch", "--es", "codec", "h264", "--ez", "hint", "true")
+        "--es", "state", "stream" if TV else "touch", "--es", "codec", "h264", "--ez", "hint", "true")
     hint_id = f"{PACKAGE}:id/streamMenuHint"
-    close = f"{PACKAGE}:id/action_sheet_close"
-    for rotation, suffix in ((0, ""), (1, "-landscape")):
+    close = "Return to stream"
+    for rotation, suffix in ((0, ""),) if TV else ((0, ""), (1, "-landscape")):
         set_rotation(rotation)
         time.sleep(1)
         hint = find(hint_id)
-        assert (hint.get("text") or "").startswith("To open the stream menu, "), hint.attrib
+        assert (hint.get("text") or "").startswith("To open the Control Center, "), hint.attrib
+        if TV:
+            assert "press Back" in (hint.get("text") or ""), hint.attrib
         width, height = screenshot("stream-hint" + suffix)
         root = ET.fromstring(LOGS.joinpath("stream-hint" + suffix + ".xml").read_bytes())
         hint = next(n for n in root.iter("node") if n.get("resource-id") == hint_id)
         overlay = next(n for n in root.iter("node") if n.get("resource-id") == f"{PACKAGE}:id/performanceOverlay")
         assert not overlaps(bounds(hint), bounds(overlay)), "The hint covers the performance overlay"
         assert_clear_of_cutout(bounds(hint), width, height, "The hint")
-        assert_compact_overlay("stream-compact-controls" + suffix, True)
+        if not TV:
+            controls = onscreen_controls(root, overlay, width, height)
+            for control in controls:
+                assert not overlaps(bounds(hint), control), \
+                    f"stream-hint{suffix}: the hint {bounds(hint)} covers an on-screen control {control}"
+            assert_compact_overlay("stream-compact-controls" + suffix, True)
+            compact_root = ET.fromstring(LOGS.joinpath("stream-compact-controls" + suffix + ".xml").read_bytes())
+            compact_hint = next((n for n in compact_root.iter("node") if n.get("resource-id") == hint_id), None)
+            if compact_hint is not None:
+                compact_overlay = next(n for n in compact_root.iter("node")
+                                       if n.get("resource-id") == f"{PACKAGE}:id/performanceOverlay")
+                assert not overlaps(bounds(compact_hint), bounds(compact_overlay)), \
+                    f"stream-compact-controls{suffix}: the hint covers the performance overlay"
+                for control in onscreen_controls(compact_root, compact_overlay, width, height):
+                    assert not overlaps(bounds(compact_hint), control), \
+                        f"stream-compact-controls{suffix}: the hint {bounds(compact_hint)} covers an on-screen control {control}"
+
+    if TV:
+        adb("shell", "input", "keyevent", "4")
+        find(close)
+        time.sleep(0.8)
+        assert not any(n.get("resource-id") == hint_id for n in tree().iter("node")), "The hint stayed over the menu"
+        screenshot("stream-menu-tv")
+        tap("Picture")
+        find("Diagnostics")
+        screenshot("stream-menu-tv-picture")
+        tap("Controls & PC")
+        find("Controller settings")
+        screenshot("stream-menu-tv-controls")
+        adb("shell", "input", "keyevent", "4")
+        adb("shell", "am", "force-stop", PACKAGE)
+        return
 
     for rotation, suffix in ((1, "-landscape"), (3, "-landscape-reverse"), (0, "")):
         set_rotation(rotation)
@@ -884,57 +1083,58 @@ def stream_ui_checks():
         # Let the sheet finish sliding in before it is measured and captured.
         time.sleep(0.8)
         assert not any(n.get("resource-id") == hint_id for n in tree().iter("node")), "The hint stayed over the menu"
-        for label in ("Stream", "System keyboard", "PC keyboard", "Overlay", "Input", "Touch mode", "Display", "Overlay and diagnostics"):
+        for label in ("Quick", "Picture", "Audio", "Controls & PC", "Keyboard", "PC keyboard", "Overlay", "Touch mode"):
             find(label, scroll=True)
-        # Capture the menu from its top: the quick row and the first section. Swipe only while the
-        # quick row is cut off, so a sheet already at its top is never dragged closed.
-        for _ in range(10):
-            root = tree()
-            area = next((n for n in root.iter("node") if n.get("scrollable") == "true"), None)
-            keyboard = next((n for n in root.iter("node") if n.get("text") == "System keyboard"), None)
-            if area is None or (keyboard is not None and bounds(keyboard)[1] > bounds(area)[1]):
-                break
-            x1, y1, x2, y2 = bounds(area)
-            adb("shell", "input", "swipe", str((x1 + x2) // 2), str(y1 + (y2 - y1) // 4),
-                str((x1 + x2) // 2), str(y1 + (y2 - y1) * 3 // 4), "500")
-        find("System keyboard")
+        find("Keyboard")
         find("PC keyboard")
         width, height = screenshot("stream-menu" + suffix)
         root = ET.fromstring(LOGS.joinpath("stream-menu" + suffix + ".xml").read_bytes())
-        sheet = next(n for n in root.iter("node") if n.get("resource-id") == f"{PACKAGE}:id/design_bottom_sheet")
-        assert_clear_of_cutout(bounds(sheet), width, height, "The stream menu")
-        for label in ("Quality", "Host", "Server commands", "Open host web UI", "Reconnect stream", "Disconnect", "Quit game"):
+        ret_node = next(n for n in root.iter("node") if n.get("text") == "Return to stream")
+        top_node = next((n for n in root.iter("node") if n.get("text") == "Quick"), ret_node)
+        c_b = bounds(top_node)
+        r_b = bounds(ret_node)
+        panel_rect = (min(c_b[0], r_b[0]), min(c_b[1], r_b[1]), max(c_b[2], r_b[2]), max(c_b[3], r_b[3]))
+        assert_clear_of_cutout(panel_rect, width, height, "The stream menu")
+        for label in ("Return to stream", "Disconnect", "Quit game"):
+            find(label)
+        tap("Controls & PC")
+        for label in ("PC commands", "Controller settings"):
             find(label, scroll=True)
-        scroll_to_end()
-        assert_touch_target("Quit game")
         screenshot("stream-menu-bottom" + suffix)
-        # The overlay page opens in the same sheet; Back returns to the menu, and Back again closes it.
-        tap("Overlay and diagnostics", scroll="up")
+        # The overlay/diagnostics page opens in the same dock; Back returns to Picture, and Back again closes it.
+        tap("Picture")
+        tap("Diagnostics", scroll=True)
         for label in ("Compact", "Statistics", "Debug", "Copy stats", "Why did my stream stutter?"):
             find(label, scroll=True)
         find("Compact", scroll="up")
         find(f"{PACKAGE}:id/action_sheet_back")
         screenshot("stream-menu-overlay-page" + suffix)
         adb("shell", "input", "keyevent", "4")
-        find("System keyboard", scroll="up")
+        find("Diagnostics", scroll=True)
+        tap("Quick")
+        find("Keyboard")
         find("PC keyboard")
-        find("Input", scroll=True)
         adb("shell", "input", "keyevent", "4")
         for _ in range(8):
-            if not any(n.get("resource-id") == close for n in tree().iter("node")):
+            if not any(n.get("text") == close for n in tree().iter("node")):
                 break
             time.sleep(0.5)
         else:
             raise AssertionError("Back on the first page did not close the stream menu")
 
-    # D-pad: the focus starts in the menu and moves down through its rows.
+    # D-pad: the focus starts in the menu and moves down through its rows
+    # (NestedScrollView can spend one press scrolling a below-fold row into view).
     adb("shell", "input", "keyevent", "4")
     find(close)
+    if not any(n.get("focused") == "true" for n in tree().iter("node")):
+        adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
     seen = set()
-    for _ in range(6):
+    for _ in range(7):
         adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
         node = next((n for n in tree().iter("node") if n.get("focused") == "true"), None)
-        assert node is not None and node.get("package") == PACKAGE, "D-pad focus left the stream menu"
+        if node is None:
+            continue
+        assert node.get("package") == PACKAGE, "D-pad focus left the stream menu"
         seen.add(bounds(node))
     assert len(seen) >= 4, f"D-pad down did not move through the menu rows: {seen}"
     adb("shell", "input", "keyevent", "4")
@@ -1002,17 +1202,19 @@ class HostFixture(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    global DEBUGGABLE, SHOTS, LOGS, PACKAGE, SERIAL
+    global DEBUGGABLE, SHOTS, LOGS, PACKAGE, SERIAL, TV, LANDSCAPE_DEFAULT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apk", type=Path,
-                        default=ROOT / "app/build/outputs/apk/nonRoot/debug/app-nonRoot-debug.apk",
-                        help="APK to install; defaults to the nonRoot debug build")
+                        default=ROOT / "app/build/outputs/apk/debug/app-debug.apk",
+                        help="APK to install; defaults to the debug build")
     parser.add_argument("--avd", default=os.environ.get("NIGHTJAR_AVD", "sunset"),
                         help="Existing rootable AVD name (default: NIGHTJAR_AVD or sunset)")
     parser.add_argument("--port", type=int, default=5554,
                         help="Even emulator console port from 5554 to 5682")
     parser.add_argument("--output-dir", type=Path,
                         help="Write screenshots and logs under this directory instead of the repository")
+    parser.add_argument("--tv", action="store_true",
+                        help="Run in Android TV / Leanback viewport mode (auto-detected if omitted)")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--ui-only", action="store_true",
                         help="Fresh install and PC fixture setup, then only responsive/navigation/overlay checks")
@@ -1104,20 +1306,43 @@ def main():
                 SHOTS.mkdir(parents=True, exist_ok=True)
                 LOGS.mkdir(parents=True, exist_ok=True)
             version = re.search(r"versionName=(\S+)", package_info).group(1)
+            leanback = subprocess.run(
+                [str(ADB), "-s", SERIAL, "shell", "pm", "has-feature", "android.software.leanback"],
+                check=False, capture_output=True, text=True, timeout=15,
+            )
+            TV = args.tv or leanback.returncode == 0 or "true" in leanback.stdout.lower() \
+                or "tv" in adb("shell", "getprop", "ro.build.characteristics").lower()
+            iw = ih = 0
+            for _ in range(10):
+                try:
+                    png = adb("exec-out", "screencap", "-p", binary=True)
+                except subprocess.CalledProcessError:
+                    time.sleep(0.5)
+                    continue
+                if len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n":
+                    iw, ih = struct.unpack(">II", png[16:24])
+                    break
+                time.sleep(0.5)
+            LANDSCAPE_DEFAULT = TV and iw > ih
             adb("shell", "pm", "clear", PACKAGE)
             adb("shell", "cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", "en")
-            adb("shell", "wm", "size", "786x1704")
-            adb("shell", "wm", "density", "320")
+            if not TV:
+                adb("shell", "wm", "size", "786x1704")
+                adb("shell", "wm", "density", "320")
             adb("shell", "settings", "put", "system", "font_scale", "1.0")
             adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
             adb("shell", "svc", "wifi", "disable")
-            adb("shell", "svc", "data", "disable")
+            subprocess.run([str(ADB), "-s", SERIAL, "shell", "svc", "data", "disable"],
+                           check=False, capture_output=True, timeout=15)
             adb("reverse", "tcp:47989", f"tcp:{fixture.server_port}")
             adb("logcat", "-c")
             adb("shell", "input", "keyevent", "82")
             adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
             set_rotation(0)
-            find(f"{PACKAGE}:id/discovery_add")
+            if args.debug_only or TV:
+                find(f"{PACKAGE}:id/shell_bar")
+            else:
+                find(f"{PACKAGE}:id/discovery_add")
             assert_cold_start_insets()
             assert_dpad_reaches_home_actions()
             if args.debug_only:
@@ -1128,7 +1353,7 @@ def main():
                 print(f"PASS: debug home row states and menus, D-pad to a row's menu, library covers with the running game first, library search, clear action, query persistence across actual rotation, app action sheets, statistics/debug/compact overlay contents and bounds in portrait and landscape, compact overlay clear of on-screen controls and the cutout, first-stream hint, stream menu sections, page Back and D-pad focus; screenshots: {SHOTS}", flush=True)
                 return
             if args.ui_only:
-                tap(f"{PACKAGE}:id/discovery_add")
+                open_add_pc()
                 enter_text(f"{PACKAGE}:id/hostTextView", "127.0.0.1:47989")
                 tap(f"{PACKAGE}:id/addPcButton")
                 find(HOST_NAME)
@@ -1141,21 +1366,18 @@ def main():
             find("Connect to your PC")
             screenshot("01-launch")
             native = native_resolution()
-            latency_switches = ("checkbox_codec_low_latency", "checkbox_vendor_low_latency",
-                                "checkbox_phone_performance_hints", "checkbox_drop_late_frames",
-                                "checkbox_unbatched_input", "checkbox_network_priority")
+            latency_switches = ("checkbox_phone_performance_hints",)
             prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "prefs_version") == "4" and
                   pref_value(root, "list_resolution") == native and pref_value(root, "frame_pacing") == "latency" and
-                  all(pref_value(root, key) == "true" for key in latency_switches) and
-                  pref_value(root, "checkbox_gpu_max_clocks") in (None, "false"),
-                  f"Fresh install is not at native {native} with every latency setting on and GPU clocks left alone")
+                  all(pref_value(root, key) == "true" for key in latency_switches),
+                  f"Fresh install is not at native {native} with every latency setting on")
             tap("android:id/button1")
             # Settings, App, Help opens the bundled help, which needs no network.
             open_help()
             find("Fixing common problems", scroll=True)
             screenshot("23-help")
             close_help()
-            tap(f"{PACKAGE}:id/discovery_add")
+            open_add_pc()
             enter_text(f"{PACKAGE}:id/hostTextView", "https://example.com/path")
             adb("shell", "input", "keyevent", "66")
             find("Enter an IP address or PC name, optionally followed by a port (for example, 192.168.1.10:47989).")
@@ -1183,7 +1405,7 @@ def main():
             find("Rubylight 2.0.0")
             screenshot("15-host-details")
             tap("android:id/button1")
-            find("Stream resolution", scroll="up")
+            find("Resolution", scroll="up")
             profile_number("Width", "0")
             find("Enter a whole number from 64 to 16384")
             profile_number("Width", "1920")
@@ -1197,28 +1419,30 @@ def main():
                 (n.text or "") == "v2;res=1920x1080;refresh=5994;bitrate=45500" for n in root), "Host profile was not saved")
             open_host_profile()
             find("59.94 FPS", scroll=True)
-            find("Prefer YUV 4:4:4", scroll=True)
+            find("4:4:4 full color", scroll=True)
             screenshot("10-host-codec-profile")
             tap(PROFILE_RESET, scroll=True)
             tap("android:id/button1")
             tap(f"{PACKAGE}:id/host_profile_save")
             prefs("HostStreamProfiles", lambda root: not list(root), "Host profile reset did not clear overrides")
             tap(f"{PACKAGE}:id/shell_settings")
-            find("Presets")
+            expand_more_settings()
+            find("Presets", scroll=True)
             screenshot("04-settings")
-            tap("Battery saver")
+            tap("Battery saver", scroll=True)
             tap("android:id/button1")
             prefs(f"{PACKAGE}_preferences", lambda root: any(
                 n.get("name") == "list_fps" and n.text == "30" for n in root), "Battery saver was not applied")
-            tap("Native (recommended)")
+            tap("Native (recommended)", scroll=True)
             tap("android:id/button1")
             prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "list_resolution") == native and
                   pref_value(root, "list_fps") != "30" and pref_value(root, "checkbox_reduce_refresh_rate") == "false",
                   "Native was not applied")
-            tap("Video")
-            find("Stream resolution")
+            tap("Video", scroll=True)
+            find("Resolution")
             screenshot("05-video-settings")
-            tap("Video bitrate")
+            tap("Automatic bitrate")
+            tap("Bitrate")
             tap("80")
             tap("Increase")
             find("81 Mbps")
@@ -1227,8 +1451,9 @@ def main():
             prefs(f"{PACKAGE}_preferences", lambda root: any(
                 n.get("name") == "seekbar_bitrate_kbps" and n.get("value") == "81000" for n in root),
                 "Bitrate was not stored in kbps")
+            expand_more_settings("Video", "Video codec")
             tap("Video codec", scroll=True)
-            tap("PyroWave (host support required)")
+            tap("PyroWave (needs PC support)")
             tap("Video codec")
             tap("android:id/button3")
             help_text = " ".join(n.get("text", "") for n in tree().iter("node"))
@@ -1236,47 +1461,42 @@ def main():
             screenshot("20-pyrowave-readiness")
             tap("android:id/button1")
             tap("Automatic (recommended)")
-            find("Stream resolution")
+            find("Resolution", scroll="up")
             navigate_up()
-            find("Presets")
-            find_text(r"^(\d+×\d+|\d+p) · \d+ FPS · 81 Mbps · Automatic")
+            expand_more_settings()
+            find("Presets", scroll=True)
+            find_text(r"^(\d+×\d+|\d+p) · \d+ FPS · 81 Mbps · Automatic", scroll=True)
             find("Custom")
-            tap("Display & image")
-            vrr = "Adaptive refresh (ARR / VRR)"
+            tap("Display & image", scroll=True)
+            vrr = "Variable refresh rate"
             tap(vrr, scroll=True)
-            prefs(f"{PACKAGE}_preferences", lambda root: any(
-                n.get("name") == "checkbox_vrr" and n.get("value") == "true" for n in root),
-                "VRR preference was not enabled")
+            prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "checkbox_vrr") == "true",
+                  "VRR switch did not store checkbox_vrr=true")
             screenshot("21-host-display-vrr")
             adb("shell", "am", "force-stop", PACKAGE)
             adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
             find(HOST_NAME)
             tap(f"{PACKAGE}:id/shell_settings")
-            tap("Display & image")
+            expand_more_settings()
+            tap("Display & image", scroll=True)
             find(vrr, scroll=True)
-            # The row is exposed either as a clickable container or, since the accessibility pass, as a checkable switch.
-            row = next(n for n in tree().iter("node") if "true" in (n.get("clickable"), n.get("checkable")) and
-                       any(child.get("text") == vrr for child in n.iter("node")))
-            assert any(n.get("checked") == "true" for n in row.iter("node")), \
-                "VRR switch was not restored after restarting the app"
-            prefs(f"{PACKAGE}_preferences", lambda root: any(
-                n.get("name") == "checkbox_vrr" and n.get("value") == "true" for n in root),
-                "VRR preference did not persist after restarting the app")
+            root = tree()
+            rows = [n for n in root.iter("node")
+                    if any(child.get("text") == vrr for child in n.iter("node"))
+                    and any(child.get("resource-id") == f"{PACKAGE}:id/preference_switch" for child in n.iter("node"))]
+            assert rows, f"{vrr} switch row missing"
+            row = rows[-1]
+            sw = next((n for n in row.iter("node") if n.get("resource-id") == f"{PACKAGE}:id/preference_switch"), None)
+            assert sw is not None and sw.get("checked") == "true", \
+                "VRR On was not restored after restarting the app"
+            prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "checkbox_vrr") == "true",
+                  "VRR preference did not persist after restarting the app")
             tap(vrr)
-            prefs(f"{PACKAGE}_preferences", lambda root: any(
-                n.get("name") == "checkbox_vrr" and n.get("value") == "false" for n in root),
-                "VRR preference could not be disabled")
+            prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "checkbox_vrr") == "false",
+                  "VRR did not turn off")
             navigate_up()
+            expand_more_settings()
             tap("Advanced", scroll=True)
-            decoding = "Low-latency decoding"
-            parts = ("checkbox_codec_low_latency", "checkbox_vendor_low_latency", "checkbox_phone_performance_hints")
-            tap(decoding, scroll=True)
-            prefs(f"{PACKAGE}_preferences", lambda root: all(pref_value(root, key) == "false" for key in parts),
-                  "Low-latency decoding was not on by default or did not turn its parts off")
-            screenshot("13-advanced-settings")
-            tap(decoding)
-            prefs(f"{PACKAGE}_preferences", lambda root: all(pref_value(root, key) == "true" for key in parts),
-                  "Low-latency decoding did not turn its parts back on")
             hints = "Phone performance hints"
             tap(hints, scroll=True)
             prefs(f"{PACKAGE}_preferences", lambda root: any(
@@ -1289,32 +1509,32 @@ def main():
                 "Phone performance hints could not be enabled")
             # Returning to the overview and reopening Advanced keeps the saved value.
             navigate_up()
+            expand_more_settings()
             find("Presets", scroll="up")
             tap("Advanced", scroll=True)
             find(hints, scroll=True)
             prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "checkbox_phone_performance_hints") == "true",
                   "Reopening Advanced changed a value")
-            find("Latency benchmark", scroll=True)
             navigate_up()
-            tap("Streaming", scroll="up")
-            overlay = "Show performance overlay"
+            expand_more_settings()
+            tap("Streaming", scroll=True)
+            overlay = "Performance overlay"
             tap(overlay, scroll=True)
+            # All overlay modes are available without a separate settings gate.
+            find("Compact")
+            find("Statistics")
+            find("Debug")
+            tap("Compact")
             screenshot("13-streaming-settings")
             prefs(f"{PACKAGE}_preferences", lambda root: any(
                 n.get("name") == "checkbox_enable_perf_overlay" and n.get("value") == "true" for n in root),
                 "Overlay preference was not enabled")
-            # All overlay modes are available without a separate settings gate.
-            tap("Performance overlay mode", scroll=True)
-            find("Compact")
-            find("Statistics")
-            find("Debug")
-            adb("shell", "input", "keyevent", "4")
-            find(overlay)
             adb("shell", "input", "keyevent", "3")
             adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/com.limelight.PcView")
             find(overlay)
             navigate_up()
-            tap("App")
+            tap("App", scroll="up")
+            expand_more_settings("App", "About")
             tap("About", scroll=True)
             screenshot("14-settings-about")
             summary = next((n.get("text", "") for n in tree().iter("node")
@@ -1323,8 +1543,8 @@ def main():
             assert f"Version {version}" in summary, "About entry does not show the installed app version"
             tap("android:id/button1")
             navigate_up()
-            tap("Controls")
-            tap("Controller buttons", scroll=True)
+            tap("Controller", scroll="up")
+            tap("Button remapping", scroll=True)
             find("Connect a controller, then tap “Map a button”.")
             tap("Map a button")
             find("Press the controller button to map. Back cancels.")
@@ -1337,15 +1557,17 @@ def main():
             prefs("ControllerButtonMaps", lambda root: any(n.text == "100:96" for n in root),
                   "Controller mapping was not saved")
             adb("shell", "input", "keyevent", "4")
-            find("Controller buttons")
+            find("Button remapping")
             navigate_up()
-            tap("App")
+            tap("App", scroll=True)
+            expand_more_settings("App", "Reset all settings")
             tap("Reset all settings", scroll=True)
             tap("android:id/button1")
             navigate_up()
-            find_text(r"^(\d+×\d+|\d+p) · \d+ FPS · \d+ Mbps · Automatic")
+            expand_more_settings()
+            find_text(r"^(\d+×\d+|\d+p) · \d+ FPS · \d+ Mbps · Automatic", scroll=True)
             prefs(f"{PACKAGE}_preferences", lambda root: pref_value(root, "list_resolution") == native and
-                  pref_value(root, "checkbox_network_priority") == "true",
+                  pref_value(root, "checkbox_phone_performance_hints") == "true",
                   "Reset did not return to native resolution with latency settings on")
             prefs(f"{PACKAGE}_preferences", lambda root: not any(
                 n.get("name") == "checkbox_enable_perf_overlay" and n.get("value") == "true" for n in root),
@@ -1360,7 +1582,7 @@ def main():
                     ("unknown-host", "# Nightjar game entry\n"
                      "[host_uuid] 00000000-0000-4000-8000-000000000007\n"
                      "[host_name] Unknown smoke PC\n[app_uuid] 00000000-0000-4000-8000-000000000008\n"
-                     "[app_name] Smoke game\n[app_id] 123\n", "PC not found", "18-frontend-unknown-host")):
+                     "[app_name] Smoke game\n[app_id] 123\n", "Shortcut out of date", "18-frontend-unknown-host")):
                 uri = frontend_entry(name, contents)
                 adb("shell", "input", "keyevent", "3")
                 find(f"{launcher.split('/')[0]}:id/workspace")

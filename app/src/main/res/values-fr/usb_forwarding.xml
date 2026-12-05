@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Rediriger les périphériques USB</string>
-    <string name="summary_usb_forwarding">Ajoute les périphériques USB au menu du stream : un périphérique branché sur cet appareil, comme une tablette graphique ou une clé de sécurité, fonctionne alors sur le PC. Nécessite un PC qui propose la redirection USB.</string>
+    <string name="title_usb_forwarding">Redirection USB</string>
+    <string name="summary_usb_forwarding">Transférez des périphériques USB branchés (tablettes graphiques, clés de sécurité…) vers le PC depuis le Centre de contrôle. Nécessite la prise en charge du PC.</string>
     <string name="stream_usb_devices">Périphériques USB</string>
     <string name="usb_forwarding_pick_title">Rediriger un périphérique USB</string>
+    <string name="usb_forwarding_auto_button">Automatique</string>
+    <string name="usb_forwarding_auto_title">Transférer dès qu\'il est branché</string>
     <string name="usb_forwarding_none">Aucun périphérique USB à rediriger. Les hubs et les manettes que cette app gère elle-même ne sont pas listés.</string>
     <string name="usb_forwarding_detach">Déconnecter %1$s</string>
     <string name="usb_forwarding_asking">Demande au PC de connecter %1$s…</string>

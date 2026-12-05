@@ -1,8 +1,8 @@
 //! The USB/IP server one forwarded device runs: the driver's import, then its submits and
 //! unlinks, answered as the device completes them.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use rubylight_protocol::usbip::{self as wire, Base, Header, IsoPacket};
 
@@ -150,6 +150,10 @@ impl From<std::io::Error> for ServeError {
 struct Shared {
     tunnel: Arc<dyn Tunnel>,
     state: Mutex<State>,
+    /// An answer left [`State::out`].
+    drained: Condvar,
+    /// An answer joined [`State::out`], or serving ended: wakes the writer.
+    queued: Condvar,
 }
 
 /// The transfers one device may have in flight. The driver queues a few per endpoint; one
@@ -158,11 +162,17 @@ pub(crate) const MAX_IN_FLIGHT: usize = 1024;
 /// The bytes those transfers may ask for together, each up to [`wire::MAX_TRANSFER`].
 pub(crate) const MAX_BUFFERED: u64 = 64 << 20;
 
+struct Pending {
+    id: u64,
+    bytes: u64,
+}
+
 #[derive(Default)]
 struct State {
     /// Submits the device has yet to complete, with the bytes each asked for; a completion for
     /// any other is dropped.
-    pending: HashMap<u32, u64>,
+    pending: HashMap<u32, Pending>,
+    next_id: u64,
     /// The sum of `pending`'s bytes.
     buffered: u64,
     /// A submit was refused for going past [`MAX_IN_FLIGHT`] or [`MAX_BUFFERED`]: said once.
@@ -171,6 +181,15 @@ struct State {
     closed: bool,
     /// What made a completion close the tunnel.
     failure: Option<ServeError>,
+    /// Answers waiting for the tunnel, in the order they go out. Only the writer thread
+    /// writes them, so a PC slow to read stops neither the serve loop nor a completion.
+    out: VecDeque<Vec<u8>>,
+    /// The bytes in `out`: they count against [`MAX_BUFFERED`] until the writer takes them.
+    /// Changed only together with `out`, so it never runs below zero.
+    out_bytes: u64,
+    /// The read loop waits in [`Shared::room`]: what tests wait for.
+    #[cfg(test)]
+    waiting_for_room: bool,
 }
 
 impl Shared {
@@ -180,11 +199,20 @@ impl Shared {
 }
 
 impl State {
-    /// Takes `seqnum` out of `pending`: whether it was there.
-    fn settle(&mut self, seqnum: u32) -> bool {
+    /// Takes `seqnum` out of `pending` (only if its submit `id` matches when given): whether it
+    /// was there.
+    fn settle(&mut self, seqnum: u32, id: Option<u64>) -> bool {
+        if let Some(expected) = id
+            && !self
+                .pending
+                .get(&seqnum)
+                .is_some_and(|pending| pending.id == expected)
+        {
+            return false;
+        }
         match self.pending.remove(&seqnum) {
-            Some(bytes) => {
-                self.buffered -= bytes;
+            Some(pending) => {
+                self.buffered -= pending.bytes;
                 true
             }
             None => false,
@@ -193,17 +221,77 @@ impl State {
 }
 
 impl Shared {
-    /// Ends serving with `error` unless it already ended; the read loop wakes and returns it.
+    /// Ends serving with `error` unless it already ended; the read loop wakes and returns it,
+    /// from a read or from waiting for room, and the writer stops.
     fn fail(&self, state: &mut State, error: ServeError) {
         if !state.closed && state.failure.is_none() {
             state.failure = Some(error);
         }
         self.tunnel.close();
+        self.drained.notify_all();
+        self.queued.notify_all();
+    }
+
+    /// Queues `message` after every answer queued before it, for the writer thread. Dropped
+    /// once serving ended or failed.
+    fn send(&self, mut state: MutexGuard<'_, State>, message: Vec<u8>) {
+        if state.closed || state.failure.is_some() {
+            return;
+        }
+        state.out_bytes += message.len() as u64;
+        state.out.push_back(message);
+        self.queued.notify_one();
+    }
+
+    /// The writer thread: writes the queued answers in order until serving ends or fails. A
+    /// failed write clears the queue, records the failure and closes the tunnel.
+    fn write_out(&self) {
+        let mut state = self.state();
+        loop {
+            if state.closed || state.failure.is_some() {
+                return;
+            }
+            let Some(message) = state.out.pop_front() else {
+                state = self.queued.wait(state).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            // Out of the count as it leaves the queue: once written, the PC may answer before
+            // this thread takes the lock again.
+            state.out_bytes -= message.len() as u64;
+            self.drained.notify_all();
+            drop(state);
+            let written = self.tunnel.write_all(&message);
+            state = self.state();
+            if let Err(e) = written {
+                state.out.clear();
+                state.out_bytes = 0;
+                self.fail(&mut state, ServeError::Io(e));
+                return;
+            }
+        }
+    }
+
+    /// Waits while [`MAX_IN_FLIGHT`] answers wait for the tunnel: a PC that sends without
+    /// reading is read no further until it takes some.
+    fn room<'a>(&self, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        while state.out.len() >= MAX_IN_FLIGHT && !state.closed && state.failure.is_none() {
+            #[cfg(test)]
+            {
+                state.waiting_for_room = true;
+            }
+            state = self.drained.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        #[cfg(test)]
+        {
+            state.waiting_for_room = false;
+        }
+        state
     }
 }
 
 /// What a completion must fit: the submit's direction, size and packets.
 struct Asked {
+    id: u64,
     seqnum: u32,
     direction: Direction,
     length: u32,
@@ -241,24 +329,23 @@ impl Drop for Completion {
 
 fn finish(shared: &Shared, asked: &Asked, reply: Reply) {
     let mut state = shared.state();
-    if state.closed || !state.settle(asked.seqnum) {
+    if state.closed || !state.settle(asked.seqnum, Some(asked.id)) {
         return;
     }
     let message = match ret_submit(asked, reply) {
         Ok(message) => message,
         Err(e) => return shared.fail(&mut state, ServeError::Device(e)),
     };
-    // Written under the lock, so an unlink's answer never overtakes it or goes out after it.
-    if let Err(e) = shared.tunnel.write_all(&message) {
-        shared.fail(&mut state, ServeError::Io(e));
-    }
+    // Queued under the lock it settled under, so an unlink's answer never overtakes it or goes
+    // out before it.
+    shared.send(state, message);
 }
 
 /// The `RET_SUBMIT` for `reply`, or why it does not fit the submit.
 fn ret_submit(asked: &Asked, mut reply: Reply) -> Result<Vec<u8>, String> {
     let seqnum = asked.seqnum;
-    if reply.status != 0 && reply.iso.is_empty() {
-        // A failure moves no data, and every packet fails with it.
+    if reply.status != 0 && reply.iso.is_empty() && !asked.iso.is_empty() {
+        // An isochronous failure with no per-packet statuses marks every packet failed.
         reply.data.clear();
         reply.sent = 0;
         reply.iso = asked
@@ -326,16 +413,26 @@ pub fn serve(tunnel: Arc<dyn Tunnel>, device: Arc<dyn UsbDevice>) -> Result<(), 
     let shared = Arc::new(Shared {
         tunnel: tunnel.clone(),
         state: Mutex::new(State::default()),
+        drained: Condvar::new(),
+        queued: Condvar::new(),
     });
-    let result = run(&shared, device.as_ref());
+    let mut writer = None;
+    let result = run(&shared, device.as_ref(), &mut writer);
     let failure = {
         let mut state = shared.state();
         state.closed = true;
         state.pending.clear();
         state.buffered = 0;
+        state.out.clear();
+        state.out_bytes = 0;
         state.failure.take()
     };
+    shared.queued.notify_all();
+    // Wakes a write the writer is blocked in, then waits for the writer to end.
     tunnel.close();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
     device.close();
     match failure {
         // A completion's failure is why the read broke.
@@ -390,7 +487,12 @@ fn pump(from: &dyn Tunnel, to: &dyn Tunnel) -> std::io::Result<()> {
     }
 }
 
-fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
+/// `writer` gets the writer thread once the import was answered; `serve` joins it.
+fn run(
+    shared: &Arc<Shared>,
+    device: &dyn UsbDevice,
+    writer: &mut Option<std::thread::JoinHandle<()>>,
+) -> Result<(), ServeError> {
     let tunnel = shared.tunnel.as_ref();
     let described = device.describe();
     let mut request = [0; wire::IMPORT_REQUEST_BYTES];
@@ -434,6 +536,13 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
     if let Some(peer) = peer {
         return relay(&shared.tunnel, peer);
     }
+    // From here on only this thread writes to the tunnel.
+    *writer = Some({
+        let shared = shared.clone();
+        std::thread::Builder::new()
+            .name("usb-serve-writer".into())
+            .spawn(move || shared.write_out())?
+    });
 
     loop {
         let mut head = [0; wire::HEADER_BYTES];
@@ -466,6 +575,11 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
                             "a submit of {length} bytes and {packets} packets"
                         ))
                     })?;
+                if endpoint == 0 && packets != 0 && packets != wire::NOT_ISO {
+                    return Err(ServeError::Protocol(format!(
+                        "isochronous packets ({packets}) on control endpoint 0"
+                    )));
+                }
                 let mut body = vec![0; payload];
                 if !read_whole(tunnel, &mut body)? && payload > 0 {
                     return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
@@ -474,13 +588,6 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
                     .ok_or_else(|| ServeError::Protocol("short packet descriptors".into()))?
                     .collect();
                 body.truncate(body.len() - iso.len() * wire::ISO_PACKET_BYTES);
-                let asked = Asked {
-                    seqnum: base.seqnum,
-                    direction,
-                    length,
-                    packets,
-                    iso: iso.clone(),
-                };
                 let bytes = u64::from(length);
                 let mut state = shared.state();
                 if state.pending.contains_key(&base.seqnum) {
@@ -489,15 +596,32 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
                         base.seqnum
                     )));
                 }
-                if state.pending.len() >= MAX_IN_FLIGHT || state.buffered + bytes > MAX_BUFFERED {
-                    // Refused as Linux refuses a submit it has no memory for. Answered under
+                let id = state.next_id;
+                state.next_id += 1;
+                let asked = Asked {
+                    id,
+                    seqnum: base.seqnum,
+                    direction,
+                    length,
+                    packets,
+                    iso: iso.clone(),
+                };
+                // Answers still waiting for the tunnel count as in flight.
+                if state.pending.len() + state.out.len() >= MAX_IN_FLIGHT
+                    || state.buffered + state.out_bytes + bytes > MAX_BUFFERED
+                {
+                    // Refused as Linux refuses a submit it has no memory for. Queued under
                     // the lock, like every completion.
                     let first = !std::mem::replace(&mut state.refused, true);
-                    let (count, buffered) = (state.pending.len(), state.buffered);
+                    // What the limits above counted: answers waiting for the tunnel too.
+                    let (count, buffered) = (
+                        state.pending.len() + state.out.len(),
+                        state.buffered + state.out_bytes,
+                    );
                     let answer = ret_submit(&asked, Reply::failed(wire::ENOMEM))
                         .map_err(ServeError::Device)?;
-                    tunnel.write_all(&answer)?;
-                    drop(state);
+                    let state = shared.room(state);
+                    shared.send(state, answer);
                     if first {
                         super::warn(&format!(
                             "USB {}: the host's driver has {count} transfers ({} KiB) in flight; \
@@ -510,7 +634,7 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
                     }
                     continue;
                 }
-                state.pending.insert(base.seqnum, bytes);
+                state.pending.insert(base.seqnum, Pending { id, bytes });
                 state.buffered += bytes;
                 drop(state);
                 let done = Completion {
@@ -535,7 +659,7 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
             }
             Some(Header::Unlink { base, unlink }) => {
                 // Out of `pending` first, so its completion, however close, is dropped.
-                let cancelled = shared.state().settle(unlink);
+                let cancelled = shared.state().settle(unlink, None);
                 // Stopped before it is answered, as Linux's own USB/IP host does: once the
                 // driver hears, the endpoint's next transfer gets what the device sends next,
                 // not the transfer it gave up on. Out of the lock, because stopping it may
@@ -551,10 +675,9 @@ fn run(shared: &Arc<Shared>, device: &dyn UsbDevice) -> Result<(), ServeError> {
                     },
                     status,
                 };
-                // Under the lock, like every completion, so the two never interleave.
-                let state = shared.state();
-                tunnel.write_all(&answer.encode())?;
-                drop(state);
+                // Queued like every completion, so the two never interleave.
+                let state = shared.room(shared.state());
+                shared.send(state, answer.encode().to_vec());
             }
             other => return Err(ServeError::Protocol(format!("the driver sent {other:?}"))),
         }

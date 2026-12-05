@@ -1,0 +1,754 @@
+//! Vulkan video against software decoding, through the presenter: FFmpeg decodes the fixtures on
+//! the offscreen "gpu" renderer's own Vulkan device (`crate::vulkan_video`), the presenter copies
+//! the picture's two planes on the GPU (`vulkan_video::Planes`) and draws them with the plane
+//! shader, and the result must match the software decoder's picture drawn the way the presenter
+//! draws it. These need a Vulkan device with video decoding (ANV only with `ANV_VIDEO_DECODE=1`) and
+//! SDL's offscreen video driver, so they are ignored; run them one at a time:
+//! `ANV_VIDEO_DECODE=1 cargo test -p nightjar-desktop -- --ignored --test-threads=1
+//! stream::vulkan_tests_unix`.
+
+use std::ptr;
+use std::sync::{Mutex, MutexGuard};
+
+use nightjar_core::sdp::{
+    VIDEO_FORMAT_H264_HIGH8_444, VIDEO_FORMAT_H265, VIDEO_FORMAT_H265_MAIN10,
+    VIDEO_FORMAT_H265_REXT8_444,
+};
+use nightjar_core::session::VideoSetup;
+use sdl3_sys::everything::*;
+
+use crate::media::{self, Codec, Hardware, Pictures, Received, VideoDecoder};
+use crate::stream::pipeline::Decoded;
+use crate::stream::present::VideoTexture;
+
+static GPU: Mutex<()> = Mutex::new(());
+
+fn gpu_lock() -> MutexGuard<'static, ()> {
+    GPU.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A hidden window with the "gpu" renderer on SDL's offscreen video driver, made as the client
+/// makes it for Vulkan video: with the video extensions and SDL's decode queues.
+struct Rig {
+    window: *mut SDL_Window,
+    renderer: *mut SDL_Renderer,
+}
+
+impl Rig {
+    fn new() -> Self {
+        // SAFETY: Plain SDL calls on objects made here.
+        unsafe {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, c"offscreen".as_ptr());
+            assert!(SDL_Init(SDL_INIT_VIDEO), "{}", crate::sdl::error());
+            let window = SDL_CreateWindow(c"Vulkan video".as_ptr(), 640, 360, SDL_WINDOW_HIDDEN);
+            let renderer = crate::sdl::create_renderer_for(window, true, false, true);
+            assert!(!renderer.is_null(), "{}", crate::sdl::error());
+            assert_eq!(
+                crate::sdl::renderer_name(renderer),
+                "gpu",
+                "Vulkan video needs the SDL GPU renderer"
+            );
+            Self { window, renderer }
+        }
+    }
+
+    /// The renderer's SDL GPU device, which FFmpeg decodes on.
+    fn device(&self) -> *mut std::ffi::c_void {
+        crate::sdl::renderer_pointer(self.renderer, SDL_PROP_RENDERER_GPU_DEVICE_POINTER)
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // SAFETY: Objects made in `new`.
+        unsafe {
+            SDL_DestroyRenderer(self.renderer);
+            SDL_DestroyWindow(self.window);
+            SDL_Quit();
+        }
+    }
+}
+
+struct Case {
+    name: &'static str,
+    codec: Codec,
+    bin: &'static [u8],
+    format: u32,
+    size: i32,
+    ten: bool,
+    chroma444: bool,
+}
+
+/// The 4:2:0 fixtures, 8- and 10-bit (128x128), and the lossless 4:4:4 ones (64x64), which a
+/// decoder without those profiles declines before FFmpeg opens.
+fn cases() -> [Case; 4] {
+    let c = |name, codec, bin, format, size, ten, chroma444| Case {
+        name,
+        codec,
+        bin,
+        format,
+        size,
+        ten,
+        chroma444,
+    };
+    [
+        c(
+            "HEVC 4:2:0 8-bit",
+            Codec::Hevc,
+            &include_bytes!("../../../../app/src/main/assets/packed444/hevc-8.bin")[..],
+            VIDEO_FORMAT_H265,
+            128,
+            false,
+            false,
+        ),
+        c(
+            "HEVC 4:2:0 10-bit",
+            Codec::Hevc,
+            &include_bytes!("../../../../app/src/main/assets/packed444/hevc-10.bin")[..],
+            VIDEO_FORMAT_H265_MAIN10,
+            128,
+            true,
+            false,
+        ),
+        c(
+            "H.264 4:4:4 8-bit",
+            Codec::H264,
+            &include_bytes!("../../tests/fixtures/h264-444-8.bin")[..],
+            VIDEO_FORMAT_H264_HIGH8_444,
+            64,
+            false,
+            true,
+        ),
+        c(
+            "HEVC 4:4:4 8-bit",
+            Codec::Hevc,
+            &include_bytes!("../../tests/fixtures/hevc-444-8.bin")[..],
+            VIDEO_FORMAT_H265_REXT8_444,
+            64,
+            false,
+            true,
+        ),
+    ]
+}
+
+/// The colour a picture is drawn in: its range, matrix and transfer (FFmpeg's values), set on the
+/// decoded frame as a stream's VUI would, and whether the presenter shows HDR.
+#[derive(Clone, Copy, Debug)]
+struct Look {
+    name: &'static str,
+    range: i32,
+    space: i32,
+    trc: i32,
+    hdr: bool,
+}
+
+const LIMITED: i32 = 1;
+const FULL: i32 = 2;
+const BT709: i32 = 1;
+const BT2020: i32 = 9;
+const HLG: i32 = 18;
+
+/// SDR in both ranges for every fixture, and for 10-bit pictures also BT.2020 HLG shown in an HDR
+/// stream. HDR10 (PQ) is not among them: the presenter refuses a PQ picture without an HDR
+/// output, which SDL's offscreen driver never has.
+fn looks(ten: bool) -> Vec<Look> {
+    let l = |name, range, space, trc, hdr| Look {
+        name,
+        range,
+        space,
+        trc,
+        hdr,
+    };
+    let mut looks = vec![
+        l("SDR limited", LIMITED, BT709, BT709, false),
+        l("SDR full", FULL, BT709, BT709, false),
+    ];
+    if ten {
+        looks.extend([
+            l("HLG limited", LIMITED, BT2020, HLG, true),
+            l("HLG full", FULL, BT2020, HLG, true),
+        ]);
+    }
+    looks
+}
+
+/// A decoder of `case` with `hardware` (required, so a decoder that would fall back to software
+/// says why instead) and its first picture, tagged with `look`. The decoder lives as long as the
+/// picture.
+fn decode(
+    case: &Case,
+    hardware: Hardware,
+    look: Look,
+) -> Result<(VideoDecoder, media::Frame), String> {
+    let pictures = Pictures {
+        ten_bit: case.ten,
+        chroma444: case.chroma444,
+        packed: false,
+        waiting: 0,
+        vaapi_node: media::VaapiNode::Default,
+        width: case.size.max(0) as u32,
+        height: case.size.max(0) as u32,
+        probe_only: false,
+    };
+    let mut decoder = match hardware {
+        Hardware::None => VideoDecoder::open(case.codec, hardware, 1, false)?,
+        hardware => VideoDecoder::open_for(case.codec, pictures, hardware, 1, true)?,
+    };
+    let status = decoder.send(case.bin, 0);
+    if status < 0 {
+        return Err(format!("the decoder rejected the fixture ({status})"));
+    }
+    let frame = match decoder.receive() {
+        Received::Frame(frame) => frame,
+        Received::None => return Err("the decoder made no picture of the fixture".into()),
+        Received::Error => return Err("the decoder failed on the fixture".into()),
+    };
+    tag(&frame, look);
+    Ok((decoder, frame))
+}
+
+fn tag(frame: &media::Frame, look: Look) {
+    // SAFETY: The live frame, owned by `frame`; only its colour fields change.
+    unsafe {
+        let raw = frame.raw_ptr().expect("test frame has AVFrame");
+        (*raw).color_range = look.range as _;
+        (*raw).colorspace = look.space as _;
+        (*raw).color_trc = look.trc as _;
+    }
+}
+
+fn decoded(frame: media::Frame, case: &Case) -> Decoded {
+    let setup = VideoSetup {
+        format: case.format,
+        width: case.size,
+        height: case.size,
+        fps: 60,
+        chroma_packing: 0,
+        logical_width: case.size,
+        logical_height: case.size,
+        color_space: 1,
+        color_range: 0,
+    };
+    Decoded {
+        picture: media::Picture::Frame(frame),
+        setup,
+        rtp: 0,
+        number: 0,
+        receive_us: 0,
+        enqueue_us: 0,
+        input_us: 0,
+        ready_us: 0,
+        host_latency: 0,
+        early: 0,
+        first_block_us: 0,
+        visible: None,
+    }
+}
+
+/// Uploads `decoded` the way the presenter does, draws its texture into an RGBA64F scRGB target
+/// of the picture's size, as the presenter draws it into the window, and reads that back as
+/// RGBA32F.
+fn present(rig: &Rig, texture: &mut VideoTexture, decoded: &Decoded) -> Vec<f32> {
+    assert!(
+        texture.upload(rig.renderer, decoded),
+        "upload failed: {:?} {}",
+        texture.failure,
+        crate::sdl::error()
+    );
+    let size = decoded.setup.width;
+    // SAFETY: The textures belong to the live renderer; the target and the surfaces are destroyed here.
+    unsafe {
+        let props = SDL_CreateProperties();
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER,
+            SDL_PIXELFORMAT_RGBA64_FLOAT.0 as i64,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER,
+            SDL_TEXTUREACCESS_TARGET.0 as i64,
+        );
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER,
+            SDL_COLORSPACE_SRGB_LINEAR.0 as i64,
+        );
+        SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, i64::from(size));
+        SDL_SetNumberProperty(
+            props,
+            SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER,
+            i64::from(size),
+        );
+        let target = SDL_CreateTextureWithProperties(rig.renderer, props);
+        SDL_DestroyProperties(props);
+        assert!(!target.is_null(), "{}", crate::sdl::error());
+        assert!(
+            SDL_SetRenderTarget(rig.renderer, target),
+            "{}",
+            crate::sdl::error()
+        );
+        assert!(
+            SDL_RenderTexture(rig.renderer, texture.texture, ptr::null(), ptr::null()),
+            "{}",
+            crate::sdl::error()
+        );
+        let readback = SDL_RenderReadPixels(rig.renderer, ptr::null());
+        assert!(!readback.is_null(), "{}", crate::sdl::error());
+        let pixels = SDL_ConvertSurface(readback, SDL_PIXELFORMAT_RGBA128_FLOAT);
+        SDL_DestroySurface(readback);
+        assert!(!pixels.is_null());
+        let mut out = Vec::new();
+        for y in 0..(*pixels).h as usize {
+            let row = std::slice::from_raw_parts(
+                ((*pixels).pixels as *const u8)
+                    .add(y * (*pixels).pitch as usize)
+                    .cast::<f32>(),
+                (*pixels).w as usize * 4,
+            );
+            out.extend_from_slice(row);
+        }
+        SDL_DestroySurface(pixels);
+        SDL_SetRenderTarget(rig.renderer, ptr::null_mut());
+        SDL_DestroyTexture(target);
+        out
+    }
+}
+
+/// The sRGB encoding of a linear value: what an 8-bit display code is made of.
+fn encode_sdr(linear: f32) -> f32 {
+    let v = linear.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The PQ encoding of a linear scRGB value (1.0 = 80 nits), what an HDR10 display code is made of.
+fn encode_pq(linear: f32) -> f32 {
+    let (m1, m2, c1, c2, c3) = (0.159_301_76, 78.843_75, 0.835_937_5, 18.851_563, 18.6875);
+    let y = (f64::from(linear) * 80.0 / 10_000.0)
+        .clamp(0.0, 1.0)
+        .powf(m1);
+    ((c1 + c2 * y) / (1.0 + c3 * y)).powf(m2) as f32
+}
+
+/// The most the Vulkan picture may differ from the software one, as (largest, root-mean-square) of
+/// encoded RGB: the PyroWave GPU path's bounds (`pyrowave/gpu_tests_unix.rs`).
+fn bounds(ten: bool) -> (f32, f64) {
+    if ten {
+        (1.0 / 255.0, 0.001)
+    } else {
+        (2.5 / 255.0, 0.0025)
+    }
+}
+
+/// The most the Vulkan picture may be brighter or darker than the software one on average.
+const MEAN_LIMIT: f64 = 0.25 / 255.0;
+
+/// Largest, root-mean-square and signed mean (Vulkan minus software) difference of the colour
+/// channels, as encoded 0..1 values (PQ for an HDR picture, else sRGB).
+fn compare(software: &[f32], vulkan: &[f32], hdr: bool) -> (f32, f64, f64) {
+    assert_eq!(software.len(), vulkan.len());
+    let encode = if hdr { encode_pq } else { encode_sdr };
+    let (mut max, mut squares, mut sum, mut n) = (0.0f32, 0.0f64, 0.0f64, 0usize);
+    for (s, v) in software.chunks(4).zip(vulkan.chunks(4)) {
+        for k in 0..3 {
+            let signed = encode(v[k]) - encode(s[k]);
+            max = max.max(signed.abs());
+            squares += f64::from(signed).powi(2);
+            sum += f64::from(signed);
+            n += 1;
+        }
+    }
+    (max, (squares / n as f64).sqrt(), sum / n as f64)
+}
+
+/// The picture of `case` in `look`, decoded with `hardware` and drawn by a new texture.
+fn picture(rig: &Rig, case: &Case, hardware: Hardware, look: Look) -> Result<Vec<f32>, String> {
+    let (_decoder, frame) = decode(case, hardware, look)?;
+    let kind = frame.info().kind;
+    let vulkan = matches!(hardware, Hardware::Vulkan(_));
+    assert!(
+        !vulkan || matches!(kind, media::FRAME_VULKAN | media::FRAME_VULKAN444),
+        "{}: FFmpeg decoded the fixture in software (frame kind {kind}), not with Vulkan video",
+        case.name
+    );
+    if vulkan {
+        use crate::media::ffi::*;
+        let expected = match (case.ten, case.chroma444) {
+            (false, false) => AV_PIX_FMT_NV12,
+            (true, false) => AV_PIX_FMT_P010LE,
+            (false, true) => AV_PIX_FMT_NV24,
+            (true, true) => AV_PIX_FMT_P410LE,
+        };
+        // SAFETY: The live Vulkan frame.
+        let format = unsafe { crate::vulkan_video::sw_format(frame.raw_ptr().expect("test frame has AVFrame")) };
+        assert_eq!(
+            format, expected,
+            "{}: the frames context is not in the two-plane format the device was checked for",
+            case.name
+        );
+    }
+    let mut texture = VideoTexture::default();
+    texture.set_hdr_mode(look.hdr, None);
+    Ok(present(rig, &mut texture, &decoded(frame, case)))
+}
+
+/// Whether Vulkan video declined `case` before FFmpeg opened because the device lacks its profile
+/// or picture format (`vulkan_video::check_profile`), the one reason a case may not run.
+fn declined(error: &str) -> bool {
+    error.contains("the renderer's Vulkan device does not decode")
+        || error.contains("the renderer's Vulkan device lists no picture formats")
+        || error.contains("the renderer's Vulkan device decodes")
+}
+
+#[test]
+#[ignore = "needs a Vulkan device with video decoding and SDL's offscreen driver"]
+fn the_vulkan_picture_matches_the_software_picture_on_the_fixtures() {
+    let _lock = gpu_lock();
+    let rig = Rig::new();
+    let mut ran = Vec::new();
+    for case in cases() {
+        let mut previous: Option<Vec<f32>> = None;
+        for look in looks(case.ten) {
+            let vulkan = match picture(&rig, &case, Hardware::Vulkan(rig.device()), look) {
+                Ok(vulkan) => vulkan,
+                Err(error) if case.chroma444 && declined(&error) => {
+                    println!(
+                        "{}: not run, Vulkan video declines it on this device: {error}",
+                        case.name
+                    );
+                    break;
+                }
+                Err(error) => panic!("{} {}: Vulkan video: {error}", case.name, look.name),
+            };
+            let software = picture(&rig, &case, Hardware::None, look)
+                .unwrap_or_else(|e| panic!("{} {}: software: {e}", case.name, look.name));
+            // Each look must draw the fixture differently, or the comparison would not test it.
+            if let Some(previous) = &previous {
+                let (change, _, _) = compare(previous, &software, false);
+                assert!(
+                    change > 4.0 / 255.0,
+                    "{} {}: the software picture is the previous look's ({change})",
+                    case.name,
+                    look.name
+                );
+            }
+            let (max, rms, mean) = compare(&software, &vulkan, look.hdr);
+            println!("{} {}: max {max:.5} ({:.2} codes), rms {rms:.6}, mean {mean:+.2e} (encoded RGB, Vulkan against software)", case.name, look.name, max * 255.0);
+            let (limit, rms_limit) = bounds(case.ten);
+            assert!(max < limit && rms < rms_limit, "{} {}: the Vulkan picture differs from the software picture: max {max} (limit {limit}), rms {rms} (limit {rms_limit})", case.name, look.name);
+            assert!(mean.abs() < MEAN_LIMIT, "{} {}: the Vulkan picture is {mean:+.2e} off the software picture on average (limit {MEAN_LIMIT:.2e})", case.name, look.name);
+            ran.push(format!("{} {}", case.name, look.name));
+            previous = Some(software);
+        }
+    }
+    println!("ran: {}", ran.join(", "));
+    assert!(
+        ran.iter().any(|run| run.starts_with("HEVC 4:2:0 8-bit"))
+            && ran.iter().any(|run| run.starts_with("HEVC 4:2:0 10-bit")),
+        "the 4:2:0 fixtures must run"
+    );
+}
+
+/// The packed 8-bit HEVC fixture (128x128, 128x64 shown) decoded by VAAPI, mapped into the
+/// renderer's Vulkan device when `map`, else in memory; the decoder lives as long as the picture.
+fn packed_picture(rig: &Rig, map: bool) -> Result<(VideoDecoder, media::Frame), String> {
+    let vaapi_node = if map { media::vaapi_node(Hardware::Auto(rig.device(), None)) } else { media::VaapiNode::Default };
+    let pictures = Pictures { ten_bit: false, chroma444: false, packed: true, waiting: 0, vaapi_node, width: 128, height: 128, probe_only: false };
+    let mut decoder = VideoDecoder::open_for(Codec::Hevc, pictures, Hardware::Vaapi, 1, true)?;
+    if map && !decoder.map_to_vulkan(rig.device()) {
+        return Err("VAAPI pictures are not mapped into Vulkan on this device".into());
+    }
+    let status = decoder.send(include_bytes!("../../../../app/src/main/assets/packed444/hevc-8.bin"), 0);
+    if status < 0 {
+        return Err(format!("the decoder rejected the fixture ({status})"));
+    }
+    match decoder.receive() {
+        Received::Frame(frame) => Ok((decoder, frame)),
+        _ => Err("the decoder made no picture of the fixture".into()),
+    }
+}
+
+fn packed_decoded(frame: media::Frame) -> Decoded {
+    let mut decoded = decoded(frame, &cases()[0]);
+    decoded.setup = VideoSetup { format: VIDEO_FORMAT_H265, chroma_packing: 2, logical_width: 128, logical_height: 64, ..decoded.setup };
+    decoded
+}
+
+/// #80: packed 4:4:4 pictures, mapped from VAAPI or decoded by Vulkan video, are rebuilt from
+/// their planes, in the probe (which checks every pixel of the fixtures) and in the presenter
+/// (which draws the memory path's picture from them).
+#[test]
+#[ignore = "needs a Vulkan device with video decoding and SDL's offscreen driver"]
+fn packed_pictures_are_rebuilt_from_their_vulkan_planes() {
+    let _lock = gpu_lock();
+    let rig = Rig::new();
+    // The probe's VAAPI pictures are mapped, so its pixel check is the planes path's.
+    let (_decoder, mapped) = packed_picture(&rig, true).unwrap_or_else(|e| panic!("mapped VAAPI: {e}"));
+    assert_eq!(mapped.info().kind, media::FRAME_VULKAN, "a mapped packed picture is a Vulkan image");
+    for hardware in [Hardware::Auto(rig.device(), None), Hardware::Vulkan(rig.device())] {
+        let modes = crate::stream::packed444::probe(rig.renderer, hardware);
+        println!("{hardware:?}: {modes:?}");
+        let modes = match modes {
+            Ok(modes) => modes,
+            Err(error) if matches!(hardware, Hardware::Vulkan(_)) && declined(&error) => {
+                println!("Vulkan video: not run, it declines the fixtures on this device: {error}");
+                continue;
+            }
+            Err(error) => panic!("{hardware:?}: {error}"),
+        };
+        assert!(modes & 0b11 == 0b11, "{hardware:?}: HEVC 8- and 10-bit must rebuild ({modes:#06b})");
+    }
+    let mut planes = VideoTexture::default();
+    let from_planes = present(&rig, &mut planes, &packed_decoded(mapped));
+    assert!(planes.packed_from_planes(), "the presenter rebuilt the mapped picture from its planes");
+    let (_memory_decoder, memory) = packed_picture(&rig, false).unwrap_or_else(|e| panic!("VAAPI in memory: {e}"));
+    assert_ne!(memory.info().kind, media::FRAME_VULKAN);
+    let mut copied = VideoTexture::default();
+    let from_memory = present(&rig, &mut copied, &packed_decoded(memory));
+    assert!(!copied.packed_from_planes());
+    let (max, rms, _) = compare(&from_memory, &from_planes, false);
+    println!("packed planes against memory: max {max:.5}, rms {rms:.6}");
+    assert!(max < 1.0 / 255.0, "the planes picture differs from the memory one: max {max}, rms {rms}");
+}
+
+/// More pictures than the planes' copy slots, from one decoder into one texture as in a stream:
+/// each copy waits for its picture's decode and the slot it reuses, so every picture stays the
+/// software one.
+#[test]
+#[ignore = "needs a Vulkan device with video decoding and SDL's offscreen driver"]
+fn a_sequence_of_vulkan_pictures_reuses_the_copy_slots_and_stays_the_software_picture() {
+    let _lock = gpu_lock();
+    let rig = Rig::new();
+    for case in &cases()[..2] {
+        let look = looks(case.ten)[0];
+        let software =
+            picture(&rig, case, Hardware::None, look).unwrap_or_else(|e| panic!("software: {e}"));
+        let (mut decoder, first) = decode(case, Hardware::Vulkan(rig.device()), look)
+            .unwrap_or_else(|e| panic!("{}: Vulkan video: {e}", case.name));
+        let mut texture = VideoTexture::default();
+        texture.set_hdr_mode(look.hdr, None);
+        let mut frame = Some(first);
+        for round in 0..8 {
+            let frame = match frame.take() {
+                Some(frame) => frame,
+                None => {
+                    assert!(
+                        decoder.send(case.bin, round) >= 0,
+                        "{} picture {round}: the decoder rejected the fixture",
+                        case.name
+                    );
+                    let Received::Frame(frame) = decoder.receive() else {
+                        panic!("{} picture {round}: no picture", case.name)
+                    };
+                    tag(&frame, look);
+                    frame
+                }
+            };
+            let (max, rms, mean) = compare(
+                &software,
+                &present(&rig, &mut texture, &decoded(frame, case)),
+                false,
+            );
+            let (limit, rms_limit) = bounds(case.ten);
+            assert!(
+                max < limit && rms < rms_limit && mean.abs() < MEAN_LIMIT,
+                "{} picture {round}: max {max}, rms {rms}, mean {mean:+.2e}",
+                case.name
+            );
+        }
+        println!(
+            "{}: 8 pictures in a row match the software picture",
+            case.name
+        );
+    }
+}
+
+/// A VAAPI decoder of `case` whose pictures are mapped into the renderer's Vulkan device
+/// (`vulkan_video::VaapiMap`), and its first picture, tagged with `look`.
+#[cfg(target_os = "linux")]
+fn mapped_vaapi(rig: &Rig, case: &Case, look: Look) -> Result<(VideoDecoder, media::Frame), String> {
+    let vaapi_node = media::vaapi_node(Hardware::Auto(rig.device(), None));
+    let pictures = Pictures { ten_bit: case.ten, chroma444: false, packed: false, waiting: 0, vaapi_node, width: case.size.max(0) as u32, height: case.size.max(0) as u32, probe_only: false };
+    let mut decoder = VideoDecoder::open_for(case.codec, pictures, Hardware::Vaapi, 1, true)?;
+    if !decoder.map_to_vulkan(rig.device()) {
+        return Err("VAAPI pictures are not mapped into Vulkan on this device".into());
+    }
+    let status = decoder.send(case.bin, 0);
+    if status < 0 {
+        return Err(format!("the decoder rejected the fixture ({status})"));
+    }
+    let Received::Frame(frame) = decoder.receive() else {
+        return Err("the decoder made no picture of the fixture".into());
+    };
+    tag(&frame, look);
+    Ok((decoder, frame))
+}
+
+/// More mapped VAAPI pictures than the decoder's pool has surfaces, from one decoder through one
+/// texture as in a stream: each surface's DMA-BUFs are imported into Vulkan once and kept, its
+/// later pictures copied from the kept images (acquired from VA-API and released back to it each
+/// time), and every picture stays the software one. Needs a VAAPI GPU that is the renderer's
+/// Vulkan device (the NUC's Intel iHD, an AMD GPU with radeonsi) and SDL's offscreen driver, and
+/// the cache on (no `NIGHTJAR_DMABUF_CACHE=0`):
+/// `cargo test -p nightjar-desktop -- --ignored --test-threads=1 mapped_vaapi_pictures`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a VAAPI GPU that is the renderer's Vulkan device, and SDL's offscreen driver"]
+fn a_sequence_of_mapped_vaapi_pictures_reuses_each_surfaces_import_and_stays_the_software_picture() {
+    const PICTURES: usize = 64;
+    assert!(crate::dmabuf::caching(), "{}=0 switches the per-surface imports off", crate::dmabuf::CACHE_ENVIRONMENT);
+    let _lock = gpu_lock();
+    let rig = Rig::new();
+    for case in &cases()[..2] {
+        let look = looks(case.ten)[0];
+        let software =
+            picture(&rig, case, Hardware::None, look).unwrap_or_else(|e| panic!("software: {e}"));
+        let (mapped_before, cached_before) = crate::vulkan_video::mapped_pictures();
+        let (mut decoder, first) =
+            mapped_vaapi(&rig, case, look).unwrap_or_else(|e| panic!("{}: mapped VAAPI: {e}", case.name));
+        let mut texture = VideoTexture::default();
+        texture.set_hdr_mode(look.hdr, None);
+        let mut frame = Some(first);
+        for round in 0..PICTURES {
+            let frame = match frame.take() {
+                Some(frame) => frame,
+                None => {
+                    assert!(
+                        decoder.send(case.bin, round as _) >= 0,
+                        "{} picture {round}: the decoder rejected the fixture",
+                        case.name
+                    );
+                    let Received::Frame(frame) = decoder.receive() else {
+                        panic!("{} picture {round}: no picture", case.name)
+                    };
+                    tag(&frame, look);
+                    frame
+                }
+            };
+            assert_eq!(
+                frame.info().kind,
+                media::FRAME_VULKAN,
+                "{} picture {round}: not a mapped Vulkan picture (the map failed and went through memory)",
+                case.name
+            );
+            let (max, rms, mean) = compare(
+                &software,
+                &present(&rig, &mut texture, &decoded(frame, case)),
+                false,
+            );
+            let (limit, rms_limit) = bounds(case.ten);
+            assert!(
+                max < limit && rms < rms_limit && mean.abs() < MEAN_LIMIT,
+                "{} picture {round}: max {max}, rms {rms}, mean {mean:+.2e}",
+                case.name
+            );
+        }
+        assert!(decoder.vulkan_mapped(), "{}: the decoder stopped mapping its pictures", case.name);
+        let (mapped_after, cached_after) = crate::vulkan_video::mapped_pictures();
+        let (mapped, cached) = (mapped_after - mapped_before, cached_after - cached_before);
+        println!(
+            "{}: {PICTURES} mapped pictures match the software picture, {cached} of {mapped} from the per-surface cache",
+            case.name
+        );
+        assert_eq!(mapped, PICTURES as u64, "{}: every picture was mapped", case.name);
+        assert!(cached < mapped, "{}: the first picture of a surface is imported", case.name);
+        assert!(
+            cached * 2 > mapped,
+            "{}: only {cached} of {mapped} pictures came from the per-surface cache (a fallback to FFmpeg's mapping is in the log)",
+            case.name
+        );
+    }
+}
+
+/// Decoding on its own thread while the presenter's thread waits for the whole device over and over,
+/// as `SDL_WaitForGPUIdle` and swapchain rebuilds do, and rebuilds the presenter now and then (a
+/// resize or display change; dropping `Planes` waits for the device too): `vkDeviceWaitIdle`
+/// needs every queue left alone, so FFmpeg submits to its decode queue only under SDL's queue lock.
+/// Run it under `VK_LAYER_KHRONOS_validation`: a THREADING ERROR there, a submit during the wait,
+/// is the failure (the layer's limit of 10 with the decode queue under a lock of its own).
+#[test]
+#[ignore = "needs a Vulkan device with video decoding and SDL's offscreen driver"]
+fn decoding_while_the_presenter_waits_for_the_device_keeps_every_queue_under_sdls_lock() {
+    const PICTURES: i64 = 120;
+    let _lock = gpu_lock();
+    let rig = Rig::new();
+    let case = &cases()[0];
+    let look = looks(case.ten)[0];
+    let software =
+        picture(&rig, case, Hardware::None, look).unwrap_or_else(|e| panic!("software: {e}"));
+    let gpu: *mut SDL_GPUDevice = rig.device().cast();
+    // Opened before the waits start: the validation layer miscounts a queue FFmpeg fetches while a
+    // device wait runs (`vkGetDeviceQueue` needs no lock) and then reports each later use of it.
+    let (mut decoder, first) = decode(case, Hardware::Vulkan(rig.device()), look)
+        .unwrap_or_else(|e| panic!("{}: Vulkan video: {e}", case.name));
+    let (sender, pictures) = std::sync::mpsc::channel();
+    let (decoded_count, shown, waits) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut frame = first;
+            for number in 1..PICTURES {
+                if sender.send(frame).is_err() {
+                    return;
+                }
+                assert!(
+                    decoder.send(case.bin, number) >= 0,
+                    "picture {number}: the decoder rejected the fixture"
+                );
+                let Received::Frame(next) = decoder.receive() else {
+                    panic!("picture {number}: no picture")
+                };
+                tag(&next, look);
+                frame = next;
+            }
+            let _ = sender.send(frame);
+        });
+        let (mut decoded_count, mut shown, mut waits) = (0, 0, 0);
+        loop {
+            // SAFETY: The renderer's live device.
+            assert!(
+                unsafe { SDL_WaitForGPUIdle(gpu) },
+                "{}",
+                crate::sdl::error()
+            );
+            waits += 1;
+            match pictures.try_recv() {
+                Ok(frame) => {
+                    let kind = frame.info().kind;
+                    assert_eq!(
+                        kind,
+                        media::FRAME_VULKAN,
+                        "picture {decoded_count} is not a Vulkan picture"
+                    );
+                    decoded_count += 1;
+                    // Every eighth picture through a new texture, as a rebuilt presenter makes; the
+                    // old one's planes wait for the device when it drops.
+                    if decoded_count % 8 == 1 {
+                        let mut texture = VideoTexture::default();
+                        let (max, rms, _) = compare(
+                            &software,
+                            &present(&rig, &mut texture, &decoded(frame, case)),
+                            false,
+                        );
+                        let (limit, rms_limit) = bounds(case.ten);
+                        assert!(
+                            max < limit && rms < rms_limit,
+                            "picture {decoded_count}: max {max}, rms {rms}"
+                        );
+                        shown += 1;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        (decoded_count, shown, waits)
+    });
+    println!("{}: {decoded_count} pictures decoded, {shown} shown by rebuilt presenters, {waits} device waits meanwhile", case.name);
+    assert_eq!(
+        decoded_count, PICTURES as usize,
+        "the decoding thread stopped early"
+    );
+}

@@ -69,7 +69,9 @@ public class ShellIntentCompatibilityTest {
     private void cacheALibrary() throws Exception {
         File directory = new File(context.getFilesDir(), "console-library");
         assertTrue(directory.isDirectory() || directory.mkdirs());
-        assertTrue(new File(directory, "tower.json").createNewFile());
+        java.nio.file.Files.write(new File(directory, "tower.json").toPath(),
+                "{\"fetched_ms\":1,\"library\":{\"revision\":\"r1\",\"games\":[{\"install_id\":\"i1\",\"app_id\":1,\"title\":\"Portal\"}]}}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private List<String> resolve(Intent intent) {
@@ -136,6 +138,50 @@ public class ShellIntentCompatibilityTest {
             assertTrue(controller.get().isFinishing());
         } finally {
             controller.destroy();
+        }
+    }
+
+    /** Home that counts its update checks instead of asking GitHub. */
+    public static class CountingHome extends com.limelight.console.HomeShellTest.Home {
+        int checks;
+
+        @Override protected void checkForUpdates() {
+            checks++;
+        }
+    }
+
+    /**
+     * Home looks for app updates however it was opened: as the launch screen, after pairing, or in a task brought
+     * back, no PC list is in front to do it.
+     */
+    @Test
+    public void homeLooksForAppUpdatesHoweverItWasOpened() throws Exception {
+        cacheALibrary();
+        ActivityController<PcViewLifecycleTest.Library> controller =
+                Robolectric.buildActivity(PcViewLifecycleTest.Library.class, new Intent(Intent.ACTION_MAIN)).create();
+        Intent forwarded;
+        try {
+            forwarded = shadowOf(controller.get()).getNextStartedActivity();
+        } finally {
+            controller.destroy();
+        }
+
+        ActivityController<CountingHome> launched =
+                Robolectric.buildActivity(CountingHome.class, new Intent(forwarded).setClass(context, CountingHome.class)).setup();
+        try {
+            assertEquals(1, launched.get().checks);
+            // On each return, as the PC list does; the check itself runs at most every 12 hours.
+            launched.pause().resume();
+            assertEquals(2, launched.get().checks);
+        } finally {
+            launched.pause().stop().destroy();
+        }
+
+        ActivityController<CountingHome> other = Robolectric.buildActivity(CountingHome.class).setup();
+        try {
+            assertEquals(1, other.get().checks);
+        } finally {
+            other.pause().stop().destroy();
         }
     }
 

@@ -1,0 +1,3 @@
+• Fixed a crash starting AV1 Dolby Vision streams on Android when the DV decoder fails on the first frame; falls back to AV1 HDR10.
+• Auto-forwarded USB controllers (like the Steam Controller 2026 puck) are no longer claimed by the built-in USB driver before forwarding attaches, with USB diagnostics added to problem reports.
+• Stopped refresh-rate recovery from fighting 60 Hz step-downs on 60 fps streams or keeping an ineffective heartbeat running when the OS locks to 60 Hz.

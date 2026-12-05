@@ -595,7 +595,7 @@ fn one_window_off_leaves_a_learned_trim_alone() {
     let drift = lock.drift_ns.expect("a measured drift");
     // One window half a refresh off: the trim and the drift stay through it and the window
     // after (which jumps back from it), and the one after that goes on from them.
-    lock.on_report(&report(1 - SIXTY / 2));
+    lock.on_report(&report(PhaseLock::DEFAULT_MARGIN_NS + 1_000_000 - SIXTY / 2 - 1));
     assert_eq!((lock.trim_ns, lock.drift_ns), (learned, Some(drift)));
     lock.on_report(&report(PhaseLock::DEFAULT_MARGIN_NS + 1_000_000));
     assert_eq!((lock.trim_ns, lock.drift_ns), (learned, Some(drift)));
@@ -626,4 +626,245 @@ fn the_extra_room_keeps_a_wide_cluster_inside_half_a_refresh() {
     let paced = window.report_over(10, 500_000_000).unwrap();
     assert!(plain.spread_ns >= 7_000_000);
     assert_eq!(paced.lead_ns, plain.lead_ns);
+}
+
+/// Simulates a 1:1 high-refresh display (240, 360, or 480 Hz) reporting over every 0.5 s via
+/// `SlackWindow::report_over`, returning `(settled_slacks, final_trim_ns, mean_settled_interval)`.
+fn simulate_high_hz(hz: i64, ppm: i64, jitter_ns: i64, seconds: i64, latch_phase_ns: i64) -> (Vec<i64>, i64, i64) {
+    let period = 1_000_000_000 / hz;
+    let window_frames = (hz / 2) as usize;
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ hz as u64);
+    let mut lock = PhaseLock::default();
+    let mut window = SlackWindow::default();
+    let latency_ns = 10_000_000;
+    let mut host_time: i64 = 0;
+    let mut in_flight: Vec<(usize, Report)> = Vec::new();
+    let total_frames = (seconds * hz) as usize;
+    let settle_after = (10 * hz) as usize;
+    let mut settled = Vec::new();
+    let mut interval_sum: i64 = 0;
+    let mut interval_count: i64 = 0;
+    for frame in 0..total_frames {
+        let capture = host_time + host_time * ppm / 1_000_000;
+        let ready = capture + latency_ns + rng.jitter(jitter_ns);
+        let slack = (latch_phase_ns - ready).rem_euclid(period);
+        if frame >= settle_after {
+            settled.push(slack);
+        }
+        window.push(slack, period);
+        if window.len() == window_frames {
+            let report = window.report_over(10, window_frames as i64 * period).unwrap();
+            assert!(Report::decode(&report.encode()).is_some(), "{hz} Hz report must be valid");
+            in_flight.push((frame + 5, report));
+        }
+        while let Some(&(due, report)) = in_flight.first() {
+            if due > frame {
+                break;
+            }
+            in_flight.remove(0);
+            lock.on_report(&report);
+        }
+        let interval = lock.next_interval_ns(period);
+        if frame >= settle_after {
+            interval_sum += interval;
+            interval_count += 1;
+        }
+        host_time += interval;
+    }
+    (settled, lock.trim_ns, interval_sum / interval_count)
+}
+
+#[test]
+fn high_refresh_displays_converge_cleanly_without_spinning() {
+    // 240 Hz (4.17 ms), 360 Hz (2.78 ms), and 480 Hz (2.08 ms): target caps at period/3 so
+    // >333 Hz displays never saturate trim_ns at -period/100 (-1% continuous spin).
+    for (hz, jitter_ns) in [(240, 150_000), (360, 100_000), (480, 80_000)] {
+        let period = 1_000_000_000 / hz;
+        for ppm in [0, 167, -167] {
+            let (mut settled, trim_ns, mean_interval) =
+                simulate_high_hz(hz, ppm, jitter_ns, 30, period / 2);
+            let expected_trim = -period * ppm / 1_000_000;
+            // Must track clock drift closely instead of pegging at -period / 100.
+            assert!(
+                trim_ns.abs() < period / 200,
+                "{hz} Hz ppm {ppm}: trim_ns {trim_ns} spun toward -1% limit (-{})",
+                period / 100
+            );
+            assert!(
+                (trim_ns - expected_trim).abs() < 5_000,
+                "{hz} Hz ppm {ppm}: trim_ns {trim_ns} vs expected {expected_trim}"
+            );
+            assert!(
+                (mean_interval - (period + expected_trim)).abs() < 5_000,
+                "{hz} Hz ppm {ppm}: mean interval {mean_interval} vs {}",
+                period + expected_trim
+            );
+            let low = percentile(&mut settled, 1);
+            let high = percentile(&mut settled, 99);
+            let target = period / 3;
+            assert!(
+                low > 0 && high < period * 2 / 3,
+                "{hz} Hz ppm {ppm}: slack {low}..{high} did not stay locked before latch (target {target})"
+            );
+        }
+    }
+}
+
+#[test]
+fn circular_wrap_keeps_early_jitter_at_240hz_stable() {
+    // At 240 Hz (period = 4.167 ms, period/2 = 2.083 ms), an early frame arriving 2.3 ms before
+    // latch wraps in SlackWindow::report to lead_ns = -1.867 ms. Circular error computation must
+    // see it as +0.91 ms early (positive error -> gently pull later) instead of flipping sign into
+    // an aggressive negative pull-earlier kick.
+    const P240: i64 = 4_166_667;
+    let target = P240 / 3; // 1_388_889 ns
+    let mut lock = PhaseLock::default();
+    let report = |lead_ns: i64, spread_ns: u32| Report {
+        frames: 120,
+        period_ns: P240 as u32,
+        lead_ns: lead_ns as i32,
+        spread_ns,
+    };
+
+    // Start locked cleanly at target.
+    lock.on_report(&report(target, 200_000));
+    assert_eq!((lock.pending_ns, lock.trim_ns), (0, 0));
+
+    // Early arrival at 2.3 ms before latch -> wrapped lead_ns = 2_300_000 - P240 = -1_866_667.
+    let wrapped_early = 2_300_000 - P240;
+    lock.on_report(&report(wrapped_early, 200_000));
+    let expected_error = 2_300_000 - target; // +911_111 ns (early, NOT late!)
+    assert_eq!(lock.error_ns, expected_error);
+    assert!(
+        lock.pending_ns > 0 && lock.pending_ns == expected_error / 2,
+        "early arrival past period/2 must pull later (+), got pending_ns={}",
+        lock.pending_ns
+    );
+    assert!(lock.trim_ns >= 0, "early arrival must not push trim negative: {}", lock.trim_ns);
+
+    // Sustained early jitter at 240 Hz (up to +/-1.2 ms around target, crossing period/2 = 2.08 ms)
+    // must remain stably locked with zero sign-flip spin.
+    let mut lock = PhaseLock::default();
+    let mut window = SlackWindow::default();
+    let mut host_time: i64 = 0;
+    let mut rng = Rng(0x1234_5678_9abc_def0);
+    let mut in_flight: Vec<(usize, Report)> = Vec::new();
+    let mut settled = Vec::new();
+    for frame in 0..240 * 30 {
+        // Inject periodic early bursts (1.0 ms early) on top of normal jitter.
+        let burst = if (frame / 120) % 5 == 2 { -1_000_000 } else { 0 };
+        let ready = host_time + 10_000_000 + burst + rng.jitter(150_000);
+        let slack = (target - ready).rem_euclid(P240);
+        if frame >= 240 * 10 {
+            settled.push(slack);
+        }
+        window.push(slack, P240);
+        if window.len() == 120 {
+            in_flight.push((frame + 4, window.report_over(10, 120 * P240).unwrap()));
+        }
+        while let Some(&(due, r)) = in_flight.first() {
+            if due > frame { break; }
+            in_flight.remove(0);
+            lock.on_report(&r);
+        }
+        host_time += lock.next_interval_ns(P240);
+    }
+    assert!(
+        lock.trim_ns.abs() < P240 / 400,
+        "240 Hz early jitter must not spin trim: {}",
+        lock.trim_ns
+    );
+    let low = percentile(&mut settled, 5);
+    let high = percentile(&mut settled, 95);
+    assert!(low > 0 && high < P240 * 3 / 4, "240 Hz early jitter slack out of range: {low}..{high}");
+}
+
+#[test]
+fn pinned_negative_trim_recovers_at_90hz_and_120hz_with_decode_jitter() {
+    // Regression for Rubylight #176: at 120 Hz (~60 frames / 0.5 s report), a trim at the old
+    // -period/100 limit (-83 us/frame -> 8.25 ms, ~121.2 fps) shifted phase by 5 ms > period/2
+    // every window, tripping jumped/spread guards and pinning the lock ~1% fast indefinitely.
+    for (hz, jitter_ns) in [(90_i64, 1_500_000_i64), (120, 1_500_000), (120, 200_000)] {
+        let period = 1_000_000_000 / hz;
+        let window_frames = (hz / 2) as usize;
+        for start_sign in [-1_i64, 1] {
+            let mut rng = Rng(0x517c_c1b7_2722_0a95 ^ (hz as u64) ^ (start_sign as u64));
+            let mut lock = PhaseLock::default();
+            lock.on_report(&Report {
+                frames: window_frames as u16,
+                period_ns: period as u32,
+                lead_ns: 0,
+                spread_ns: 0,
+            });
+            lock.pending_ns = 0;
+            lock.trim_ns = start_sign * (period / 100);
+            let mut window = SlackWindow::default();
+            let mut host_time: i64 = 0;
+            let mut in_flight: Vec<(usize, Report)> = Vec::new();
+            let total_frames = (hz * 20) as usize;
+            let settle_after = (hz * 10) as usize;
+            let mut interval_sum: i64 = 0;
+            let mut interval_count: i64 = 0;
+            for frame in 0..total_frames {
+                let ready = host_time + 10_000_000 + rng.jitter(jitter_ns);
+                let slack = (period / 2 - ready).rem_euclid(period);
+                window.push(slack, period);
+                if window.len() == window_frames {
+                    in_flight.push((frame + 4, window.report_over(10, window_frames as i64 * period).unwrap()));
+                }
+                while let Some(&(due, report)) = in_flight.first() {
+                    if due > frame {
+                        break;
+                    }
+                    in_flight.remove(0);
+                    lock.on_report(&report);
+                }
+                let interval = lock.next_interval_ns(period);
+                if frame >= settle_after {
+                    interval_sum += interval;
+                    interval_count += 1;
+                }
+                host_time += interval;
+            }
+            let mean_interval = interval_sum / interval_count;
+            assert!(
+                lock.trim_ns.abs() < period / 500,
+                "{hz} Hz jitter {jitter_ns} sign {start_sign}: trim stayed wedged at {}",
+                lock.trim_ns
+            );
+            assert!(
+                (mean_interval - period).abs() < 20_000,
+                "{hz} Hz jitter {jitter_ns} sign {start_sign}: mean interval {mean_interval} vs {period}"
+            );
+        }
+    }
+}
+
+#[test]
+fn trim_limit_bounds_per_window_phase_shift_across_refresh_rates() {
+    // Persistent worst-case error must never push trim_ns past a sixth of a refresh per 0.5 s
+    // window, so trim alone can never wrap phase across period/2.
+    for hz in [60_i64, 90, 120, 240, 480] {
+        let period = 1_000_000_000 / hz;
+        let frames = (hz / 2) as u16;
+        let mut lock = PhaseLock::default();
+        for _ in 0..40 {
+            lock.on_report(&Report {
+                frames,
+                period_ns: period as u32,
+                lead_ns: 0,
+                spread_ns: 200_000,
+            });
+            for _ in 0..frames {
+                let _ = lock.next_interval_ns(period);
+            }
+        }
+        assert!(
+            lock.trim_ns.abs() * i64::from(frames) <= period / 6,
+            "{hz} Hz: trim {} * {} exceeds period/6 ({})",
+            lock.trim_ns,
+            frames,
+            period / 6
+        );
+    }
 }

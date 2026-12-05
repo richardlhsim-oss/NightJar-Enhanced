@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="library_computers">ПК</string>
-    <string name="pc_needs_pairing">Готов к сопряжению</string>
     <string name="pc_offline">Не в сети</string>
-    <string name="pc_checking">Проверка подключения…</string>
+    <string name="pc_another_answers">По адресу этого ПК отвечает другой ПК или другая программа. Если этот ПК настроили заново, уберите его и добавьте снова.</string>
+    <string name="pc_checking">Проверка…</string>
     <string name="app_running">Запущено</string>
     <string name="app_hidden">Скрыто</string>
     <string name="app_running_hidden">Запущено · Скрыто</string>

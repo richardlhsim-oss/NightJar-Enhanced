@@ -16,7 +16,7 @@
     <string name="console_badge_running">En cours</string>
     <string name="console_badge_suspended">Suspendu</string>
     <string name="console_card_on_host">Sur %1$s</string>
-    <string name="console_card_on_hosts">Sur %1$d hôtes</string>
+    <string name="console_card_on_hosts">Sur %1$d PC</string>
     <string name="console_host_games">Jeux : %1$d</string>
     <string name="console_host_saved_games">Hors ligne. Jeux enregistrés : %1$d</string>
     <string name="console_host_offline">Hors ligne</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">%1$s est en cours. Lancer ce jeu le fermera.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Paramètres principaux</string>
-    <string name="console_home_setting_title">Ouvrir sur l’accueil</string>
-    <string name="console_home_setting_summary">Démarre sur les jeux à reprendre et votre bibliothèque. Désactivé, l’application démarre sur la liste des PC.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Joués récemment</string>
     <string name="console_row_other">Autres applis</string>
@@ -71,4 +69,6 @@
     <string name="pc_status_online">En ligne</string>
     <string name="pc_status_not_paired">Non associé</string>
     <string name="pc_action_wake">Réveiller</string>
+    <string name="console_filter_only_pc">Afficher uniquement les jeux de ce PC</string>
+    <string name="console_filter_all_pcs">Afficher les jeux de tous les PC</string>
 </resources>

@@ -30,7 +30,7 @@ public final class RedactedLog {
             "USB controller attached", "USB controller detached", "USB permission denied",
             "Bluetooth or Android controller detached", "Connection test started", "Connection test finished");
     private final ArrayDeque<String> entries = new ArrayDeque<>();
-    // Stamps each entry in UTC when set. Added after redaction, whose address patterns would eat a time.
+    // Stamps each entry in UTC when set. Added after redaction, which must not see it.
     private final LongSupplier clockMs;
     // Names and addresses known to belong to the user's PCs; replaced wherever they appear.
     private static final Set<String> SECRETS = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -43,7 +43,10 @@ public final class RedactedLog {
             // Any character past ASCII too: Android's \w is Unicode, the JVM's (and Rust's copy) not.
             java.util.regex.Pattern.compile("[\\w\\x{80}-\\x{10FFFF}.+-]+@[\\w\\x{80}-\\x{10FFFF}-]+(?:\\.[\\w\\x{80}-\\x{10FFFF}-]+)+"),
             java.util.regex.Pattern.compile("\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?\\b"),
-            java.util.regex.Pattern.compile("[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}(?:%\\w+)?"),
+            // Groups around a "::", or five to eight without one: 4:4:4 and times stay readable.
+            java.util.regex.Pattern.compile("(?:[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){0,6}::[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){0,6}|(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4})(?:%\\w+)?"),
+            // MAC addresses written with dashes, as Windows does. Dates and UUIDs have longer groups.
+            java.util.regex.Pattern.compile("\\b[0-9a-fA-F]{2}(?:-[0-9a-fA-F]{2}){5}\\b"),
             java.util.regex.Pattern.compile("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),
             java.util.regex.Pattern.compile("\\b[0-9a-fA-F]{16,}\\b"),
             java.util.regex.Pattern.compile("[A-Za-z0-9+/=_-]{32,}"),
@@ -51,13 +54,22 @@ public final class RedactedLog {
     };
     private static final java.util.regex.Pattern PIN = java.util.regex.Pattern.compile("(?i)\\b(pin|otp|pass|password|passphrase|passcode|secret|token|key)\\b(\\W{0,3})\\S+");
     private static final java.util.regex.Pattern SHORT_NUMBER = java.util.regex.Pattern.compile("\\b\\d{4,8}\\b");
+    // A user's home folder in a path, up to the name, which becomes [user]: C:\Users\ (any case,
+    // either separator, doubled when escaped), Documents and Settings, /Users/ and /home/. A name
+    // with spaces counts up to the separator after it; at the end of the path its first word goes.
+    // The lookbehind is Rust's ASCII \b: Android's \b counts letters past ASCII as word characters.
+    private static final String PATH_NAME = "[^\\\\/ \\t\\n\\x0B\\f\\r\"'<>|:*?]+";
+    private static final java.util.regex.Pattern USER_PATH = java.util.regex.Pattern.compile(
+            "((?<![A-Za-z0-9_])[A-Za-z]:[\\\\/]+(?i:users|documents and settings)[\\\\/]+|/(?:Users|home)/+)(?:"
+                    + PATH_NAME + "(?: +" + PATH_NAME + ")*([\\\\/])|" + PATH_NAME + ")");
     // Informational lines worth keeping; the rest is too frequent and would push out a session.
     private static final String[] INFO_PREFIXES = {
             "Stream request", "Connection terminated", "Selected ", "Decoder", "Reconfigure", "Stream now",
-            "Display luminance", "Display modes changed", "Display refresh policy:", "Microphone", "PC stream profiles", "Present mode",
+            "Display luminance", "Display modes changed", "Display refresh policy:", "Refresh drop recovery:",
+            "Compositor keepalive", "CompositorWatch:", "Dolby Vision decoder ", "Microphone", "PC stream profiles", "Present mode",
             "PyroWave", "Phase lock", "Low latency", "Automatic codec", "Streaming engine", "Device controls bitrate",
-            "DualSense USB ", "USB controller announcement ", "Audio output:", "Audio track configuration:",
-            "Video receive buffer"};
+            "DualSense USB ", "USB controller announcement ", "USB: ", "Controller rumble:", "Audio output:", "Audio track configuration:",
+            "Video receive buffer", "Stream summary"};
 
     public RedactedLog() {
         this(null);
@@ -117,10 +129,14 @@ public final class RedactedLog {
         secrets.sort(Comparator.comparingInt(String::length).reversed());
         // A placeholder no PC name holds, so a PC named "PC" does not mark the marks again.
         for (String secret : secrets) {
-            text = text.replace(secret, PC_PLACEHOLDER);
+            text = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(secret),
+                            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE)
+                    .matcher(text)
+                    .replaceAll(java.util.regex.Matcher.quoteReplacement(PC_PLACEHOLDER));
         }
         text = text.replace(PC_PLACEHOLDER, "[PC]");
-        String[] marks = {"[url]", "[email]", "[address]", "[address]", "[id]", "[hex]", "[data]", "[path]"};
+        text = userPaths(text);
+        String[] marks = {"[url]", "[email]", "[address]", "[address]", "[address]", "[id]", "[hex]", "[data]", "[path]"};
         for (int i = 0; i < SENSITIVE.length; i++) {
             text = SENSITIVE[i].matcher(text).replaceAll(java.util.regex.Matcher.quoteReplacement(marks[i]));
         }
@@ -130,6 +146,20 @@ public final class RedactedLog {
             text = SHORT_NUMBER.matcher(text).replaceAll("[omitted]");
         }
         return text.length() > MAX_MESSAGE_CHARS ? text.substring(0, MAX_MESSAGE_CHARS) + "…" : text;
+    }
+
+    // USER_PATH's name becomes [user]. Built by hand: an unmatched group (no separator after the
+    // name) must add nothing, and Android's replacement syntax has not always promised that.
+    private static String userPaths(String text) {
+        java.util.regex.Matcher matcher = USER_PATH.matcher(text);
+        StringBuffer out = new StringBuffer();
+        while (matcher.find()) {
+            String separator = matcher.group(2) == null ? "" : matcher.group(2);
+            matcher.appendReplacement(out,
+                    java.util.regex.Matcher.quoteReplacement(matcher.group(1) + "[user]" + separator));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     static boolean keptInfo(String message) {

@@ -5,7 +5,7 @@
   "nativeCapabilities": {
     "api_version": 1,
     "host": {"name": "Rubylight 3.0 fixture", "version": "3.1.0", "unique_id": "3c0f8a52-6b7d-4c1e-9a0b-2f6e1d8c4a71"},
-    "features": ["library", "files.upload", "files.download", "usb", "clipboard.image", "folders", "folders.mount", "coop", "session.mic_only"],
+    "features": ["library", "files.upload", "files.download", "usb", "clipboard.image", "folders", "folders.mount", "coop", "neural.frame_generation", "session.mic_only"],
     "permissions": {"list": true, "view": true, "launch": true, "host_control": false, "file_upload": true, "file_download": true, "usb": true, "shared_folders": true}
   },
   "features": {
@@ -34,6 +34,8 @@
     "host_timing": "supported",
     "web_ui": "supported",
     "cursor_shape": "supported",
+    "automatic_mouse": "unsupported",
+    "frame_warp": "unsupported",
     "native_api": "supported",
     "sleep": "supported",
     "file_upload": "supported",
@@ -48,15 +50,26 @@
     "text_input": "supported",
     "client_keyboard_layout": "supported",
     "pen_barrel_roll": "supported",
+    "controller_identity": "supported",
     "pipeline_rates": "supported",
+    "second_screen": "supported",
+    "internet_play": "unsupported",
     "image_clipboard": "supported",
     "shared_folders": "supported",
     "coop": "supported",
+    "neural_frame_generation": "supported",
     "mic_only": "supported",
     "continue_here": {"only": "rust", "availability": "unsupported", "comment": "Android reads the native list itself: NativeCapabilities.offersContinueHere"},
-    "pc_restart": {"only": "java", "availability": "unsupported", "comment": "Desktop reads power.restart, power.shutdown and update from the native capabilities itself"},
-    "pc_shutdown": {"only": "java", "availability": "unsupported", "comment": "Desktop reads power.restart, power.shutdown and update from the native capabilities itself"},
-    "host_update": {"only": "java", "availability": "unsupported", "comment": "Desktop reads power.restart, power.shutdown and update from the native capabilities itself"},
-    "pairing_approve": {"only": "java", "availability": "unsupported", "comment": "Desktop reads pairing.approve from the native capabilities itself."}
+    "pc_restart": "unsupported",
+    "pc_shutdown": "unsupported",
+    "host_update": "unsupported",
+    "pairing_approve": "unsupported",
+    "quick_suspend": "unsupported",
+    "stream_dvr": "unsupported",
+    "away_wake_relay": "unsupported",
+    "stream_doctor_v2": "unsupported",
+    "launch_curtain": "unsupported",
+    "hub_sync": "unsupported",
+    "party_audio": "unsupported"
   }
 }

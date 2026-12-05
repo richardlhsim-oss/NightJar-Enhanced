@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_checkbox_mute_audio">静音</string>
-    <string name="summary_checkbox_mute_audio">不在此设备上播放串流音频。麦克风和电脑上的音频不受影响。</string>
+    <string name="summary_checkbox_mute_audio">静音本设备的串流播放，同时保持麦克风转发和电脑音频正常运行。</string>
 </resources>

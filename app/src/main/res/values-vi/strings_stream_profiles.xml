@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">Hồ sơ</string>
     <string name="profiles_subtitle">Hồ sơ</string>
-    <string name="profiles_summary_none">Không có: stream dùng cài đặt chính</string>
+    <string name="profiles_summary_none">Không (dùng cài đặt chính)</string>
     <string name="profiles_summary_in_use">Đang dùng: %1$s</string>
     <string name="profiles_summary_auto">Chọn theo mạng khi stream bắt đầu</string>
     <string name="profiles_section_list">Hồ sơ của bạn</string>
@@ -60,13 +60,13 @@
     <string name="profiles_location_continue">Tiếp tục</string>
     <string name="profiles_location_denied">Không có quyền truy cập vị trí: mọi Wi-Fi đều được tính là Wi-Fi khác. Bạn có thể cho phép sau trong phần cài đặt ứng dụng của Android.</string>
     <string name="profiles_wifi_unreadable">Không đọc được tên Wi-Fi. Hãy kiểm tra thiết bị này đang kết nối Wi-Fi và vị trí đang bật, hoặc nhập tên.</string>
-    <string name="profiles_order">Khi stream bắt đầu, mỗi giá trị được lấy từ nguồn đầu tiên đặt giá trị đó: trò chơi này, PC này, hồ sơ, rồi đến cài đặt chính. Khi dùng dữ liệu di động, “Tốc độ bit trên dữ liệu di động” sẽ giới hạn tốc độ bit sau đó. Thay đổi không bao giờ áp dụng cho stream đang chạy.</string>
+    <string name="profiles_order">Thứ tự áp dụng cài đặt: game, PC, hồ sơ, rồi cài đặt chính. Khi dùng dữ liệu di động, Giới hạn tốc độ bit dữ liệu di động sẽ giới hạn tốc độ bit. Thay đổi áp dụng ở luồng tiếp theo.</string>
     <string name="profiles_order_no_mobile">Khi stream bắt đầu, mỗi giá trị được lấy từ nguồn đầu tiên đặt giá trị đó: trò chơi này, PC này, hồ sơ, rồi đến cài đặt chính. Thay đổi không bao giờ áp dụng cho stream đang chạy.</string>
     <string name="profiles_privacy">Tên Wi-Fi gia đình chỉ lưu trên thiết bị này và không bao giờ được gửi đi hay ghi vào nhật ký.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Tốc độ bit trên dữ liệu di động</string>
-    <string name="summary_mobile_bitrate">Giới hạn tốc độ bit khi stream bắt đầu trên dữ liệu di động hoặc trên Wi-Fi mà Android đánh dấu là mạng có đo lượng dữ liệu, chẳng hạn điểm phát sóng của điện thoại. Giới hạn này cũng áp dụng cho mọi giá trị của hồ sơ, PC và trò chơi. Tắt sẽ dùng cùng tốc độ bit như trên các mạng khác.</string>
+    <string name="title_mobile_bitrate">Giới hạn tốc độ bit dữ liệu di động</string>
+    <string name="summary_mobile_bitrate">Tốc độ bit tối đa khi dùng dữ liệu di động hoặc điểm phát sóng tính phí để tiết kiệm dữ liệu. Tắt sẽ dùng tốc độ bit bình thường trên mọi mạng.</string>
     <string name="mobile_bitrate_off">Tắt</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -95,7 +95,7 @@
     <string name="layers_from_pc">đặt cho PC này</string>
     <string name="layers_from_game">đặt cho trò chơi này</string>
     <string name="layers_from_mobile_limit">giới hạn dữ liệu di động</string>
-    <string name="layers_pacing_vrr">Tần số quét thích ứng đang bật, nên stream dùng Độ trễ thấp nhất.</string>
+    <string name="layers_pacing_vrr">Tần số quét biến thiên đang bật, nên stream dùng “Độ trễ thấp nhất”.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Cài đặt: %1$s</string>
@@ -117,7 +117,14 @@
     <string name="game_preset_smoothness">Mượt mà</string>
     <string name="game_preset_smoothness_summary">Đặt frame pacing mượt nhất, giữ lại khung hình và tăng độ trễ, đồng thời tắt tần số quét thích ứng cho trò chơi này. Bitrate không đổi.</string>
     <string name="game_preset_quality">Chất lượng</string>
-    <string name="game_preset_quality_summary" formatted="false">Đặt bitrate bằng 150% bitrate của PC, hoặc của cài đặt chính nếu PC không có, tối đa đến giới hạn của máy chủ. Frame pacing và tần số quét thích ứng không đổi; khi kết nối yếu, các khung hình lớn hơn có thể làm tăng độ trễ.</string>
+    <string name="game_preset_quality_summary" formatted="false">Đặt bitrate bằng 150% bitrate của PC, hoặc của cài đặt chính nếu PC không có, tối đa đến giới hạn của PC. Frame pacing và tần số quét thích ứng không đổi; khi kết nối yếu, các khung hình lớn hơn có thể làm tăng độ trễ.</string>
     <string name="game_preset_custom">Tùy chỉnh</string>
     <string name="game_preset_custom_summary">Các giá trị riêng của bạn, đặt bên dưới.</string>
+    <string name="profiles_screen">Hồ sơ cho màn hình này</string>
+    <string name="profiles_screen_none">Không có hồ sơ cho màn hình này</string>
+    <string name="profiles_screen_summary">Nightjar đang ở trên %1$s. Stream bắt đầu ở đó dùng hồ sơ này, ưu tiên hơn mạng và hồ sơ đang dùng.</string>
+    <string name="profiles_screen_built_in">Màn hình của thiết bị này</string>
+    <string name="profiles_marker_screen">Dành cho %1$s</string>
+    <string name="profiles_screen_forget">Quên màn hình</string>
+    <string name="layers_part_profile_screen">hồ sơ %1$s, dành cho màn hình này</string>
 </resources>

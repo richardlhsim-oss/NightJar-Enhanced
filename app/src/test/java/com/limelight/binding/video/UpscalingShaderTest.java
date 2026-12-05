@@ -13,7 +13,8 @@ public class UpscalingShaderTest {
 
     @Test
     public void shadersUseTheGles30InterfaceAndBalancedSyntax() throws Exception {
-        for (String name : new String[] {"upscale.vert", "bilinear.frag", "easu.frag", "rcas.frag", "sgsr.frag"}) {
+        for (String name : new String[] {"upscale.vert", "bilinear.frag", "easu.frag", "rcas.frag", "sgsr.frag",
+                "warp.frag"}) {
             String text = source(name);
             assertTrue(name, text.startsWith("#version 300 es\n"));
             assertTrue(name, text.contains("precision highp float;"));
@@ -33,11 +34,80 @@ public class UpscalingShaderTest {
             assertFalse(name, text.contains("gl_FragColor"));
             if (name.endsWith(".frag")) assertTrue(name, text.contains("out vec4 color;"));
         }
-        for (String name : new String[] {"bilinear.frag", "easu.frag", "sgsr.frag"}) {
+        for (String name : new String[] {"bilinear.frag", "easu.frag", "sgsr.frag", "warp.frag"}) {
             assertTrue(source(name).contains("#extension GL_OES_EGL_image_external_essl3 : require"));
             assertTrue(source(name).contains("samplerExternalOES source;"));
             assertTrue(source(name).contains("uniform mat4 textureTransform;"));
         }
+    }
+
+    @Test
+    public void frameWarpReadsTheMaskWhereThePixelIsThenFillsAndProbes() throws Exception {
+        String warp = source("warp.frag");
+        assertTrue(warp.contains("uniform vec3 warp;"));
+        assertTrue(warp.contains("uniform vec4 lens;"));
+        assertTrue(warp.contains("uniform vec4 uWarpV2;"));
+        assertTrue(warp.contains("uniform lowp sampler2D hudMask;"));
+        // No shift or cross coupling reads no mask; the mask only when it applies.
+        assertTrue(warp.contains("if (warp.x != 0.0 || warp.y != 0.0 || uWarpV2.z != 0.0 || uWarpV2.w != 0.0) {"));
+        assertTrue(warp.contains("if (warp.z > 0.5) {"));
+        // The mask is in picture space with rows from the top; upscale.vert's uv has y up.
+        assertTrue(warp.contains("vec2 picture = vec2(uv.x, 1.0 - uv.y);"));
+        assertTrue(warp.contains("texture(hudMask, picture)"));
+        // Sampled where the turn brings the pixel from: from the picture's centre through the lens terms, which is
+        // the position less the shift for a flat picture; then taken back inside past the edges and faded with the
+        // distance past them, as the PC's row says (the same rule as the Vulkan, PyroWave and desktop presenters).
+        int centred = warp.indexOf("vec2 q = picture - 0.5;");
+        int turned = warp.indexOf("vec2 p = 0.5 + num / max(1.0 + dot(q, lens.xy), 0.25);");
+        assertTrue(centred > 0 && turned > centred);
+        assertFalse(warp.contains("picture - warp.xy;"));
+        int filled = warp.indexOf("vec2 shifted = frameWarpEdgeV2(p, uWarpV2.x, edgeFade);");
+        assertTrue(filled > turned);
+        assertFalse("the old mirror at the edge is gone", warp.contains("abs(1.0 - abs(p))"));
+        // A pixel whose shifted position lands on the HUD looks back along the shift for the scene behind it, and
+        // without it stays where it is rather than drawing a copy of the HUD.
+        int ghost = warp.indexOf("bool found = warp.z <= 0.5 || texture(hudMask, shifted).r <= 0.5;");
+        int probe = warp.indexOf("found = frameWarpProbe(p, shifted, edgeFade);");
+        assertTrue(ghost > filled && probe > ghost);
+        assertTrue(warp.indexOf("fade = edgeFade;", probe) > probe);
+        assertTrue(warp.indexOf("at = vec2(shifted.x, 1.0 - shifted.y);") > probe);
+        assertTrue(warp.contains("textureTransform * vec4(at, 0.0, 1.0)"));
+        assertTrue(warp.contains("vec4(rgb * fade, 1.0)"));
+    }
+
+    // The row reaches warp.frag as the PC gave it, through GlesFrameWarpV2, and a picture drawn as it is has none.
+    @Test
+    public void frameWarpSetsTheRowFromTheLastFourFloats() throws Exception {
+        String gles = Files.readString(Path.of("src/main/java/com/limelight/binding/video/GlesUpscaler.java"))
+                .replace("\r\n", "\n");
+        int lens = gles.indexOf("active ? warpOut[6] : 1f, active ? warpOut[7] : 1f);");
+        assertTrue(lens > 0 && gles.indexOf("warpV2.apply(active, warpOut);") > lens);
+        assertTrue(gles.contains("warpV2.locate(upscaleProgram);"));
+        float[] out = {0.1f, 0.2f, 3f, 4f, 0f, 0f, 1f, 1f, 0.35f, 2f, 0.75f, 33f};
+        assertEquals(0.35f, GlesFrameWarpV2.value(true, out, 0), 0f);
+        assertEquals(2f, GlesFrameWarpV2.value(true, out, 1), 0f);
+        assertEquals(33f, GlesFrameWarpV2.value(true, out, 3), 0f);
+        assertEquals("drawn as it is", 0f, GlesFrameWarpV2.value(false, out, 0), 0f);
+        assertEquals("an array without the row", 0f, GlesFrameWarpV2.value(true, new float[8], 1), 0f);
+        assertEquals(com.limelight.nvstream.jni.MoonBridge.FRAME_WARP_FLOATS,
+                GlesFrameWarpV2.FIRST + GlesFrameWarpV2.FLOATS);
+    }
+
+    // The lens terms reach warp.frag as the PC gave them (y down, as the shader's picture coordinates), and a
+    // picture drawn as it is has a flat picture's.
+    @Test
+    public void frameWarpSetsTheLensTermsWithTheShift() throws Exception {
+        String gles = Files.readString(Path.of("src/main/java/com/limelight/binding/video/GlesUpscaler.java"))
+                .replace("\r\n", "\n");
+        assertTrue(gles.contains("lensUniform = GLES30.glGetUniformLocation(upscaleProgram, \"lens\");"));
+        assertTrue(gles.contains("GLES30.glUniform4f(lensUniform, 0f, 0f, 1f, 1f);"));
+        int shift = gles.indexOf("GLES30.glUniform3f(warpUniform, active ? warpOut[0] : 0f, active ? warpOut[1] : 0f,");
+        int lens = gles.indexOf("GLES30.glUniform4f(lensUniform, active ? warpOut[4] : 0f, active ? warpOut[5] : 0f,\n"
+                + "                active ? warpOut[6] : 1f, active ? warpOut[7] : 1f);");
+        assertTrue(shift > 0 && lens > shift);
+        // Redraws between pictures still go by the shift in pixels
+        assertTrue(gles.contains("drawnShiftX = active ? warpOut[2] : 0f;"));
+        assertTrue(gles.contains("drawnShiftY = active ? warpOut[3] : 0f;"));
     }
 
     @Test

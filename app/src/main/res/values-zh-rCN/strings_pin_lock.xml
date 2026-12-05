@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="pin_lock_title">PIN 锁</string>
-    <string name="pin_lock_summary">打开 Nightjar 或开始串流时要求输入 PIN。忘记的 PIN 只能通过在 Android 设置中清除 Nightjar 的应用数据来重置，这也会移除已配对的电脑。</string>
+    <string name="pin_lock_summary">打开 Nightjar 或开始串流时需要输入 PIN。</string>
     <string name="pin_set">设置 PIN</string>
     <string name="pin_change">更改 PIN</string>
     <string name="pin_remove">移除 PIN</string>
@@ -48,4 +48,6 @@
     <string name="pin_key_delete">删除</string>
     <string name="pin_key_confirm">确认</string>
     <string name="pin_dots_description">已输入 %1$d / %2$d 位</string>
+    <string name="pin_pcs_none_off">未选择任何电脑；已关闭锁定。</string>
+    <string name="pin_save_failed">无法保存 PIN。请重试。</string>
 </resources>

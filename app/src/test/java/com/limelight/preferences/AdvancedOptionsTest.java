@@ -47,32 +47,10 @@ import static org.junit.Assert.*;
         instrumentedPackages = {"com.limelight.nvstream.jni", "com.limelight.binding.video"})
 public class AdvancedOptionsTest {
     private static final String LEGACY_UNLOCK = "developer_options";
-    private static final String GPU_BOOST = PreferenceConfiguration.GPU_MAX_CLOCKS_PREF_STRING;
-    private static final String HEVC = PreferenceConfiguration.DISABLE_HEVC_LOW_LATENCY_PREF_STRING;
-    private static final String HEVC_MODE = PreferenceConfiguration.HEVC_LOW_LATENCY_MODE_PREF_STRING;
-    /** The controls Advanced shows with its More row open. The individual decoding switches sit behind Customize. */
+    /** The controls Advanced shows with its More row open. */
     private static final String[] ADVANCED_CONTROLS = {
-            "low_latency_customize", "checkbox_texture_view", "checkbox_vulkan_render",
-            "checkbox_enable_sops", "export_latency_csv", "latency_benchmark", "checkbox_enable_post_stream_toast",
-            "checkbox_rust_engine"
+            "checkbox_phone_performance_hints", "checkbox_vulkan_render"
     };
-
-    /** Opens Customize under Low-latency decoding, once. */
-    private static void openCustomize(PreferenceScreen advanced) {
-        if (advanced.findPreference(StreamSettings.LOW_LATENCY_CUSTOMIZED.get(0)) != null) return;
-        Preference customize = advanced.findPreference("low_latency_customize");
-        customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-    }
-
-    @Implements(value = PyroWaveDecoderRenderer.class, isInAndroidSdk = false)
-    public static class NonAdrenoGpu {
-        @Implementation protected static boolean hasAdrenoGpu() { return false; }
-    }
-
-    @Implements(value = PyroWaveDecoderRenderer.class, isInAndroidSdk = false)
-    public static class AdrenoGpu {
-        @Implementation protected static boolean hasAdrenoGpu() { return true; }
-    }
 
     private static SharedPreferences prefs() {
         return PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
@@ -83,34 +61,10 @@ public class AdvancedOptionsTest {
         prefs().edit().clear().commit();
     }
 
-    @Test
-    public void hevcLowLatencyModeIsAutoByDefaultAndIndependentOfTheGeneralSwitch() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen advanced = open(controller.get(), "advanced").getPreferenceScreen();
-            openCustomize(advanced);
-            assertNull(advanced.findPreference(HEVC));
-            ListPreference hevc = (ListPreference) advanced.findPreference(HEVC_MODE);
-            assertEquals("auto", hevc.getValue());
-            assertEquals(PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO,
-                    PreferenceConfiguration.readPreferences(controller.get()).hevcLowLatency());
-            // Off is stored as the older switch's "disable" choice, which other readers still use.
-            hevc.setValue("off");
-            assertTrue(prefs().getBoolean(HEVC, false));
-            assertTrue(PreferenceConfiguration.readPreferences(controller.get()).disableHevcLowLatency);
-            for (boolean general : new boolean[] {false, true}) {
-                PreferenceConfiguration.setLowLatencyDecoding(prefs(), general);
-                assertEquals(PreferenceConfiguration.HEVC_LOW_LATENCY_OFF,
-                        PreferenceConfiguration.readPreferences(controller.get()).hevcLowLatency());
-            }
-            hevc.setValue("on");
-            assertFalse(prefs().getBoolean(HEVC, true));
-            PreferenceConfiguration config = PreferenceConfiguration.readPreferences(controller.get());
-            assertFalse(config.disableHevcLowLatency);
-            assertEquals(PreferenceConfiguration.HEVC_LOW_LATENCY_ON, config.hevcLowLatency());
-            hevc.setValue("auto");
-            assertEquals(PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO,
-                    PreferenceConfiguration.readPreferences(controller.get()).hevcLowLatency());
-        }
+    /** Advanced and Debug sit behind More settings: these tests read their rows, as for a user who chose it. */
+    @org.junit.Before
+    public void openMoreSettings() {
+        StreamSettings.rememberRail(org.robolectric.RuntimeEnvironment.getApplication(), true);
     }
 
     private static PreferenceScreen root(StreamSettings screen) {
@@ -165,7 +119,7 @@ public class AdvancedOptionsTest {
     public void anOldSectionLinkOpensAdvancedAndSurvivesRecreation() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
-            assertNotNull(open(screen, "developer").findPreference("checkbox_texture_view"));
+            assertNotNull(open(screen, "developer").findPreference("checkbox_vulkan_render"));
             assertEquals(screen.getString(R.string.settings_section_advanced),
                     ((MaterialToolbar) screen.findViewById(R.id.settings_toolbar)).getTitle().toString());
             controller.recreate();
@@ -173,7 +127,7 @@ public class AdvancedOptionsTest {
             settle(screen);
             assertEquals(screen.getString(R.string.settings_section_advanced),
                     ((MaterialToolbar) screen.findViewById(R.id.settings_toolbar)).getTitle().toString());
-            assertNotNull(((StreamSettings.SettingsFragment) shown(screen)).findPreference("export_latency_csv"));
+            assertNotNull(((StreamSettings.SettingsFragment) shown(screen)).findPreference("checkbox_phone_performance_hints"));
         }
     }
 
@@ -217,30 +171,40 @@ public class AdvancedOptionsTest {
                 PreferenceScreen other = open(screen, section).getPreferenceScreen();
                 for (String key : ADVANCED_CONTROLS) assertNull(section + ": " + key, other.findPreference(key));
             }
-            assertEquals(screen.getString(R.string.settings_section_advanced) + " · " +
-                            screen.getString(R.string.settings_category_decoder),
-                    resultGroup(search(screen, "compatibility"), "checkbox_texture_view").toString());
+            // Vulkan rendering sits in Compatibility behind More Advanced settings, so its result names both.
+            assertEquals(screen.getString(R.string.settings_section_advanced) + " · "
+                            + screen.getString(R.string.settings_category_compatibility),
+                    resultGroup(search(screen, "Vulkan"), "checkbox_vulkan_render").toString());
         }
     }
 
-    // Settings whose default is right for nearly everyone sit together in Debug, the last section, all on its main rows.
+    // Settings whose default is right for nearly everyone sit together in Debug, the last section.
+    private static final List<String> DEBUG_MAIN = Arrays.asList("list_fec_choice");
     private static final List<String> DEBUG_CONTROLS = Arrays.asList(
-            "list_fec_choice", "checkbox_rate_change_bitrate", "checkbox_tell_host_wireless", "checkbox_tell_host_link_speed",
-            "checkbox_network_priority", "checkbox_unbatched_input", "checkbox_full_range");
+            "list_fec_choice",
+            // Diagnostics, last, as on desktop.
+            "checkbox_show_gyro_diagnostics", "latency_benchmark", "export_latency_csv");
 
     @Test
     public void debugIsTheLastSectionAndSearchStillFindsItsSettings() {
+        // Listed on request (SettingsHideTest covers the switch).
+        prefs().edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             List<String> sections = new ArrayList<>(StreamSettings.SECTIONS.keySet());
             assertEquals("debug", sections.get(sections.size() - 1));
             assertEquals("Debug", screen.getString(StreamSettings.sectionTitle("debug")));
             // The overview says what each holds now that input settings left Advanced.
-            assertEquals("Rarely needed settings for troubleshooting", root(screen).findPreference("debug").getSummary().toString());
-            assertEquals("Decoding and diagnostics", root(screen).findPreference("advanced").getSummary().toString());
-            PreferenceGroup debug = (PreferenceGroup) open(screen, "debug").getPreferenceScreen().findPreference("category_debug");
-            assertEquals(DEBUG_CONTROLS, SettingsStructureTest.keys(debug));
-            assertEquals(DEBUG_CONTROLS, StreamSettings.mainKeys(screen, "debug"));
+            assertEquals("Troubleshooting and diagnostics", root(screen).findPreference("debug").getSummary().toString());
+            assertEquals("Decoding, compatibility, and artwork", root(screen).findPreference("advanced").getSummary().toString());
+            PreferenceScreen debugRows = open(screen, "debug").getPreferenceScreen();
+            assertEquals(DEBUG_MAIN, SettingsStructureTest.keys((PreferenceGroup) debugRows.findPreference("category_debug")));
+            assertNull(debugRows.findPreference("category_debug_pyrowave"));
+            assertNull(debugRows.findPreference("category_debug_decoder"));
+            assertEquals(DEBUG_MAIN, StreamSettings.mainKeys(screen, "debug"));
+            for (String key : DEBUG_CONTROLS) {
+                assertEquals(key, !DEBUG_MAIN.contains(key), StreamSettings.foldsInSection(screen, "debug", key));
+            }
             for (String section : sections) {
                 if (section.equals("debug")) continue;
                 PreferenceScreen other = open(screen, section).getPreferenceScreen();
@@ -248,13 +212,14 @@ public class AdvancedOptionsTest {
             }
             for (String key : DEBUG_CONTROLS) assertEquals(key, "debug", StreamSettings.sectionOfKey(screen, key));
             assertEquals("Debug", resultGroup(search(screen, "Error correction"), "list_fec_choice").toString());
-            assertEquals("Debug", resultGroup(search(screen, "Prioritize stream traffic"), "checkbox_network_priority").toString());
+            assertEquals("Debug · " + screen.getString(R.string.settings_category_diagnostics),
+                    resultGroup(search(screen, "Gyro"), "checkbox_show_gyro_diagnostics").toString());
         }
     }
 
     @Test
     public void debugIsAlwaysAnOverlayChoiceOfTheOverlayPicker() {
-        assertEquals(Arrays.asList("compact", "statistics", "debug"), Arrays.asList(OverlayChoice.MODES));
+        assertEquals(Arrays.asList("micro", "compact", "statistics", "debug"), Arrays.asList(OverlayChoice.MODES));
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             Preference overlay = open(screen, "streaming").getPreferenceScreen().findPreference("checkbox_enable_perf_overlay");
@@ -266,125 +231,37 @@ public class AdvancedOptionsTest {
     }
 
     @Test
-    @Config(shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class, AdrenoGpu.class})
     public void movingTheControlsKeepsAllExistingValues() {
         Map<String, Boolean> choices = new LinkedHashMap<>();
-        for (String key : ADVANCED_CONTROLS) {
-            if (key.startsWith("checkbox_")) choices.put(key, false);
-        }
-        for (String key : StreamSettings.LOW_LATENCY_CUSTOMIZED) {
-            if (!HEVC_MODE.equals(key)) choices.put(key, false);
-        }
-        // Off, saved by the older HEVC switch, shows in the list that replaced it.
-        choices.put(HEVC, true);
-        choices.put("checkbox_texture_view", true);
-        choices.put("checkbox_enable_post_stream_toast", true);
-        choices.put(GPU_BOOST, true);
-        // Now under Debug; the move keeps each one's stored choice, set opposite to its default.
-        Map<String, Boolean> debugChoices = new LinkedHashMap<>();
-        debugChoices.put("checkbox_rate_change_bitrate", true);
-        debugChoices.put("checkbox_tell_host_wireless", false);
-        debugChoices.put("checkbox_tell_host_link_speed", false);
-        debugChoices.put("checkbox_network_priority", false);
-        debugChoices.put("checkbox_unbatched_input", false);
-        debugChoices.put("checkbox_full_range", true);
+        choices.put("checkbox_phone_performance_hints", false);
+        choices.put("checkbox_vulkan_render", true);
         for (boolean legacy : new boolean[] {false, true}) {
             SharedPreferences.Editor editor = prefs().edit().putBoolean(LEGACY_UNLOCK, legacy)
                     .putBoolean("checkbox_unlock_fps", true)
                     // Do not rerun the older migration that enables the latency switches.
                     .putInt(PreferenceConfiguration.PREFS_VERSION_PREF_STRING, PreferenceConfiguration.PROFILE_NATIVE_VERSION)
                     .putString("performance_overlay_mode", "debug")
-                    .putString("list_fec_choice", "20")
-                    // Choices made after the new engine became the default are kept, off included.
-                    .putBoolean(PreferenceConfiguration.RUST_ENGINE_DEFAULT_ON_PREF_STRING, true);
+                    .putString("list_fec_choice", "20");
             for (Map.Entry<String, Boolean> entry : choices.entrySet()) editor.putBoolean(entry.getKey(), entry.getValue());
-            for (Map.Entry<String, Boolean> entry : debugChoices.entrySet()) editor.putBoolean(entry.getKey(), entry.getValue());
             editor.commit();
             try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
                 StreamSettings screen = controller.get();
                 for (String section : new String[] {"advanced", "developer"}) {
                     PreferenceScreen advanced = open(screen, section).getPreferenceScreen();
-                    openCustomize(advanced);
-                    assertEquals("off", ((ListPreference) advanced.findPreference(HEVC_MODE)).getValue());
                     for (Map.Entry<String, Boolean> entry : choices.entrySet()) {
-                        if (!HEVC.equals(entry.getKey())) {
-                            assertEquals(entry.getKey(), entry.getValue(),
-                                    ((SwitchPreference) advanced.findPreference(entry.getKey())).isChecked());
-                        }
+                        assertEquals(entry.getKey(), entry.getValue(),
+                                ((SwitchPreference) advanced.findPreference(entry.getKey())).isChecked());
                         assertEquals(entry.getKey(), entry.getValue(), prefs().getBoolean(entry.getKey(), !entry.getValue()));
                     }
                 }
                 PreferenceScreen debug = open(screen, "debug").getPreferenceScreen();
                 assertEquals("20", ((ListPreference) debug.findPreference("list_fec_choice")).getValue());
-                for (Map.Entry<String, Boolean> entry : debugChoices.entrySet()) {
-                    assertEquals(entry.getKey(), entry.getValue(),
-                            ((SwitchPreference) debug.findPreference(entry.getKey())).isChecked());
-                    assertEquals(entry.getKey(), entry.getValue(), prefs().getBoolean(entry.getKey(), !entry.getValue()));
-                }
                 PreferenceConfiguration config = PreferenceConfiguration.readPreferences(screen);
-                assertTrue(config.useTextureView);
+                assertFalse(config.phonePerformanceHints);
+                assertTrue(config.vulkanRender);
                 assertTrue(config.unlockFps);
-                assertFalse(config.networkPriority);
-                assertTrue(config.gpuMaxClocks);
-                assertFalse(config.rustEngine);
                 assertEquals("debug", prefs().getString("performance_overlay_mode", null));
             }
-        }
-    }
-
-    private static int countKey(PreferenceGroup group, String key) {
-        int count = 0;
-        for (int i = 0; i < group.getPreferenceCount(); i++) {
-            Preference item = group.getPreference(i);
-            if (key.equals(item.getKey())) count++;
-            if (item instanceof PreferenceGroup) count += countKey((PreferenceGroup) item, key);
-        }
-        return count;
-    }
-
-    @Test
-    @Config(shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class, AdrenoGpu.class})
-    public void gpuBoostIsOneOptInAdvancedControlWithTheExistingStoredKey() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
-            PreferenceScreen advanced = open(screen, "advanced").getPreferenceScreen();
-            assertEquals("checkbox_gpu_max_clocks", GPU_BOOST);
-            assertEquals(1, countKey(advanced, GPU_BOOST));
-            MaterialSwitchPreference boost = (MaterialSwitchPreference) advanced.findPreference(GPU_BOOST);
-            assertEquals("Boost GPU performance for PyroWave", boost.getTitle().toString());
-            assertEquals("Can reduce decoding time, but uses more power and produces more heat.",
-                    boost.getSummary().toString());
-            assertNull(boost.getExplanation());
-            assertFalse(boost.isChecked());
-            assertFalse(PreferenceConfiguration.readPreferences(screen).gpuMaxClocks);
-
-            boost.setChecked(true);
-            assertTrue(prefs().getBoolean(GPU_BOOST, false));
-            assertEquals(screen.getString(R.string.summary_gpu_max_clocks), boost.getSummary().toString());
-            boost = (MaterialSwitchPreference) open(screen, "advanced").findPreference(GPU_BOOST);
-            assertTrue(boost.isChecked());
-            assertTrue(PreferenceConfiguration.readPreferences(screen).gpuMaxClocks);
-            boost.setChecked(false);
-            assertFalse(PreferenceConfiguration.readPreferences(screen).gpuMaxClocks);
-
-            for (String section : new String[] {"video", "display", "input", "audio", "streaming", "app"}) {
-                assertNull(section, open(screen, section).getPreferenceScreen().findPreference(GPU_BOOST));
-            }
-            assertEquals(screen.getString(R.string.settings_section_advanced) + " · " +
-                            screen.getString(R.string.settings_category_decoder),
-                    resultGroup(search(screen, "Boost GPU"), GPU_BOOST).toString());
-        }
-    }
-
-    @Test
-    @Config(shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class, NonAdrenoGpu.class})
-    public void gpuBoostIsHiddenWithoutAdrenoButDoesNotEraseASavedChoice() {
-        prefs().edit().putBoolean(GPU_BOOST, true).commit();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
-            assertNull(open(screen, "advanced").findPreference(GPU_BOOST));
-            assertNull(resultGroup(search(screen, "Boost GPU"), GPU_BOOST));
-            assertTrue(prefs().getBoolean(GPU_BOOST, false));
         }
     }
 
@@ -392,13 +269,26 @@ public class AdvancedOptionsTest {
     public void resettingSettingsLeavesAdvancedAndDebugAvailable() {
         prefs().edit().putBoolean(LEGACY_UNLOCK, true).putString("performance_overlay_mode", "debug")
                 .putBoolean("checkbox_enable_perf_overlay", true)
-                .putBoolean(com.limelight.ui.AppTheme.OLED_BLACK, true).putBoolean("checkbox_unlock_fps", true).commit();
+                .putString(com.limelight.ui.AppTheme.THEME, com.limelight.ui.AppTheme.THEME_OLED_BLACK).putBoolean("checkbox_unlock_fps", true)
+                .putString(com.limelight.binding.input.touch.TouchMode.PREF, "native")
+                .putBoolean(com.limelight.binding.input.touch.TouchMode.NATIVE_TOUCH_PREF, true)
+                .putString(com.limelight.ui.VideoScaling.PREF, "fill")
+                .putBoolean(com.limelight.ui.VideoScaling.STRETCH_PREF, true)
+                .putBoolean(com.limelight.binding.input.touch.TouchMode.TRACKPAD_PREF, false).commit();
         StreamSettings.resetAllSettings(RuntimeEnvironment.getApplication());
         // The pickers' own keys have no row in the XML; a reset must still clear them.
+        assertFalse(prefs().contains(com.limelight.binding.input.touch.TouchMode.PREF));
+        assertFalse(prefs().contains(com.limelight.ui.VideoScaling.PREF));
+        // Nor do the switches older versions read, which would otherwise bring the old mode back.
+        assertFalse(prefs().contains(com.limelight.binding.input.touch.TouchMode.TRACKPAD_PREF));
+        assertFalse(prefs().contains(com.limelight.binding.input.touch.TouchMode.NATIVE_TOUCH_PREF));
+        assertFalse(prefs().contains(com.limelight.ui.VideoScaling.STRETCH_PREF));
         assertFalse(prefs().contains("performance_overlay_mode"));
-        assertFalse(prefs().contains(com.limelight.ui.AppTheme.OLED_BLACK));
+        assertFalse(prefs().contains(com.limelight.ui.AppTheme.THEME));
         assertFalse(prefs().getBoolean("checkbox_unlock_fps", false));
         assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).unlockFps);
+        assertEquals(com.limelight.ui.VideoScaling.FIT,
+                PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).videoScaling);
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             assertNull(root(screen).findPreference("developer"));

@@ -1,7 +1,5 @@
 package com.limelight.binding.input.pad;
 
-import java.util.Locale;
-
 /**
  * Where the modern on-screen controller's controls sit, how big they are, how opaque, and which are
  * hidden. A control the user never moved follows the default for the current surface, so a layout
@@ -17,19 +15,49 @@ public final class PadLayout {
         /** A PlayStation pad's touchpad click, below the top row as on the pad itself. */
         TOUCHPAD(Shape.PILL),
         /** A stick that holds W, A, S and D instead of moving an axis. Not in the default layout: Show adds it. */
-        WASD(Shape.STICK, true);
+        WASD(Shape.STICK, true),
+        /**
+         * A Steam Deck-like touchpad that moves the PC's pointer, or the camera as a right stick, with tap, right-click
+         * and two-finger scroll. Not in the default layout: the editor adds it.
+         */
+        POINTER_PAD(Shape.TOUCHPAD, true),
+        /**
+         * The face cluster's four buttons as controls of their own, for a player who splits the cluster to place and
+         * size each one: A bottom, B right, X left and Y top in the cluster, as {@link PadInput#FACE_CENTERS}. Left
+         * out of every layout until the editor's Split shows them in the cluster's place, and never shown together
+         * with the cluster ({@link #shown}); an older build skips their names and keeps the rest of the layout.
+         */
+        A(Shape.FACE_BUTTON, true), B(Shape.FACE_BUTTON, true), X(Shape.FACE_BUTTON, true), Y(Shape.FACE_BUTTON, true),
+        /** The D-pad's four directions as controls of their own, split as the face buttons are. */
+        DPAD_UP(Shape.DPAD_ARM, true), DPAD_DOWN(Shape.DPAD_ARM, true), DPAD_LEFT(Shape.DPAD_ARM, true),
+        DPAD_RIGHT(Shape.DPAD_ARM, true),
+        /**
+         * A Steam Controller's (2026) trackpads, back buttons and grip touch, as the classic controller offers them.
+         * They show only with the Steam Controller controls setting; {@link ModernController#forcedHidden} keeps them
+         * off otherwise.
+         */
+        LEFT_PAD(Shape.PAD, false, true), RIGHT_PAD(Shape.PAD, false, true),
+        L4(Shape.PILL, false, true), L5(Shape.PILL, false, true), R4(Shape.PILL, false, true), R5(Shape.PILL, false, true),
+        LEFT_GRIP(Shape.PILL, false, true), RIGHT_GRIP(Shape.PILL, false, true);
 
         public final Shape shape;
         /** Whether a layout nobody edited leaves this control out. */
         public final boolean hiddenByDefault;
+        /** Whether this is one of the Steam Controller controls, shown only with their setting. */
+        public final boolean steam;
 
         Control(Shape shape) {
-            this(shape, false);
+            this(shape, false, false);
         }
 
         Control(Shape shape, boolean hiddenByDefault) {
+            this(shape, hiddenByDefault, false);
+        }
+
+        Control(Shape shape, boolean hiddenByDefault, boolean steam) {
             this.shape = shape;
             this.hiddenByDefault = hiddenByDefault;
+            this.steam = steam;
         }
 
         static Control named(String name) {
@@ -38,21 +66,93 @@ public final class PadLayout {
             }
             return null;
         }
+
+        /** The cluster a split member belongs to: FACE for A, B, X and Y, DPAD for its directions; null otherwise. */
+        public Control cluster() {
+            switch (shape) {
+                case FACE_BUTTON: return FACE;
+                case DPAD_ARM: return DPAD;
+                default: return null;
+            }
+        }
+
+        /**
+         * A member's place among its cluster's four: bottom, right, left and top for the face buttons, as
+         * {@link PadInput#FACE_CENTERS}; up, down, left and right for the D-pad. -1 for every other control.
+         */
+        public int memberIndex() {
+            switch (this) {
+                case A: case DPAD_UP: return 0;
+                case B: case DPAD_DOWN: return 1;
+                case X: case DPAD_LEFT: return 2;
+                case Y: case DPAD_RIGHT: return 3;
+                default: return -1;
+            }
+        }
     }
 
-    public enum Shape { STICK, DPAD, FACE, PILL, ROUND }
+    /** The four members a cluster splits into, in {@link Control#memberIndex} order; none for any other control. */
+    public static Control[] members(Control cluster) {
+        if (cluster == Control.FACE) return new Control[] {Control.A, Control.B, Control.X, Control.Y};
+        if (cluster == Control.DPAD) {
+            return new Control[] {Control.DPAD_UP, Control.DPAD_DOWN, Control.DPAD_LEFT, Control.DPAD_RIGHT};
+        }
+        return new Control[0];
+    }
 
-    public static final float MIN_SCALE = .5f, MAX_SCALE = 2f;
-    public static final int MIN_OPACITY = 10, MAX_OPACITY = 100;
-    /** The longest side of the default unit: a tablet's controls stop growing past a large phone's. */
+    /**
+     * {@code PAD} is a Steam Controller trackpad: a rounded square. {@code TOUCHPAD} is the pointer touchpad, wider than
+     * tall. {@code FACE_BUTTON} is one face button of a split cluster, {@code DPAD_ARM} one direction of a split D-pad.
+     */
+    public enum Shape { STICK, DPAD, FACE, PILL, ROUND, PAD, TOUCHPAD, FACE_BUTTON, DPAD_ARM }
+
+    /** The face letters and shoulder names printed on the controls. */
+    public enum Glyph { XBOX, PLAYSTATION, NINTENDO }
+
+    /** What the pointer touchpad moves: the PC's pointer, or the camera as the right stick. */
+    public enum PointerMode { MOUSE, CAMERA }
+
+    /** A ready-made selection of controls; {@link #applyPreset} places them at their defaults. */
+    public enum Preset { DEFAULT, MINIMAL, FULL }
+
+    /**
+     * The smallest and the largest scale a control's width or height stores. Whatever the scale, a control is never
+     * smaller than a full touch ({@link #MIN_TOUCH_DP}, {@link #MIN_PILL_WIDTH_DP}) and never wider or taller than
+     * the surface ({@link #bounds}); the editor grows a control up to the whole surface, and MAX_SCALE only bounds
+     * what a broken or hand-written layout can hold. Layouts saved before free resizing stayed within 0.5 to 2.
+     */
+    public static final float MIN_SCALE = .5f, MAX_SCALE = 100f;
+    public static final int MIN_OPACITY = 0, MAX_OPACITY = 100;
+    /**
+     * A control's touch area as a multiple of its drawn box (Nightjar #172): 1 is the box itself, as before; past it
+     * a finger that lands around the control still works it ({@link PadReachLayer}).
+     */
+    public static final float MIN_REACH = 1f, MAX_REACH = 3f;
+    /**
+     * The longest side of the default unit: a tablet's controls stop growing past a large phone's. It sets the
+     * default sizes only; a control resized in the editor can still fill the whole surface.
+     */
     static final float MAX_UNIT_DP = 440;
-    private static final String VERSION = "v1";
+    /** The smallest touch a control offers, and the narrowest a pill gets so it still reads as one. */
+    static final float MIN_TOUCH_DP = 48, MIN_PILL_WIDTH_DP = 72;
+    /** How far below the top row the stream's microphone and menu buttons reach: their 12 dp margin and 48 dp size. */
+    static final float TOP_BUTTONS_DP = 12 + 48;
 
-    /** One control's settings. {@code cx} and {@code cy} are fractions of the surface; NaN means the default place. */
+    /**
+     * One control's settings. {@code cx} and {@code cy} are fractions of the surface; NaN means the default place.
+     *
+     * <p>{@code widthScale} and {@code heightScale} size the control's box independently, each a multiple of its
+     * default width or height ({@link #baseWidth} or {@link #baseHeight} times the {@link #unit}), so a control can
+     * be resized to any shape up to the whole surface. A layout saved before free resizing had one scale for both
+     * and loads with the two equal, so it keeps its size and shape. {@link #serialize} writes the larger as the one
+     * scale an older build reads and adds the two as the seventh and eighth fields.
+     */
     public static final class Spec {
-        public float cx = Float.NaN, cy = Float.NaN, scale = 1;
+        public float cx = Float.NaN, cy = Float.NaN, widthScale = 1, heightScale = 1;
         public int opacity = MAX_OPACITY;
         public boolean hidden;
+        /** The touch area as a multiple of the box, {@link #MIN_REACH} to {@link #MAX_REACH}; saved as the ninth field. */
+        public float reach = MIN_REACH;
         /** The control's own default for {@link #hidden}; a spec that matches it is not saved. */
         final boolean defaultHidden;
 
@@ -69,16 +169,32 @@ public final class PadLayout {
             return !Float.isNaN(cx) && !Float.isNaN(cy);
         }
 
+        /** The larger of the two scales: the size the editor shows, and the one scale an older build reads. */
+        public float scale() {
+            return Math.max(widthScale, heightScale);
+        }
+
         void copyFrom(Spec other) {
-            cx = other.cx; cy = other.cy; scale = other.scale; opacity = other.opacity; hidden = other.hidden;
+            cx = other.cx; cy = other.cy; widthScale = other.widthScale; heightScale = other.heightScale;
+            opacity = other.opacity; hidden = other.hidden; reach = other.reach;
         }
 
         boolean isDefault() {
-            return !placed() && scale == 1 && opacity == MAX_OPACITY && hidden == defaultHidden;
+            return !placed() && widthScale == 1 && heightScale == 1 && opacity == MAX_OPACITY && hidden == defaultHidden
+                    && reach == MIN_REACH;
         }
     }
 
     private final Spec[] specs = new Spec[Control.values().length];
+    private final java.util.List<PadTouchZone> touchZones = new java.util.ArrayList<>();
+    private final java.util.List<PadCustomButton> customButtons = new java.util.ArrayList<>();
+    private Glyph glyph = Glyph.XBOX;
+    private PointerMode pointerMode = PointerMode.MOUSE;
+    /**
+     * The face cluster's buttons stand in the Nintendo arrangement ({@link PadInput#FACE_SWAPPED}): set by
+     * {@link #join} from where the members stood, and kept by {@link #split}. Saved by {@link PadLayoutCodec}.
+     */
+    private boolean facesSwapped;
 
     public PadLayout() {
         for (Control control : Control.values()) specs[control.ordinal()] = new Spec(control.hiddenByDefault);
@@ -88,17 +204,114 @@ public final class PadLayout {
         return specs[control.ordinal()];
     }
 
+    public java.util.List<PadTouchZone> touchZones() {
+        return java.util.Collections.unmodifiableList(touchZones);
+    }
+
+    java.util.List<PadTouchZone> mutableTouchZones() {
+        return touchZones;
+    }
+
+    public PadTouchZone touchZone(String id) {
+        if (id == null) return null;
+        for (PadTouchZone z : touchZones) if (id.equals(z.id)) return z;
+        return null;
+    }
+
+    public boolean addTouchZone(PadTouchZone zone) {
+        if (zone == null || touchZones.size() >= PadTouchZone.MAX_ZONES || touchZone(zone.id) != null) return false;
+        touchZones.add(zone);
+        return true;
+    }
+
+    public boolean removeTouchZone(String id) {
+        if (id == null) return false;
+        for (int i = 0; i < touchZones.size(); i++) {
+            if (id.equals(touchZones.get(i).id)) {
+                touchZones.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void clearTouchZones() {
+        touchZones.clear();
+    }
+
+    public String nextZoneId() {
+        for (int n = 1; n <= 99; n++) {
+            String candidate = "zone" + n;
+            if (touchZone(candidate) == null) return candidate;
+        }
+        return "zone_" + touchZones.size();
+    }
+
+    public java.util.List<PadCustomButton> customButtons() {
+        return java.util.Collections.unmodifiableList(customButtons);
+    }
+
+    public PadCustomButton customButton(String id) {
+        if (id == null) return null;
+        for (PadCustomButton b : customButtons) if (id.equals(b.id)) return b;
+        return null;
+    }
+
+    public boolean addCustomButton(PadCustomButton button) {
+        if (button == null || customButtons.size() >= PadCustomButton.MAX_CUSTOM_BUTTONS
+                || customButton(button.id) != null) return false;
+        customButtons.add(button);
+        return true;
+    }
+
+    public boolean removeCustomButton(String id) {
+        if (id == null) return false;
+        for (int i = 0; i < customButtons.size(); i++) {
+            if (id.equals(customButtons.get(i).id)) {
+                customButtons.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void clearCustomButtons() {
+        customButtons.clear();
+    }
+
+    public String nextCustomButtonId() {
+        for (int n = 1; n <= 999; n++) {
+            String candidate = "kbm" + n;
+            if (customButton(candidate) == null) return candidate;
+        }
+        return "kbm_" + customButtons.size();
+    }
+
     public PadLayout copy() {
         PadLayout copy = new PadLayout();
         for (int i = 0; i < specs.length; i++) copy.specs[i].copyFrom(specs[i]);
+        for (PadTouchZone z : touchZones) copy.touchZones.add(z.copy());
+        for (PadCustomButton b : customButtons) copy.customButtons.add(b.copy());
+        copy.glyph = glyph;
+        copy.pointerMode = pointerMode;
+        copy.facesSwapped = facesSwapped;
         return copy;
     }
 
     public void copyFrom(PadLayout other) {
         for (int i = 0; i < specs.length; i++) specs[i].copyFrom(other.specs[i]);
+        touchZones.clear();
+        for (PadTouchZone z : other.touchZones) touchZones.add(z.copy());
+        customButtons.clear();
+        for (PadCustomButton b : other.customButtons) customButtons.add(b.copy());
+        glyph = other.glyph;
+        pointerMode = other.pointerMode;
+        facesSwapped = other.facesSwapped;
     }
 
     public boolean isDefault() {
+        if (glyph != Glyph.XBOX || pointerMode != PointerMode.MOUSE || facesSwapped) return false;
+        if (!touchZones.isEmpty() || !customButtons.isEmpty()) return false;
         for (Spec spec : specs) {
             if (!spec.isDefault()) return false;
         }
@@ -107,10 +320,191 @@ public final class PadLayout {
 
     public void reset() {
         for (Spec spec : specs) spec.copyFrom(new Spec(spec.defaultHidden));
+        touchZones.clear();
+        customButtons.clear();
+        glyph = Glyph.XBOX;
+        pointerMode = PointerMode.MOUSE;
+        facesSwapped = false;
     }
 
+    /** Whether the face cluster's buttons stand in the Nintendo arrangement: B at the bottom, A right, Y left, X top. */
+    public boolean facesSwapped() {
+        return facesSwapped;
+    }
+
+    public void setFacesSwapped(boolean swapped) {
+        facesSwapped = swapped;
+    }
+
+    public Glyph glyph() {
+        return glyph;
+    }
+
+    public void setGlyph(Glyph glyph) {
+        this.glyph = glyph == null ? Glyph.XBOX : glyph;
+    }
+
+    public PointerMode pointerMode() {
+        return pointerMode;
+    }
+
+    public void setPointerMode(PointerMode mode) {
+        pointerMode = mode == null ? PointerMode.MOUSE : mode;
+    }
+
+    /**
+     * Shows the controls a preset names, at their default places, sizes and opacity: Minimal keeps the sticks, the
+     * D-pad, the face cluster and View and Menu; Full adds every other gamepad control and the pointer touchpad. Both
+     * keep the face cluster and the D-pad whole. The
+     * Steam Controller controls follow their own setting and stay as they are; the WASD stick, a keyboard control,
+     * stays opt-in like the pointer touchpad.
+     */
+    public void applyPreset(Preset preset) {
+        // A preset chooses which controls show; the glyph family and what the pointer touchpad does are the
+        // player's other choices and stay as they are, so the editor's buttons do not visibly revert.
+        Glyph keptGlyph = glyph;
+        PointerMode keptPointerMode = pointerMode;
+        // Presets show the face cluster whole: in the arrangement its members stand in, split or all four hidden.
+        if (spec(Control.FACE).hidden) takeFaceArrangement();
+        boolean keptFacesSwapped = facesSwapped;
+        Spec[] keptSteam = new Spec[specs.length];
+        for (Control control : Control.values()) {
+            if (!control.steam) continue;
+            keptSteam[control.ordinal()] = new Spec(control.hiddenByDefault);
+            keptSteam[control.ordinal()].copyFrom(spec(control));
+        }
+        reset();
+        for (Control control : Control.values()) {
+            if (control.steam) spec(control).copyFrom(keptSteam[control.ordinal()]);
+        }
+        glyph = keptGlyph;
+        pointerMode = keptPointerMode;
+        facesSwapped = keptFacesSwapped;
+        if (preset == Preset.DEFAULT) return;
+        for (Control control : Control.values()) {
+            if (control.steam) continue;
+            boolean shown;
+            switch (preset) {
+                case MINIMAL:
+                    shown = control == Control.LEFT_STICK || control == Control.RIGHT_STICK || control == Control.DPAD ||
+                            control == Control.FACE || control == Control.SELECT || control == Control.START;
+                    break;
+                case FULL:
+                    // Presets keep the face cluster and the D-pad whole; a split is the player's own arrangement.
+                    shown = control != Control.WASD && control.cluster() == null;
+                    break;
+                default:
+                    shown = !control.hiddenByDefault;
+                    break;
+            }
+            spec(control).hidden = !shown;
+        }
+    }
+
+    /** Gives the control one scale for its width and height: its default shape at {@code scale} times its size. */
     public void setScale(Control control, float scale) {
-        spec(control).scale = clamp(scale, MIN_SCALE, MAX_SCALE);
+        setSize(control, scale, scale);
+    }
+
+    /** Sizes the control's width and height independently, each as a multiple of its default ({@link Spec}). */
+    public void setSize(Control control, float widthScale, float heightScale) {
+        Spec spec = spec(control);
+        spec.widthScale = clampScale(widthScale);
+        spec.heightScale = clampScale(heightScale);
+    }
+
+    static float clampScale(float scale) {
+        return Float.isNaN(scale) ? 1 : clamp(scale, MIN_SCALE, MAX_SCALE);
+    }
+
+    /**
+     * Gives the control the box ({@code left}, {@code top}, {@code w}, {@code h}) in pixels of a {@code width} x
+     * {@code height} surface: its center, and its width and height scales, each between a full touch and the
+     * surface. The editor's corner handles size controls this way, and so can a layout carried over from pixel boxes.
+     */
+    public void setBounds(Control control, float left, float top, float w, float h, float width, float height,
+                          float density) {
+        float u = unit(width, height, density);
+        setSize(control, Math.min(w, width) / Math.max(1e-6f, baseWidth(control) * u),
+                Math.min(h, height) / Math.max(1e-6f, baseHeight(control) * u));
+        moveTo(control, left + w / 2, top + h / 2, width, height, density);
+    }
+
+    /**
+     * Scales the control from {@code widthScale} x {@code heightScale} by {@code factor} in both directions, keeping
+     * its shape: the factor stops where a side would fall below {@link #MIN_SCALE} or grow past this surface.
+     * Pinching and the editor's plus and minus buttons resize this way; the corner handles size each side alone.
+     */
+    public void scaleFrom(Control control, float widthScale, float heightScale, float factor, float width,
+                          float height, float density) {
+        float least = Math.max(MIN_SCALE / Math.max(1e-6f, widthScale), MIN_SCALE / Math.max(1e-6f, heightScale));
+        float most = Float.MAX_VALUE;
+        if (width > 0 && height > 0) {
+            // As wide or as tall as the surface, whichever comes first; a surface not yet laid out sets no limit.
+            float u = unit(width, height, density);
+            most = Math.min(width / Math.max(1e-6f, baseWidth(control) * u * widthScale),
+                    height / Math.max(1e-6f, baseHeight(control) * u * heightScale));
+        }
+        float f = Float.isNaN(factor) ? 1 : factor;
+        // Where the two limits cross (a side at its smallest, another past a small surface), it can shrink, not grow.
+        f = most >= least ? Math.max(least, Math.min(most, f)) : Math.min(f, 1);
+        setSize(control, widthScale * f, heightScale * f);
+    }
+
+    /**
+     * Whether the layout shows the control, the settings aside: not hidden, and for a split member, only while its
+     * cluster is hidden, so a cluster and its members never show together.
+     */
+    public boolean shown(Control control) {
+        if (spec(control).hidden) return false;
+        Control cluster = control.cluster();
+        return cluster == null || spec(cluster).hidden;
+    }
+
+    /** Whether a cluster is split: it is hidden and at least one of its members shows in its place. */
+    public boolean isSplit(Control cluster) {
+        if (!spec(cluster).hidden) return false;
+        for (Control member : members(cluster)) {
+            if (!spec(member).hidden) return true;
+        }
+        return false;
+    }
+
+    /** Splits the face cluster or the D-pad into its four members ({@link PadLayoutClusters#split}). */
+    public void split(Control cluster, float width, float height, float density) {
+        PadLayoutClusters.split(this, cluster, width, height, density);
+    }
+
+    /** Joins a split cluster again where its members stand ({@link PadLayoutClusters#join}). */
+    public void join(Control cluster, float width, float height, float density) {
+        PadLayoutClusters.join(this, cluster, width, height, density);
+    }
+
+    /** Takes the face cluster's arrangement from where its members stand ({@link PadLayoutClusters#takeFaceArrangement}). */
+    public void takeFaceArrangement() {
+        PadLayoutClusters.takeFaceArrangement(this);
+    }
+
+    static boolean arrangement(float[][] centers, boolean current) {
+        return PadLayoutClusters.arrangement(centers, current);
+    }
+
+    static void memberBox(Control member, float left, float top, float width, float height, float density, float[] out) {
+        PadLayoutClusters.memberBox(member, left, top, width, height, density, out);
+    }
+
+    static float[][] memberBoxes(Control cluster, float left, float top, float width, float height, float surfaceWidth,
+                                 float surfaceHeight, float density) {
+        return PadLayoutClusters.memberBoxes(cluster, left, top, width, height, surfaceWidth, surfaceHeight, density);
+    }
+
+    /** Sets a control's touch area, kept between {@link #MIN_REACH} and {@link #MAX_REACH}. */
+    public void setReach(Control control, float reach) {
+        spec(control).reach = clampReach(reach);
+    }
+
+    static float clampReach(float reach) {
+        return Float.isNaN(reach) ? MIN_REACH : clamp(reach, MIN_REACH, MAX_REACH);
     }
 
     public void setOpacity(Control control, int opacity) {
@@ -126,114 +520,32 @@ public final class PadLayout {
         spec.cy = clamp(y, halfH, Math.max(halfH, height - halfH)) / Math.max(1, height);
     }
 
-    /**
-     * The default size unit: the short side of the surface, capped for tablets, and narrow enough
-     * that the left and right clusters (about 1.75 units together) never meet on a portrait phone.
-     */
     static float unit(float width, float height, float density) {
-        return Math.min(Math.min(Math.min(width, height), MAX_UNIT_DP * density), width / 1.75f);
+        return PadLayoutDefaults.unit(width, height, density);
     }
 
-    /** Width and height of a control at scale 1, in units. */
     static float baseWidth(Control control) {
-        switch (control.shape) {
-            // The WASD stick takes the right stick's size so its default place fits between the clusters.
-            case STICK: return control == Control.LEFT_STICK ? .42f : .34f;
-            case DPAD: return .30f;
-            case FACE: return .40f;
-            case PILL: return .25f;
-            default: return control == Control.L3 || control == Control.R3 ? .13f : .11f;
-        }
+        return PadLayoutDefaults.baseWidth(control);
     }
 
     static float baseHeight(Control control) {
-        return control.shape == Shape.PILL ? .12f : baseWidth(control);
+        return PadLayoutDefaults.baseHeight(control);
     }
 
-    /**
-     * Width and height of a control in pixels at {@code scale}: never below a 48 dp touch, and the
-     * pill shoulders and triggers never narrower than 72 dp, whatever the surface or the scale.
-     */
     static float width(Control control, float u, float density, float scale) {
-        return Math.max(baseWidth(control) * u * scale,
-                (control.shape == Shape.PILL ? MIN_PILL_WIDTH_DP : MIN_TOUCH_DP) * density);
+        return PadLayoutDefaults.width(control, u, density, scale);
     }
 
     static float height(Control control, float u, float density, float scale) {
-        return Math.max(baseHeight(control) * u * scale, MIN_TOUCH_DP * density);
+        return PadLayoutDefaults.height(control, u, density, scale);
     }
 
-    /** The smallest touch a control offers, and the narrowest a pill gets so it still reads as one. */
-    static final float MIN_TOUCH_DP = 48, MIN_PILL_WIDTH_DP = 72;
-
-    /** How far below the top row the stream's microphone and menu buttons reach: their 12 dp margin and 48 dp size. */
-    static final float TOP_BUTTONS_DP = 12 + 48;
-
-    /**
-     * The default center of a control, in pixels, from the nearest edges of the surface. Edge controls
-     * keep their margins from their own size, so a control grown to its minimum touch on a small
-     * surface still clears its neighbours: the shoulder pair, the top row and the stick clicks below
-     * the clusters.
-     */
     static void defaultCenter(Control control, float width, float height, float u, float density, float[] out) {
-        float pillW = width(Control.LT, u, density, 1), pillH = height(Control.LT, u, density, 1);
-        float round = width(Control.HOME, u, density, 1), click = width(Control.L3, u, density, 1);
-        float rowStep = Math.max(.17f * u, round + 8 * density);
-        float clickTop = height - .035f * u - click - .02f * u;
-        float x, y;
-        switch (control) {
-            case LEFT_STICK:
-                x = .28f * u;
-                y = Math.min(height - .44f * u, clickTop - height(control, u, density, 1) / 2);
-                break;
-            case DPAD: x = .66f * u; y = height - .17f * u; break;
-            case FACE:
-                x = width - .27f * u;
-                y = Math.min(height - .44f * u, clickTop - height(control, u, density, 1) / 2);
-                break;
-            case RIGHT_STICK: x = width - .68f * u; y = height - .19f * u; break;
-            case LT: x = .045f * u + pillW / 2; y = .04f * u + pillH / 2; break;
-            case LB: x = .045f * u + pillW / 2; y = .07f * u + pillH * 1.5f; break;
-            case RT: x = width - .045f * u - pillW / 2; y = .04f * u + pillH / 2; break;
-            case RB: x = width - .045f * u - pillW / 2; y = .07f * u + pillH * 1.5f; break;
-            case L3: x = .035f * u + click / 2; y = height - .035f * u - click / 2; break;
-            case R3: x = width - .035f * u - click / 2; y = height - .035f * u - click / 2; break;
-            case SELECT: x = width / 2 - rowStep; y = .035f * u + round / 2; break;
-            case START: x = width / 2 + rowStep; y = .035f * u + round / 2; break;
-            case WASD: {
-                // Between the clusters and below the touchpad, clear of every default control until it is moved, and
-                // of the microphone and menu buttons, which sit below the top row. Where the clusters leave no room
-                // below the buttons (16:10 and short 16:9 screens), it keeps its spot right below the touchpad;
-                // the buttons can be dragged.
-                float touchpadBottom = .035f * u + round + Math.max(.02f * u, 8 * density) + pillH;
-                float buttonsBottom = touchpadBottom + TOP_BUTTONS_DP * density;
-                float size = height(control, u, density, 1);
-                x = width / 2;
-                y = Math.max(height / 2, buttonsBottom + 8 * density + size / 2);
-                if (!clearOfDefaults(control, x, y, size, width, height, u, density)) {
-                    y = Math.max(height / 2, touchpadBottom + 8 * density + size / 2);
-                }
-                break;
-            }
-            case TOUCHPAD: x = width / 2; y = .035f * u + round + Math.max(.02f * u, 8 * density) + pillH / 2; break;
-            default: x = width / 2; y = .035f * u + round / 2; break; // HOME
-        }
-        out[0] = x;
-        out[1] = y;
+        PadLayoutDefaults.defaultCenter(control, width, height, u, density, out);
     }
 
-    /** Whether a square {@code size} control centred at x, y stays off every other control at its default place. */
-    private static boolean clearOfDefaults(Control self, float x, float y, float size, float width, float height,
-                                           float u, float density) {
-        if (y + size / 2 > height) return false;
-        float[] center = new float[2];
-        for (Control other : Control.values()) {
-            if (other == self) continue;
-            defaultCenter(other, width, height, u, density, center);
-            float w = width(other, u, density, 1), h = height(other, u, density, 1);
-            if (Math.abs(center[0] - x) < (w + size) / 2 && Math.abs(center[1] - y) < (h + size) / 2) return false;
-        }
-        return true;
+    static float[] steamCenters(float width, float height, float u, float density) {
+        return PadLayoutDefaults.steamCenters(width, height, u, density);
     }
 
     /**
@@ -243,11 +555,11 @@ public final class PadLayout {
     public float[] bounds(Control control, float width, float height, float density, float[] out) {
         Spec spec = spec(control);
         float u = unit(width, height, density);
-        float w = width(control, u, density, spec.scale), h = height(control, u, density, spec.scale);
-        // A control larger than the surface is shrunk to fit, keeping its shape.
-        float fit = Math.min(1, Math.min(width / Math.max(1, w), height / Math.max(1, h)));
-        w *= fit;
-        h *= fit;
+        // Never wider or taller than the surface: a control grown to the whole surface fills it, and one sized on a
+        // larger surface (before a fold or a window resize) fits again. A scale of 2 or less, all a layout saved
+        // before free resizing has, never reaches the surface's size, so such a layout keeps its shape.
+        float w = Math.min(width(control, u, density, spec.widthScale), Math.max(0, width));
+        float h = Math.min(height(control, u, density, spec.heightScale), Math.max(0, height));
         float cx, cy;
         if (spec.placed()) {
             cx = spec.cx * width;
@@ -264,57 +576,14 @@ public final class PadLayout {
         return out;
     }
 
-    /** "v1|ID,cx,cy,scale,opacity,hidden|..." for controls that differ from the default; "v1" alone for none. */
+    /** Serializes edits to the v1 wire format ({@link PadLayoutCodec#serialize}). */
     public String serialize() {
-        StringBuilder out = new StringBuilder(VERSION);
-        for (Control control : Control.values()) {
-            Spec spec = spec(control);
-            if (spec.isDefault()) continue;
-            out.append('|').append(control.name()).append(',')
-                    .append(spec.placed() ? String.format(Locale.ROOT, "%.4f", spec.cx) : "-").append(',')
-                    .append(spec.placed() ? String.format(Locale.ROOT, "%.4f", spec.cy) : "-").append(',')
-                    .append(String.format(Locale.ROOT, "%.3f", spec.scale)).append(',')
-                    .append(spec.opacity).append(',')
-                    .append(spec.hidden ? '1' : '0');
-        }
-        return out.toString();
+        return PadLayoutCodec.serialize(this);
     }
 
-    /**
-     * Reads {@link #serialize} output. Unknown controls and broken entries are skipped and the rest
-     * kept, so a layout from a newer version still loads what this one knows. Null or another version
-     * gives the default layout.
-     */
+    /** Reads serialized v1/v2 layouts ({@link PadLayoutCodec#parse}). */
     public static PadLayout parse(String text) {
-        PadLayout layout = new PadLayout();
-        if (text == null) return layout;
-        String[] parts = text.split("\\|");
-        if (parts.length == 0 || !VERSION.equals(parts[0])) return layout;
-        for (int i = 1; i < parts.length; i++) {
-            String[] fields = parts[i].split(",", -1);
-            if (fields.length < 6) continue;
-            Control control = Control.named(fields[0]);
-            if (control == null) continue;
-            try {
-                Spec spec = new Spec();
-                if (!"-".equals(fields[1]) && !"-".equals(fields[2])) {
-                    spec.cx = clamp(Float.parseFloat(fields[1]), 0, 1);
-                    spec.cy = clamp(Float.parseFloat(fields[2]), 0, 1);
-                    if (Float.isNaN(spec.cx) || Float.isNaN(spec.cy)) {
-                        spec.cx = Float.NaN;
-                        spec.cy = Float.NaN;
-                    }
-                }
-                spec.scale = clamp(Float.parseFloat(fields[3]), MIN_SCALE, MAX_SCALE);
-                if (Float.isNaN(spec.scale)) spec.scale = 1;
-                spec.opacity = Math.max(MIN_OPACITY, Math.min(MAX_OPACITY, Integer.parseInt(fields[4])));
-                spec.hidden = "1".equals(fields[5]);
-                layout.spec(control).copyFrom(spec);
-            } catch (NumberFormatException ignored) {
-                // Skip this entry and keep the rest.
-            }
-        }
-        return layout;
+        return PadLayoutCodec.parse(text);
     }
 
     static float clamp(float value, float min, float max) {

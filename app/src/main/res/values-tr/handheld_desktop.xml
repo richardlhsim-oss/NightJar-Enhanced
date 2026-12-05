@@ -28,11 +28,10 @@
     <string name="desktop_zoom_enable">Sıkıştırarak yakınlaştırma ve kaydırmayı etkinleştir</string>
     <string name="desktop_zoom_disable">Sıkıştırarak yakınlaştırma ve kaydırmayı devre dışı bırak</string>
     <string name="desktop_zoom_reset">Yakınlaştırmayı sıfırla</string>
-    <string name="desktop_zoom_help">4 kata kadar yakınlaştırmak için iki parmakla sıkıştırın; kaydırmak için iki parmağı sürükleyin. Tek parmak seçili dokunma modunu korur. Yakınlaştırma kontrolleri etkinken iki parmakla kaydırmanın yerini alır.</string>
-    <string name="desktop_zoom_surface_help">Android 5 ve 6’da yakınlaştırmayı kullanmak için yayın ayarlarında TextureView’ı etkinleştirip yeniden bağlanın.</string>
+    <string name="desktop_zoom_help">0,5× ile 4× arasında yakınlaştırmak için iki parmağınızı sıkıştırıp açın; görüntüyü siyah kenarlıklar dahil serbestçe taşımak için iki parmağınızla sürükleyin. Tek parmak seçili dokunma modunu korur. Yakınlaştırma kontrolleri etkinken iki parmakla kaydırmanın yerini alır.</string>
     <string name="desktop_output">Video çıkışı (yayını yeniden bağlar)</string>
     <string name="desktop_output_device">Bu cihaz</string>
-    <string name="desktop_touchpad_help">Video harici ekranınızda. Bu ekranı dokunmatik yüzey olarak kullanın. Klavye, oyun düğmeleri ve yayın menüsü burada kullanılabilir.</string>
+    <string name="desktop_touchpad_help">Video harici ekranınızda. Bu ekranı dokunmatik yüzey olarak kullanın. Klavye, oyun düğmeleri ve Kontrol Merkezi burada kullanılabilir.</string>
     <string name="desktop_pacing_fallback">Harici ekran: kareler gelir gelmez gösterilir.</string>
     <string name="desktop_display_unavailable">Yayını gösterebilecek harici ekran yok, bu nedenle yayın bu cihazda kalıyor.</string>
     <string name="controller_axes_title">Çubuklar, tetikler ve D-pad</string>

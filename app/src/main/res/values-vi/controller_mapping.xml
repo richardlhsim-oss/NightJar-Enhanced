@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Nút tay cầm điều khiển</string>
-    <string name="controller_mapping_summary">Gán lại nút cho từng mẫu tay cầm điều khiển</string>
+    <string name="controller_mapping_title">Gán lại nút</string>
+    <string name="controller_mapping_summary">Gán lại nút và cần điều khiển hoặc đổi loại tay cầm báo về PC khi trò chơi hiển thị sai biểu tượng nút.</string>
     <string name="controller_mapping_intro">Nhấn “Gán một nút”, rồi nhấn nút trên tay cầm điều khiển cần gán lại.\nThay đổi áp dụng cho stream tiếp theo.</string>
     <string name="controller_mapping_waiting">Hãy kết nối tay cầm điều khiển rồi nhấn “Gán một nút”.</string>
     <string name="controller_mapping_unnamed">Tay cầm điều khiển</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Kết nối dưới dạng</string>
     <string name="controller_connect_as_automatic">Tự động</string>
     <string name="controller_connect_as_xbox_summary">Xbox (không có cảm biến chuyển động và bàn di chuột)</string>
-    <string name="pc_tap_to_pair">%1$s\nNhấn để ghép đôi</string>
+    <string name="controller_button_scan">Nút phụ %1$s</string>
 </resources>

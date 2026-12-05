@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="stream_hotkeys_title">Atajos de la transmisión</string>
-    <string name="stream_hotkeys_summary">Las combinaciones de teclas propias de Nightjar durante la transmisión.</string>
+    <string name="stream_hotkeys_summary">Atajos locales de Nightjar durante la transmisión (como abrir el Centro de control). Cambia cualquiera que choque con un juego.</string>
     <string name="stream_hotkey_change">Cambiar</string>
     <string name="stream_hotkey_off">Desactivada</string>
     <string name="stream_hotkey_reset">Restablecer</string>
@@ -22,8 +22,10 @@
     <string name="stream_hotkey_action_quit">Desconectar</string>
     <string name="stream_hotkey_action_capture">Liberar o capturar la entrada</string>
     <string name="stream_hotkey_action_overlay">Superposición de rendimiento</string>
-    <string name="stream_hotkey_action_stream_menu">Menú de la transmisión</string>
+    <string name="stream_hotkey_action_stream_menu">Centro de control</string>
     <string name="stream_hotkey_action_cursor">Mostrar u ocultar el cursor</string>
+    <string name="stream_hotkey_action_mouse_mode">Cambiar el modo del ratón</string>
+    <string name="stream_hotkey_action_mouse_mode_lock">Bloquear o desbloquear el modo del ratón</string>
     <string name="stream_hotkey_moved">%1$s ahora es %2$s</string>
     <string name="stream_hotkeys_unavailable">Atajos de la transmisión no disponibles: %1$s</string>
 </resources>

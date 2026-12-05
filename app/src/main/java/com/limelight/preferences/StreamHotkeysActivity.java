@@ -129,6 +129,8 @@ public final class StreamHotkeysActivity extends NightjarActivity {
             case StreamHotkeys.OVERLAY: return R.string.stream_hotkey_action_overlay;
             case StreamHotkeys.PC_KEYBOARD: return R.string.pc_keyboard_title;
             case StreamHotkeys.CURSOR: return R.string.stream_hotkey_action_cursor;
+            case StreamHotkeys.MOUSE_MODE: return R.string.stream_hotkey_action_mouse_mode;
+            case StreamHotkeys.MOUSE_MODE_LOCK: return R.string.stream_hotkey_action_mouse_mode_lock;
             default: throw new IllegalArgumentException("No label for stream hotkey " + id);
         }
     }

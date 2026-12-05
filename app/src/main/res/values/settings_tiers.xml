@@ -1,34 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    The main rows of each Settings section (StreamSettings.SECTIONS), at most eight. Every other
-    row of the section folds behind its "More … settings" row; search still finds it. The desktop
-    client checks its own list against this file, and scripts/generate-settings.py writes the
-    Tier column of docs/settings.md from it.
+    The main rows of each Settings section (StreamSettings.SECTIONS), at most eight, in the order
+    preferences.xml shows them in the section's untitled first group. Every other row of the
+    section folds behind its "More … settings (n)" row; search still finds it. The simple layer
+    (simple) has no More row: all six of its rows are main. Desktop Nightjar
+    mirrors this list (MAIN_KEYS, mapped through ANDROID_KEYS), and scripts/generate-settings.py
+    writes the Tier column of docs/settings.md from it.
 -->
 <resources>
+    <string-array name="settings_tier_simple" translatable="false">
+        <item>simple_smoothness</item>
+        <item>simple_picture</item>
+        <item>simple_screen</item>
+        <item>simple_hdr</item>
+        <item>checkbox_console_home</item>
+        <item>simple_back_to_recommended</item>
+    </string-array>
     <string-array name="settings_tier_video" translatable="false">
         <item>list_resolution</item>
         <item>list_fps</item>
+        <item>automatic_bitrate</item>
         <item>seekbar_bitrate_kbps</item>
-        <item>checkbox_auto_bitrate</item>
-        <item>list_mobile_bitrate_kbps</item>
         <item>seekbar_remote_bitrate_kbps</item>
-        <item>video_format</item>
         <item>checkbox_enable_hdr</item>
     </string-array>
     <string-array name="settings_tier_display" translatable="false">
-        <item>checkbox_stretch_video</item>
+        <item>video_scaling</item>
         <item>stream_orientation</item>
+        <item>checkbox_vrr</item>
+        <item>frame_pacing</item>
     </string-array>
-    <string-array name="settings_tier_input" translatable="false">
-        <item>checkbox_multi_controller</item>
+    <string-array name="settings_tier_controller" translatable="false">
+        <item>controllers</item>
         <item>controller_button_mapping</item>
         <item>controller_test</item>
-        <item>checkbox_flip_face_buttons</item>
-        <item>checkbox_touchscreen_trackpad</item>
+        <item>seekbar_deadzone</item>
+        <item>seekbar_trigger_deadzone</item>
+        <item>list_rumble_feel</item>
+    </string-array>
+    <string-array name="settings_tier_input" translatable="false">
+        <item>touch_mode</item>
+        <item>checkbox_absolute_mouse_mode</item>
         <item>checkbox_show_onscreen_controls</item>
-        <item>checkbox_keyboard_follows_text_fields</item>
-        <item>checkbox_clipboard_sync</item>
     </string-array>
     <string-array name="settings_tier_audio" translatable="false">
         <item>list_audio_config</item>
@@ -38,34 +51,23 @@
     </string-array>
     <string-array name="settings_tier_streaming" translatable="false">
         <item>checkbox_enable_perf_overlay</item>
-        <item>checkbox_auto_reconnect</item>
+        <item>performance_overlay_position</item>
+        <item>performance_overlay_opacity</item>
+        <item>network_tests</item>
     </string-array>
     <string-array name="settings_tier_app" translatable="false">
-        <item>checkbox_always_dark</item>
+        <item>theme</item>
         <item>list_languages</item>
-        <item>checkbox_console_home</item>
-        <item>checkbox_quick_resume</item>
-        <item>pin_lock</item>
+        <item>list_open_on_start</item>
         <item>help</item>
         <item>report_problem</item>
         <item>check_updates_now</item>
     </string-array>
     <string-array name="settings_tier_advanced" translatable="false">
-        <item>checkbox_rust_engine</item>
-        <item>low_latency_decoding</item>
-        <item>low_latency_customize</item>
+        <item>checkbox_phone_performance_hints</item>
         <item>gpu_driver</item>
-        <item>checkbox_gpu_max_clocks</item>
-        <item>checkbox_texture_view</item>
-        <item>checkbox_vulkan_render</item>
     </string-array>
     <string-array name="settings_tier_debug" translatable="false">
         <item>list_fec_choice</item>
-        <item>checkbox_rate_change_bitrate</item>
-        <item>checkbox_tell_host_wireless</item>
-        <item>checkbox_tell_host_link_speed</item>
-        <item>checkbox_network_priority</item>
-        <item>checkbox_unbatched_input</item>
-        <item>checkbox_full_range</item>
     </string-array>
 </resources>

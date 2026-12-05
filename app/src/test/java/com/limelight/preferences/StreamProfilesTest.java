@@ -210,6 +210,20 @@ public class StreamProfilesTest {
     }
 
     @Test
+    public void aLayerThatTurnsVrrOffGetsItsPacingBack() {
+        PreferenceConfiguration.readPreferences(app);
+        PreferenceManager.getDefaultSharedPreferences(app).edit().putString("frame_pacing", "balanced").commit();
+        PreferenceConfiguration config = PreferenceConfiguration.readPreferences(app);
+        config.vrr = true;
+        assertEquals(PreferenceConfiguration.FRAME_PACING_MIN_LATENCY,
+                PreferenceConfiguration.layeredFramePacing(app, config, "smoothness"));
+        config.vrr = false;
+        assertEquals(PreferenceConfiguration.FRAME_PACING_BALANCED, PreferenceConfiguration.layeredFramePacing(app, config, null));
+        assertEquals(PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS,
+                PreferenceConfiguration.layeredFramePacing(app, config, "smoothness"));
+    }
+
+    @Test
     public void aMobileLimitOutsideTheChoicesIsReadSafely() {
         assertEquals(0, PreferenceConfiguration.mobileBitrateLimit("0"));
         assertEquals(0, PreferenceConfiguration.mobileBitrateLimit("junk"));

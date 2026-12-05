@@ -66,30 +66,19 @@ public class NvConnectionFirstBitrateTest {
         assertEquals(40000, NvConnectionHapticsFlagTest.CapturingBridge.bitrate);
     }
 
-    // The link test measured worse on the NUC (rust/PERFORMANCE.md), so it runs only when switched
-    // on: by default a new stream at the automatic bitrate on a PC with the test is not tested.
-    @Test public void theLinkTestIsOffByDefaultAndRunsOnlyWhenSwitchedOn() throws Exception {
+    // The pre-stream link test measured worse on the NUC (rust/PERFORMANCE.md) and was retired:
+    // stored checkbox_link_probe values are removed cleanly on read and automatic streams launch directly.
+    @Test public void retiredLinkProbePrefIsClearedOnRead() throws Exception {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
-        prefs.edit().clear().commit();
+        prefs.edit().clear().putBoolean("checkbox_link_probe", true).putBoolean("checkbox_pyrowave_preacquire", true).commit();
         NvConnectionRecoveryTest.FakeHost.linkMbps = 25;
-        PreferenceConfiguration defaults = PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication());
-        assertTrue(defaults.automaticBitrate);
-        assertFalse(defaults.linkProbe);
-        assertFalse(defaults.probesFirstBitrate());
-        start(NEW + PROBE, 40000, defaults.probesFirstBitrate(), null);
+        PreferenceConfiguration config = PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication());
+        assertTrue(config.automaticBitrate);
+        assertFalse(prefs.contains("checkbox_link_probe"));
+        assertFalse(prefs.contains("checkbox_pyrowave_preacquire"));
+        start(NEW + PROBE, 40000, false, null);
         assertEquals(List.of("launch"), NvConnectionRecoveryTest.FakeHost.requests);
         assertEquals(40000, NvConnectionHapticsFlagTest.CapturingBridge.bitrate);
-
-        prefs.edit().putBoolean("checkbox_link_probe", true).commit();
-        PreferenceConfiguration on = PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication());
-        assertTrue(on.probesFirstBitrate());
-        start(NEW + PROBE, 40000, on.probesFirstBitrate(), null);
-        assertEquals(List.of("bandwidth-probe", "launch"), NvConnectionRecoveryTest.FakeHost.requests);
-        assertEquals(20000, NvConnectionHapticsFlagTest.CapturingBridge.bitrate);
-
-        // A bitrate the user set is never tested, switched on or not.
-        prefs.edit().putInt("seekbar_bitrate_kbps", 40000).putBoolean("bitrate_user_set", true).commit();
-        assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).probesFirstBitrate());
         prefs.edit().clear().commit();
     }
 
@@ -114,9 +103,9 @@ public class NvConnectionFirstBitrateTest {
     @Test public void theErrorCorrectionSettingReachesTheLaunch() throws Exception {
         start(NEW + FEC, 20000, false, FecChoice.AUTO);
         assertTrue(NvConnectionRecoveryTest.FakeHost.lastQuery, NvConnectionRecoveryTest.FakeHost.lastQuery
-                .endsWith("&" + FecChoice.LAUNCH_PARAMETER + "=auto"));
+                .contains("&" + FecChoice.LAUNCH_PARAMETER + "=auto"));
         start(NEW + FEC, 20000, false, FecChoice.fixed(30));
-        assertTrue(NvConnectionRecoveryTest.FakeHost.lastQuery.endsWith("&" + FecChoice.LAUNCH_PARAMETER + "=30"));
+        assertTrue(NvConnectionRecoveryTest.FakeHost.lastQuery.contains("&" + FecChoice.LAUNCH_PARAMETER + "=30"));
         start(NEW, 20000, false, FecChoice.AUTO);
         assertFalse(NvConnectionRecoveryTest.FakeHost.lastQuery.contains(FecChoice.LAUNCH_PARAMETER));
     }

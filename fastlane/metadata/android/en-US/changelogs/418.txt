@@ -1,0 +1,5 @@
+• Zero-latency client-side cursor sync (0x5542) with Rubylight 7.0.1+.
+• Frame Warp 2 upgraded to 3D rotational homography, scanout lead, and HDR-safe edges.
+• One-tap host updates from PC cards and the in-stream Control Center.
+• Per-game "Play audio on the PC too" override and stick outer dead zone (0–50%) with live Controller Studio preview.
+• Faster TV stutter recovery, cleaner TV Control Center layout, smoother pinch/scroll, and physical keyboard crash fix.

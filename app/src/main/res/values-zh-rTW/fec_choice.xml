@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_fec_choice">錯誤更正</string>
-    <string name="summary_fec_choice">電腦在影像中加入的復原資料量。自動會依照此裝置的遺失情況調整。不支援此選項的電腦使用自己的設定。</string>
+    <string name="title_fec_choice">錯誤更正（FEC）</string>
+    <string name="summary_fec_choice">傳送額外復原資料以修復遺失封包（與視訊位元速率共用頻寬）。若畫面經常破損，請嘗試自動。</string>
     <string name="fec_choice_host">電腦的設定</string>
     <string name="fec_choice_auto">自動</string>
-    <string name="title_link_probe">首次位元率前測試連線</string>
-    <string name="summary_link_probe">使用自動位元率的新串流會先測試與 Rubylight 電腦的連線，起始位元率不會超過連線能承受的程度。</string>
 </resources>

@@ -4,46 +4,73 @@ import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
 
 /**
- * The Rust streaming engine (nightjar-core, protocol/android in this repository), loaded from
- * libnightjar_core.so. MoonBridge routes a stream here when the user turned the engine on and
- * the stream needs nothing it lacks; the natives mirror MoonBridge's streaming natives and call
- * back into MoonBridge's bridge* methods, so renderers and listeners serve both engines.
+ * The streaming engine ({@code nightjar-core}, {@code protocol/android} in this repository), loaded
+ * from {@code libnightjar_core.so}. It is the only engine: {@link MoonBridge} starts every stream
+ * here, or fails the start with the reason ({@link #startRefusal}).
  */
 final class RustBridge {
     private RustBridge() {}
 
-    private static Boolean available;
+    private static volatile boolean initFailed;
 
-    /** Loads the library once; false (and the C engine) when it is missing or broken. */
-    static synchronized boolean isAvailable() {
-        if (available == null) {
-            boolean loaded;
-            try {
-                System.loadLibrary("nightjar_core");
-                loaded = init(BuildConfig.VERSION_NAME);
-            } catch (UnsatisfiedLinkError e) {
-                LimeLog.warning("Rust engine unavailable: " + e.getMessage());
-                loaded = false;
-            }
-            available = loaded;
-        }
-        return available;
+    /**
+     * Loads the library once via {@link NightjarJni}; false when missing or broken ({@link #loadFailure} says why).
+     * Never touches {@link MoonBridge} here; {@link #initStream()} binds {@code MoonBridge.class} lazily on stream start.
+     */
+    static boolean isAvailable() {
+        return NightjarJni.isAvailable();
     }
 
-    // GFE 3.22 (app version 7.1.431) introduced the encrypted control stream; the Rust engine
+    /** Why {@link #isAvailable} is false or stream bridge init failed, or null while available. */
+    static String loadFailure() {
+        String failure = NightjarJni.loadFailure();
+        if (failure != null) {
+            return failure;
+        }
+        return initFailed ? "its initialisation failed" : null;
+    }
+
+    static synchronized boolean initStream() {
+        if (!NightjarJni.isAvailable()) {
+            return false;
+        }
+        if (!NightjarJni.rustBridgeInit(BuildConfig.VERSION_NAME, MoonBridge.class)) {
+            initFailed = true;
+            LimeLog.warning("Streaming engine bridge initialisation failed");
+            return false;
+        }
+        initFailed = false;
+        return true;
+    }
+
+    // GFE 3.22 (app version 7.1.431) introduced the encrypted control stream; the engine
     // does not speak the older generations.
     private static final int[] MIN_APP_VERSION = {7, 1, 431};
 
     /**
-     * Why this stream cannot use the Rust engine, or null when it can. The library is checked
-     * separately (isAvailable), so this stays testable without it.
+     * Why the engine cannot start this stream, as the sentence the connecting screen shows, or null
+     * when it can. The library is checked separately ({@link #startRefusal}), so this stays
+     * testable without it.
      */
-    static String fallbackReason(String appVersion, int serverCodecModeSupport, boolean inputOnly) {
+    static String hostRefusal(String appVersion, int serverCodecModeSupport, boolean inputOnly) {
         if (!appVersionAtLeast(appVersion, MIN_APP_VERSION)) {
-            return "the host is older than GFE 3.22 (app version " + appVersion + ")";
+            return "This PC's streaming software is older than GFE 3.22 (app version " + appVersion +
+                    "), which Nightjar does not support. Update it, or use Sunshine, Apollo or Rubylight.";
         }
         if (!inputOnly && serverCodecModeSupport == 0) {
-            return "the host reports no codec support";
+            return "This PC reports no video codec it can encode, so the stream cannot start. " +
+                    "Check the PC's GPU and streaming software.";
+        }
+        return null;
+    }
+
+    /** Why the next stream cannot start (the host's, or the library's), or null when it can. */
+    static String startRefusal(String appVersion, int serverCodecModeSupport, boolean inputOnly) {
+        String refusal = hostRefusal(appVersion, serverCodecModeSupport, inputOnly);
+        if (refusal != null) return refusal;
+        if (!isAvailable()) {
+            return "Nightjar's streaming engine (libnightjar_core.so) cannot start: " + loadFailure() +
+                    ". Reinstall Nightjar, and send a problem report if this stays.";
         }
         return null;
     }
@@ -66,88 +93,4 @@ final class RustBridge {
         }
         return true;
     }
-
-    /** Loads the engine; {@code appVersion} names this app in the User-Agent of requests to the host. */
-    private static native boolean init(String appVersion);
-
-    static native int startConnection(String address, String appVersion, String rtspSessionUrl,
-                                      int serverCodecModeSupport, int width, int height, int fps,
-                                      int bitrate, int packetSize, int streamingRemotely,
-                                      int audioConfiguration, int supportedVideoFormats,
-                                      int clientRefreshRateX100, byte[] riAesKey, byte[] riAesIv,
-                                      int videoCapabilities, int colorSpace, int colorRange,
-                                      int hostFeatures, boolean inputOnly, boolean enableMic,
-                                      boolean hapticsPcm, int pyrowaveLinkMbps, int pyrowavePaceMbps,
-                                      boolean clientWireless, int networkGracePeriodMs, boolean packed444,
-                                      int packed444Modes, boolean remoteMonitor, boolean unbatchedInput,
-                                      boolean networkPriority, boolean roaming, boolean roamingMetered,
-                                      int audioPassthrough, int hdrFormat, int videoFecPercentage,
-                                      boolean pyrowaveEarly);
-    static native void stopConnection();
-    static native void interruptConnection();
-    static native int networkChanged(boolean metered);
-    static native boolean hostSaidGoodbye();
-    static native String getHostAddress();
-    static native int hostLossRound(String host, int port, String gateway);
-    static native int hostLossAfterGoodbye(boolean onLink, int round, long waitedMs);
-    static native void sendMouseMove(short deltaX, short deltaY);
-    static native void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight);
-    static native void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
-    static native void sendMouseButton(byte buttonEvent, byte mouseButton);
-    static native void sendMultiControllerInput(short controllerNumber, short activeGamepadMask, int buttonFlags, byte leftTrigger, byte rightTrigger, short leftStickX, short leftStickY, short rightStickX, short rightStickY);
-    static native int sendTouchEvent(byte eventType, int pointerId, float x, float y, float pressure, float contactAreaMajor, float contactAreaMinor, short rotation);
-    static native int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y, float pressure, float contactAreaMajor, float contactAreaMinor, short rotation, byte tilt);
-    static native int sendControllerArrivalEvent(byte controllerNumber, short activeGamepadMask, byte type, int supportedButtonFlags, short capabilities);
-    static native int sendControllerTouchEvent(byte controllerNumber, byte eventType, int pointerId, float x, float y, float pressure);
-    static native int sendControllerMotionEvent(byte controllerNumber, byte motionType, float x, float y, float z);
-    static native int sendControllerBatteryEvent(byte controllerNumber, byte batteryState, byte batteryPercentage);
-    static native void sendKeyboardInput(short keyMap, byte keyDirection, byte modifier, byte flags);
-    static native void sendMouseHighResScroll(short scrollAmount);
-    static native void sendMouseHighResHScroll(short scrollAmount);
-    static native void sendUtf8Text(byte[] text);
-    static native boolean sendServerCommand(byte[] payload);
-    static native int getPendingAudioDuration();
-
-    static native long audioConcealer();
-    static native int getPendingVideoFrames();
-    static native long getEstimatedRttInfo();
-    static native long getWireBytesReceived();
-    static native long getVideoReceiveBufferInfo();
-    static native boolean reportFrameSlack(long slackNs, long periodNs);
-    static native void flushPhaseLockReport();
-    static native int getPhaseLockLeadUs();
-    static native boolean hostSupportsControlMessage(int messageType);
-    static native boolean sendDisplayCaps(boolean hdr, float maxNits, float maxAverageNits, float minNits);
-    static native int getMicrophoneState();
-    static native int getHostPacked444Modes();
-    static native int getAnnouncedHdrFormat();
-    static native int sendMicrophonePcm(short[] pcm, int samples);
-    static native boolean requestReconfigure(int width, int height, int fpsMillihz);
-    static native boolean sendHostTimingRequest(boolean enabled);
-    static native boolean sendLinkNoticeRequest(boolean enabled);
-    static native boolean sendClockSyncProbe();
-    static native void presentClockStart(int minIntervalUs);
-    static native void presentClockStop();
-    static native void presentClockReset();
-    static native boolean presentClockSchedule(long hostUs, long readyNs, long[] out);
-    static native boolean presentClockStats(long[] out);
-    static native boolean presentClockOffset(long[] out);
-    static native boolean presentClockScheduleOnGrid(long hostUs, long readyNs, long anchorNs, long intervalNs,
-            long leadNs, long slackNs, long[] out);
-    static native void presentClockObserve(long hostUs);
-    static native int presentClockContentRate();
-    static native boolean sendCursorShapeRequest(boolean enabled);
-    static native boolean sendControllerAudio(int kind, byte[] payload);
-    static native boolean sendTextInputRequest(boolean enabled);
-    static native boolean sendRateChange(int serial, int bitrateKbps, int fpsMillihz);
-    static native boolean sendKeyboardLayout(String bcp47Tag);
-    // Clipboard sync (0x5508): MoonBridge.CLIPBOARD_SYNC_* and MoonBridge.CLIPBOARD_COPY_*.
-    static native int clipboardSyncStart(String current);
-    static native int clipboardSyncLocal(String text);
-    // USB forwarding (0x553A): a request id, or one of MoonBridge.USB_*.
-    static native int usbAttach(int fd, String path, String name, String address, int httpPort,
-                                int httpsPort, String serverCertificatePem, String uniqueId,
-                                byte[] clientCertificateDer, byte[] clientPrivateKeyPkcs8);
-    static native boolean usbDetach(int requestId);
-    static native String usbList();
 }

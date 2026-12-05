@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Encaminhar dispositivos USB</string>
-    <string name="summary_usb_forwarding">Adiciona dispositivos USB ao menu do stream: um dispositivo conectado a este, como uma mesa digitalizadora ou uma chave de segurança, passa a funcionar no PC. Requer um PC que ofereça encaminhamento USB.</string>
+    <string name="title_usb_forwarding">Encaminhamento USB</string>
+    <string name="summary_usb_forwarding">Encaminhe dispositivos USB conectados (como mesas digitalizadoras ou chaves de segurança) ao PC pela Central de controle. Requer suporte do PC.</string>
     <string name="stream_usb_devices">Dispositivos USB</string>
     <string name="usb_forwarding_pick_title">Encaminhar um dispositivo USB</string>
+    <string name="usb_forwarding_auto_button">Automático</string>
+    <string name="usb_forwarding_auto_title">Encaminhar sempre que conectado</string>
     <string name="usb_forwarding_none">Nenhum dispositivo USB para encaminhar. Hubs e os controles que este app gerencia por conta própria não aparecem.</string>
     <string name="usb_forwarding_detach">Desconectar %1$s</string>
     <string name="usb_forwarding_asking">Pedindo ao PC para conectar %1$s…</string>

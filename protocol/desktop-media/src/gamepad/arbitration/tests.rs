@@ -1,0 +1,799 @@
+//! SDL virtual gamepad tests for USB forwarding arbitration: a forwarded controller is paused
+//! here and comes back on every way the forwarding ends.
+
+use nightjar_core::control::HostCapabilities;
+
+use super::super::*;
+use crate::usb_arbitration::{Forwarded, Registry};
+
+const DUALSENSE: (u16, u16) = (0x054c, 0x0ce6);
+const XBOX: (u16, u16) = (0x045e, 0x0b12);
+
+/// A virtual gamepad SDL reports with `vid:pid` and no path (so no busid).
+unsafe fn virtual_pad((vid, pid): (u16, u16)) -> SDL_JoystickID {
+    // SAFETY: the caller holds the SDL test lock; the descriptor outlives the attach.
+    unsafe {
+        let mut desc: SDL_VirtualJoystickDesc = std::mem::zeroed();
+        desc.version = std::mem::size_of::<SDL_VirtualJoystickDesc>() as u32;
+        desc.r#type = SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
+        desc.vendor_id = vid;
+        desc.product_id = pid;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT.0 as u16;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT.0 as u16;
+        desc.button_mask = (1u32 << SDL_GAMEPAD_BUTTON_COUNT.0) - 1;
+        desc.axis_mask = (1u32 << SDL_GAMEPAD_AXIS_COUNT.0) - 1;
+        desc.name = c"Nightjar arbitration pad".as_ptr();
+        let id = SDL_AttachVirtualJoystick(&desc);
+        assert!(id.0 != 0, "{}", crate::sdl::error());
+        id
+    }
+}
+
+fn forwarded((vid, pid): (u16, u16)) -> Forwarded {
+    Forwarded::new(vid, pid, "1-2")
+}
+
+fn open_ids(pads: &Gamepads) -> Vec<u32> {
+    pads.pads.iter().map(|p| p.id.0).collect()
+}
+
+/// Paused while forwarded, closed for SDL's re-adds too, and reopened by the claim's release
+/// (a detach), by the end of the stream's panel, and never left paused once unplugged.
+#[test]
+fn a_forwarded_controller_pauses_and_comes_back_whenever_forwarding_stops() {
+    let _sdl = crate::sdl::TEST_LOCK.lock().unwrap();
+    // SAFETY: SDL calls on this test's thread.
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD), "{}", crate::sdl::error());
+        let registry = Registry::new();
+        let mut pads = Gamepads { arbitration: registry.clone(), ..Default::default() };
+        let dualsense = virtual_pad(DUALSENSE);
+        let xbox = virtual_pad(XBOX);
+        pads.added(dualsense).unwrap();
+        pads.added(xbox).unwrap();
+        assert!(!pads.arbitration_due());
+        let mut queue = InputQueue::new(&HostCapabilities { app_version: [7, 1, 431, -1], feature_flags: 0x03, ..Default::default() });
+        pads.announce_all(&mut queue);
+
+        // Detach: the claim is released.
+        let claim = registry.claim(registry.owner(), forwarded(DUALSENSE));
+        assert!(pads.arbitration_due());
+        assert!(pads.arbitrate(Some(&mut queue), true).is_empty());
+        assert!(!pads.arbitration_due());
+        assert_eq!(open_ids(&pads), vec![xbox.0], "only the forwarded controller pauses");
+        assert_eq!(pads.paused_count(), 1);
+        pads.added(dualsense).unwrap();
+        assert_eq!(open_ids(&pads), vec![xbox.0], "SDL adding it again keeps it closed while forwarded");
+        claim.release();
+        assert!(pads.arbitrate(Some(&mut queue), true).is_empty());
+        assert_eq!(pads.paused_count(), 0);
+        let back = pads.pads.iter().find(|p| p.id == dualsense).expect("reopened once forwarding stopped");
+        assert!(back.announced, "the PC is told it arrived again");
+
+        // The stream ends: its panel releases everything it claimed, whatever holds the devices.
+        let owner = registry.owner();
+        let held = registry.claim(owner, forwarded(DUALSENSE));
+        pads.arbitrate(None, false);
+        assert_eq!(open_ids(&pads), vec![xbox.0]);
+        registry.release_owner(owner);
+        pads.arbitrate(None, false);
+        assert!(open_ids(&pads).contains(&dualsense.0), "back after the stream's end");
+        drop(held);
+
+        // Unplugged while paused: nothing stays paused, and nothing fails to reopen.
+        let claim = registry.claim(registry.owner(), forwarded(DUALSENSE));
+        pads.arbitrate(None, false);
+        assert_eq!(pads.paused_count(), 1);
+        SDL_DetachVirtualJoystick(dualsense);
+        assert_eq!(pads.removed(dualsense), None, "a paused controller has no slot to free");
+        assert_eq!(pads.paused_count(), 0);
+        drop(claim);
+        assert!(pads.arbitrate(None, false).is_empty());
+        assert_eq!(open_ids(&pads), vec![xbox.0]);
+
+        // The forwarded controller leaves SDL (its driver went to the forwarding), and another
+        // of the model arrives meanwhile: it is opened, and later claims don't guess it either.
+        let other_dualsense = virtual_pad(DUALSENSE);
+        let claim = registry.claim(registry.owner(), forwarded(DUALSENSE));
+        pads.arbitrate(None, false);
+        pads.added(other_dualsense).unwrap();
+        assert!(open_ids(&pads).contains(&other_dualsense.0), "a newcomer is never paused on a guess");
+        let _webcam = registry.claim(registry.owner(), forwarded((0x046d, 0x085e)));
+        pads.arbitrate(None, false);
+        assert!(open_ids(&pads).contains(&other_dualsense.0), "nor by the next claim's arbitration");
+        drop(claim);
+        pads.arbitrate(None, false);
+        pads.removed(other_dualsense);
+        SDL_DetachVirtualJoystick(other_dualsense);
+
+        // A forwarded device of another model leaves every controller alone.
+        pads.arbitrate(None, false);
+        assert_eq!(open_ids(&pads), vec![xbox.0]);
+
+        pads.close_all();
+        SDL_DetachVirtualJoystick(xbox);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
+#[test]
+fn poll_sc26_never_locks_or_wakes_input_queue_when_empty_or_idle() {
+    use std::sync::Arc;
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+
+    struct EmptyBackend;
+    impl HidBackend for EmptyBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            Vec::new()
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            Err("no device".into())
+        }
+    }
+
+    let mut pads = Gamepads {
+        sc26: Sc26Manager::with_backend(Arc::new(EmptyBackend)),
+        ..Default::default()
+    };
+    let mut queue_locks = 0usize;
+    for _ in 0..5 {
+        let _ = pads.poll_sc26_with(true, |_| {
+            queue_locks += 1;
+        });
+    }
+    assert_eq!(
+        queue_locks, 0,
+        "default path with no SC26 attached must never lock InputQueue or wake the control thread"
+    );
+}
+
+#[test]
+fn sc26_direct_hid_is_skipped_under_gamescope_unless_overridden() {
+    assert!(super::super::sc26_direct_hid_allowed_for(false, None));
+    assert!(!super::super::sc26_direct_hid_allowed_for(true, None));
+    assert!(super::super::sc26_direct_hid_allowed_for(true, Some("1")));
+    assert!(!super::super::sc26_direct_hid_allowed_for(false, Some("0")));
+}
+
+#[test]
+fn sc26_disabled_when_controllers_off_never_opens_hid_or_disables_lizard_mode() {
+    use std::sync::{Arc, Mutex};
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+
+    #[derive(Default)]
+    struct CountingState {
+        opens: usize,
+        features: Vec<Vec<u8>>,
+    }
+    struct CountingDev(Arc<Mutex<CountingState>>);
+    impl HidDevice for CountingDev {
+        fn read_timeout(&mut self, _buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            self.0.lock().unwrap().features.push(report.to_vec());
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    struct CountingBackend(Arc<Mutex<CountingState>>);
+    impl HidBackend for CountingBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            vec![HidDeviceInfo {
+                path: "sc26-usb-0".into(),
+                vid: 0x28DE,
+                pid: 0x1302,
+                usage_page: 0xFF00,
+                interface_number: 2,
+                busid: None,
+            }]
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            self.0.lock().unwrap().opens += 1;
+            Ok(Box::new(CountingDev(Arc::clone(&self.0))))
+        }
+    }
+
+    let state = Arc::new(Mutex::new(CountingState::default()));
+    let mut pads = Gamepads {
+        sc26: Sc26Manager::with_backend(Arc::new(CountingBackend(Arc::clone(&state)))),
+        ..Default::default()
+    };
+    pads.configure(&crate::config::Settings {
+        controllers: false,
+        ..Default::default()
+    });
+    for _ in 0..3 {
+        let _ = pads.poll_sc26(None, false);
+    }
+    assert_eq!(state.lock().unwrap().opens, 0, "SC26 HID must not be opened when controllers=false");
+    assert!(
+        state.lock().unwrap().features.is_empty(),
+        "Lizard Mode disable report must not be sent when controllers=false"
+    );
+    assert!(!pads.has_sc26());
+
+    // Turning controllers on opens SC26 on the next poll; turning it off closes it again.
+    pads.configure(&crate::config::Settings {
+        controllers: true,
+        ..Default::default()
+    });
+    let _ = pads.poll_sc26(None, false);
+    assert_eq!(state.lock().unwrap().opens, 1);
+    assert!(pads.has_sc26());
+
+    pads.configure(&crate::config::Settings {
+        controllers: false,
+        ..Default::default()
+    });
+    assert!(!pads.has_sc26());
+}
+
+#[test]
+fn sc26_unplug_while_send_live_false_flushes_removal_and_cancelled_touches() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+    use nightjar_core::input::packets::magic;
+    use nightjar_policy::sc26_hid::{INPUT_REPORT_ID, INPUT_REPORT_SIZE, sc26_btn};
+
+    #[derive(Default)]
+    struct MockSt {
+        present: bool,
+        fail_read: bool,
+        reports: VecDeque<Vec<u8>>,
+    }
+    struct MockDev(Arc<Mutex<MockSt>>);
+    impl HidDevice for MockDev {
+        fn read_timeout(&mut self, buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            let mut st = self.0.lock().unwrap();
+            if st.fail_read {
+                return Err("unplugged".into());
+            }
+            let Some(pkt) = st.reports.pop_front() else {
+                return Ok(0);
+            };
+            let n = pkt.len().min(buf.len());
+            buf[..n].copy_from_slice(&pkt[..n]);
+            Ok(n)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    struct MockBackend(Arc<Mutex<MockSt>>);
+    impl HidBackend for MockBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            if self.0.lock().unwrap().present {
+                vec![HidDeviceInfo {
+                    path: "sc26-usb-0".into(),
+                    vid: 0x28DE,
+                    pid: 0x1302,
+                    usage_page: 0xFF00,
+                    interface_number: 2,
+                    busid: None,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            Ok(Box::new(MockDev(Arc::clone(&self.0))))
+        }
+    }
+
+    let make_report = |seq: u8, buttons: u32| {
+        let mut pkt = vec![0u8; INPUT_REPORT_SIZE];
+        pkt[0] = INPUT_REPORT_ID;
+        pkt[1] = seq;
+        pkt[2..6].copy_from_slice(&buttons.to_le_bytes());
+        pkt
+    };
+
+    let st = Arc::new(Mutex::new(MockSt { present: true, ..Default::default() }));
+    let mut pads = Gamepads {
+        sc26: Sc26Manager::with_backend(Arc::new(MockBackend(Arc::clone(&st)))),
+        ..Default::default()
+    };
+    let mut queue = InputQueue::new(&HostCapabilities {
+        app_version: [7, 1, 431, -1],
+        feature_flags: 0x03 | nightjar_core::control::negotiation::feature::CONTROLLER_TOUCH_EVENTS,
+        ..Default::default()
+    });
+    let drain_q = |q: &mut InputQueue| -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        q.poll(std::time::Instant::now(), false, &mut out);
+        out.into_iter().map(|p| p.data).collect()
+    };
+    pads.prepare_sc26_announce();
+    pads.announce_all(&mut queue);
+    let _ = drain_q(&mut queue);
+
+    // Touch down while live -> active trackpad contact on host.
+    st.lock().unwrap().reports.push_back(make_report(1, sc26_btn::LEFT_PAD_TOUCH));
+    let _ = pads.poll_sc26(Some(&mut queue), true);
+    let live_packets = drain_q(&mut queue);
+    assert!(!live_packets.is_empty());
+
+    // While Control Center is open / Curtain is down (send_live = false):
+    // live button presses must NOT lock or write to InputQueue, yet emit local synthetic events.
+    st.lock().unwrap().reports.push_back(make_report(2, sc26_btn::LEFT_PAD_TOUCH | sc26_btn::A));
+    let mut locks = 0usize;
+    let _ = pads.poll_sc26_with(false, |f| {
+        locks += 1;
+        f(&mut queue);
+    });
+    assert_eq!(locks, 0, "live SC26 buttons with send_live=false must not lock InputQueue");
+    assert!(drain_q(&mut queue).is_empty());
+    let local = pads.take_sc26_events();
+    assert!(
+        local.iter().any(|e| unsafe {
+            SDL_EventType(e.r#type) == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+                && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH.0 as u8
+        }),
+        "expected synthetic local button-down event for A"
+    );
+
+    // Unplug while send_live = false -> cancelled touch AND send_removed MUST be flushed.
+    {
+        let mut guard = st.lock().unwrap();
+        guard.present = false;
+        guard.fail_read = true;
+    }
+    let _ = pads.poll_sc26(Some(&mut queue), false);
+    let unplug_packets = drain_q(&mut queue);
+    let has_touch_cancel = unplug_packets
+        .iter()
+        .any(|p| p.len() >= 8 && u32::from_le_bytes(p[4..8].try_into().unwrap()) == magic::CONTROLLER_TOUCH);
+    let has_controller_clear = unplug_packets
+        .iter()
+        .any(|p| {
+            p.len() >= 14
+                && u32::from_le_bytes(p[4..8].try_into().unwrap()) == magic::MULTI_CONTROLLER
+                && u16::from_le_bytes(p[12..14].try_into().unwrap()) == 0
+        });
+    assert!(has_touch_cancel, "unplug under send_live=false must cancel active SC26 trackpad contacts");
+    assert!(has_controller_clear, "unplug under send_live=false must send_removed with active_mask=0");
+    assert!(!pads.has_sc26());
+}
+
+#[test]
+fn sc26_local_nav_curtain_guide_hold_back_and_quit_chords() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use crate::steam_controller_2026::{
+        HidBackend, HidDevice, HidDeviceInfo, Sc26Manager, sc26_joystick_id,
+    };
+    use nightjar_core::input::packets::{button, magic};
+    use nightjar_policy::sc26_hid::{INPUT_REPORT_ID, INPUT_REPORT_SIZE, sc26_btn};
+
+    #[derive(Default)]
+    struct MockSt {
+        reports: VecDeque<Vec<u8>>,
+    }
+    struct MockDev(Arc<Mutex<MockSt>>);
+    impl HidDevice for MockDev {
+        fn read_timeout(&mut self, buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            let Some(pkt) = self.0.lock().unwrap().reports.pop_front() else {
+                return Ok(0);
+            };
+            let n = pkt.len().min(buf.len());
+            buf[..n].copy_from_slice(&pkt[..n]);
+            Ok(n)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    struct MockBackend(Arc<Mutex<MockSt>>);
+    impl HidBackend for MockBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            vec![HidDeviceInfo {
+                path: "sc26-usb-0".into(),
+                vid: 0x28DE,
+                pid: 0x1302,
+                usage_page: 0xFF00,
+                interface_number: 2,
+                busid: None,
+            }]
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            Ok(Box::new(MockDev(Arc::clone(&self.0))))
+        }
+    }
+
+    let make_report = |seq: u8, buttons: u32, lx: i16, ly: i16| {
+        let mut pkt = vec![0u8; INPUT_REPORT_SIZE];
+        pkt[0] = INPUT_REPORT_ID;
+        pkt[1] = seq;
+        pkt[2..6].copy_from_slice(&buttons.to_le_bytes());
+        pkt[10..12].copy_from_slice(&lx.to_le_bytes());
+        pkt[12..14].copy_from_slice(&ly.to_le_bytes());
+        pkt
+    };
+    let host_buttons = |packets: &[Vec<u8>]| -> Vec<u32> {
+        packets
+            .iter()
+            .filter(|p| p.len() >= 34 && u32::from_le_bytes(p[4..8].try_into().unwrap()) == magic::MULTI_CONTROLLER)
+            .map(|p| {
+                let lo = u32::from(u16::from_le_bytes(p[16..18].try_into().unwrap()));
+                let hi = u32::from(u16::from_le_bytes(p[30..32].try_into().unwrap())) << 16;
+                lo | hi
+            })
+            .collect()
+    };
+
+    let st = Arc::new(Mutex::new(MockSt::default()));
+    let mut pads = Gamepads {
+        sc26: Sc26Manager::with_backend(Arc::new(MockBackend(Arc::clone(&st)))),
+        ..Default::default()
+    };
+    pads.configure(&crate::config::Settings {
+        controllers: true,
+        guide_hold_ms: 1000,
+        back_opens_menu: true,
+        gamepad_quit_combo: crate::config::GamepadQuitCombo::StartSelectLbRb,
+        ..Default::default()
+    });
+    let mut queue = InputQueue::new(&HostCapabilities {
+        app_version: [7, 1, 431, -1],
+        feature_flags: 0x03,
+        ..Default::default()
+    });
+    let drain_q = |q: &mut InputQueue| -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        q.poll(Instant::now(), false, &mut out);
+        out.into_iter().map(|p| p.data).collect()
+    };
+    pads.prepare_sc26_announce();
+    pads.announce_all(&mut queue);
+    let _ = drain_q(&mut queue);
+
+    // 1. Launcher / Control Center local navigation events (D-pad Down + Left stick Up -> SDL -Y).
+    let sc26_id = sc26_joystick_id(0);
+    assert!(pads.real_pad_type(sc26_id) == Some(SDL_GAMEPAD_TYPE_XBOX360));
+    st.lock().unwrap().reports.push_back(make_report(1, sc26_btn::DPAD_DOWN, 0, 30_000));
+    let _ = pads.poll_sc26(Some(&mut queue), false);
+    let nav_events = pads.take_sc26_events();
+    assert!(nav_events.iter().any(|e| unsafe {
+        SDL_EventType(e.r#type) == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+            && e.gbutton.which == sc26_id
+            && e.gbutton.button == SDL_GAMEPAD_BUTTON_DPAD_DOWN.0 as u8
+    }));
+    assert!(nav_events.iter().any(|e| unsafe {
+        SDL_EventType(e.r#type) == SDL_EVENT_GAMEPAD_AXIS_MOTION
+            && e.gaxis.which == sc26_id
+            && e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY.0 as u8
+            && e.gaxis.value == -30_000
+    }));
+    assert_eq!(
+        pads.sc26_nav_held(sc26_id.0, Some(SDL_GAMEPAD_BUTTON_DPAD_DOWN.0 as u8), None),
+        Some(true)
+    );
+    assert_eq!(
+        pads.sc26_nav_held(sc26_id.0, None, Some((SDL_GAMEPAD_AXIS_LEFTY.0 as u8, false))),
+        Some(true)
+    );
+
+    // 2. Launch Curtain chords via synthetic SC26 events (Hold Guide + Back).
+    let mut guide_down: SDL_Event = unsafe { std::mem::zeroed() };
+    guide_down.gbutton = SDL_GamepadButtonEvent {
+        r#type: SDL_EVENT_GAMEPAD_BUTTON_DOWN,
+        which: sc26_id,
+        button: SDL_GAMEPAD_BUTTON_GUIDE.0 as u8,
+        down: true,
+        ..Default::default()
+    };
+    assert!(pads.curtain_button_clean(sc26_id));
+    assert_eq!(pads.handle_curtain(&guide_down), None);
+    assert!(!pads.curtain_button_clean(sc26_id));
+    assert!(pads.guide_waiting());
+    assert!(pads.guide_tick_mode(Instant::now() + Duration::from_millis(1100), true, &mut queue));
+    let mut guide_up = guide_down;
+    guide_up.r#type = SDL_EVENT_GAMEPAD_BUTTON_UP.0;
+    guide_up.gbutton.down = false;
+    assert_eq!(pads.handle_curtain(&guide_up), None);
+    pads.clear_curtain_state();
+
+    // Reset live button baseline before live stream chord checks.
+    st.lock().unwrap().reports.push_back(make_report(2, 0, 0, 0));
+    let _ = pads.poll_sc26(Some(&mut queue), true);
+    let _ = pads.take_sc26_events();
+    let _ = drain_q(&mut queue);
+
+    // 3. Live stream Hold Guide suppresses host SPECIAL and opens menu after guide_hold_ms.
+    st.lock().unwrap().reports.push_back(make_report(3, sc26_btn::STEAM, 0, 0));
+    assert_eq!(pads.poll_sc26(Some(&mut queue), true), None);
+    let pkts = drain_q(&mut queue);
+    assert!(host_buttons(&pkts).iter().all(|&b| b & button::SPECIAL == 0));
+    assert!(pads.guide_waiting());
+    assert!(pads.guide_tick_mode(Instant::now() + Duration::from_millis(1100), false, &mut queue));
+    st.lock().unwrap().reports.push_back(make_report(4, 0, 0, 0));
+    let _ = pads.poll_sc26(Some(&mut queue), true);
+    let _ = drain_q(&mut queue);
+
+    // 4. Live stream Back button opens Control Center and strips BACK from host.
+    st.lock().unwrap().reports.push_back(make_report(5, sc26_btn::MENU, 0, 0));
+    assert_eq!(pads.poll_sc26(Some(&mut queue), true), Some(crate::gamepad::Action::Menu));
+    let pkts = drain_q(&mut queue);
+    assert!(host_buttons(&pkts).iter().all(|&b| b & button::BACK == 0));
+    st.lock().unwrap().reports.push_back(make_report(6, 0, 0, 0));
+    let _ = pads.poll_sc26(Some(&mut queue), true);
+    let _ = drain_q(&mut queue);
+
+    // 5. Live stream Quit chord (Start + Back + LB + RB) returns Action::Quit and neutralizes host state.
+    let quit_bits = sc26_btn::VIEW | sc26_btn::MENU | sc26_btn::L | sc26_btn::R;
+    st.lock().unwrap().reports.push_back(make_report(7, quit_bits, 10_000, 10_000));
+    assert_eq!(pads.poll_sc26(Some(&mut queue), true), Some(crate::gamepad::Action::Quit));
+    let pkts = drain_q(&mut queue);
+    assert_eq!(host_buttons(&pkts).last().copied(), Some(0));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_opening_claim_suspends_and_restores_sdl_gamepad_subsystem() {
+    let _sdl = crate::sdl::TEST_LOCK.lock().unwrap();
+    // SAFETY: SDL calls serialized under `TEST_LOCK` on the test thread.
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_EVENTS), "{}", crate::sdl::error());
+        assert_ne!(SDL_WasInit(SDL_INIT_GAMEPAD).0, 0);
+
+        let registry = Registry::new();
+        let mut pads = Gamepads { arbitration: registry.clone(), ..Default::default() };
+        let mut queue = InputQueue::new(&HostCapabilities {
+            app_version: [7, 1, 431, -1],
+            feature_flags: 0x03 | nightjar_core::control::negotiation::feature::CONTROLLER_TOUCH_EVENTS,
+            ..Default::default()
+        });
+        // Attach a bystander virtual pad with active touchpad contact and motion rates;
+        // verify suspend releases touchpad contacts and captures motion_rates, `reset()` clears
+        // suspended stream state, and dead paused IDs do not leak after resume.
+        let bystander = virtual_pad(XBOX);
+        pads.added(bystander).unwrap();
+        pads.announce_all(&mut queue);
+        pads.pads[0].motion_rates[0].set(125);
+        pads.pads[0].motion_rates[1].set(250);
+        pads.pads[0].touchpad_contacts.push((0, 7));
+        let before_suspend_packets = queue.len();
+
+        let claim = registry.claim_opening(registry.owner(), Forwarded::new(0x28de, 0x1304, "1-2.2"));
+        assert!(pads.arbitrate(Some(&mut queue), false).is_empty());
+        assert_eq!(SDL_WasInit(SDL_INIT_GAMEPAD).0, 0, "SDL HIDAPI/DirectInput released for usbipd-win");
+        assert!(queue.len() > before_suspend_packets, "touchpad contact cancelled before closing bystander");
+        assert_eq!(pads.suspended_pads.len(), 1);
+        assert_eq!(pads.suspended_pads[0].motion_rates, [125, 250]);
+
+        // Stream end while suspended clears announced & motion_rates inside `suspended_pads`.
+        pads.reset();
+        assert!(!pads.suspended_pads[0].announced);
+        assert_eq!(pads.suspended_pads[0].motion_rates, [0, 0]);
+
+        claim.finish_opening();
+        assert!(pads.arbitrate(Some(&mut queue), false).is_empty());
+        assert_ne!(SDL_WasInit(SDL_INIT_GAMEPAD).0, 0, "SDL gamepad subsystem restored after open");
+        assert_eq!(pads.paused_count(), 0, "no stale pre-suspend SDL_JoystickIDs leaked");
+
+        claim.release();
+        assert!(pads.arbitrate(None, false).is_empty());
+        pads.close_all();
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_resume_preserves_seen_for_fallback_busid_none_and_distinguishes_newcomers() {
+    use super::{SuspendedPad, resolve_resume_identities};
+    use crate::usb_arbitration::PadIdentity;
+
+    let prior_paused = [PadIdentity {
+        vid: DUALSENSE.0,
+        pid: DUALSENSE.1,
+        busid: None,
+        seen: 0,
+    }];
+    let suspended = [SuspendedPad {
+        key: "usb:045e:0b12".into(),
+        usb_id: XBOX,
+        index: 1,
+        sent_as: 1,
+        announced: true,
+        refused: false,
+        bt_audio_failed: false,
+        motion_rates: [125, 250],
+        seen: 0,
+    }];
+    let forwarded = [Forwarded { since: 1, ..Forwarded::new(DUALSENSE.0, DUALSENSE.1, "1-2") }];
+
+    // Pre-suspend paused pad re-enumerated with a fresh SDL_JoystickID keeps `seen = 0`, so
+    // `busid == None` fallback still pauses it rather than reopening a duplicate.
+    let resumed_same = resolve_resume_identities(
+        &[(SDL_JoystickID(99), DUALSENSE.0, DUALSENSE.1, None), (SDL_JoystickID(100), XBOX.0, XBOX.1, None)],
+        &prior_paused,
+        &suspended,
+        2,
+    );
+    let ids: Vec<PadIdentity> = resumed_same.iter().map(|(_, id)| id.clone()).collect();
+    assert_eq!(ids[0].seen, 0);
+    assert_eq!(ids[1].seen, 0);
+    assert_eq!(crate::usb_arbitration::paused(&ids, &forwarded), vec![true, false]);
+
+    // A brand-new controller of the same model arriving during open (no prior paused entry) gets
+    // `seen = generation` (`2 >= 1`), so fallback arbitration never guesses it.
+    let newcomer = resolve_resume_identities(
+        &[(SDL_JoystickID(101), DUALSENSE.0, DUALSENSE.1, None)],
+        &[],
+        &[],
+        2,
+    );
+    assert_eq!(newcomer[0].1.seen, 2);
+    assert_eq!(crate::usb_arbitration::paused(&[newcomer[0].1.clone()], &forwarded), vec![false]);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_resume_restores_bystander_slots_without_collision_or_silent_rebind() {
+    use super::{RestoredPadSlot, SuspendedPad, assign_restored_slots};
+
+    let make_suspended = |key: &str, index: u8, rates: [u16; 2]| SuspendedPad {
+        key: key.into(),
+        usb_id: XBOX,
+        index,
+        sent_as: index,
+        announced: true,
+        refused: false,
+        bt_audio_failed: false,
+        motion_rates: rates,
+        seen: 0,
+    };
+
+    // Case 1: Newcomer enumerates before bystander — bystander keeps slot 0 & motion rates,
+    // newcomer takes free slot 1 with `announced = false`.
+    let mut suspended = vec![make_suspended("usb:045e:0b12", 0, [125, 250])];
+    let slots = assign_restored_slots(
+        &["usb:054c:0ce6", "usb:045e:0b12"],
+        &mut suspended,
+        &[],
+        false,
+    );
+    assert_eq!(
+        slots,
+        vec![
+            RestoredPadSlot { index: 1, announced: false, bt_audio_failed: false, motion_rates: [0, 0] },
+            RestoredPadSlot { index: 0, announced: true, bt_audio_failed: false, motion_rates: [125, 250] },
+        ]
+    );
+    assert!(suspended.is_empty());
+
+    // Case 2: SC26 took slot 0 during suspend — in multi-controller mode bystander moves to slot 1
+    // with `announced = false` (so `announce_new` notifies the host instead of silently dropping it).
+    let mut suspended = vec![
+        make_suspended("usb:045e:0b12", 0, [125, 250]),
+        make_suspended("usb:9999:0001", 2, [0, 0]),
+    ];
+    let slots = assign_restored_slots(&["usb:045e:0b12"], &mut suspended, &[0], false);
+    assert_eq!(
+        slots,
+        vec![RestoredPadSlot { index: 1, announced: false, bt_audio_failed: false, motion_rates: [0, 0] }]
+    );
+    // Truly unplugged bystander remains in `suspended` for removal reporting.
+    assert_eq!(suspended.len(), 1);
+    assert_eq!(suspended[0].index, 2);
+
+    // Case 3: Same slot conflict in `one_player` mode keeps `announced = true` and motion rates
+    // because every controller maps to host slot 0.
+    let mut suspended = vec![make_suspended("usb:045e:0b12", 0, [125, 250])];
+    let slots = assign_restored_slots(&["usb:045e:0b12"], &mut suspended, &[0], true);
+    assert_eq!(
+        slots,
+        vec![RestoredPadSlot { index: 1, announced: true, bt_audio_failed: false, motion_rates: [125, 250] }]
+    );
+}
+
+#[test]
+fn arbitrate_syncs_sc26_worker_even_after_sc26_disabled_toggle() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+    use nightjar_policy::sc26_hid::{HID_VENDOR_USAGE_PAGE, SC26_USB_PRODUCT_ID, VALVE_VENDOR_ID};
+
+    #[derive(Default)]
+    struct St {
+        opens: usize,
+        closes: usize,
+    }
+    struct Dev(Arc<Mutex<St>>);
+    impl HidDevice for Dev {
+        fn read_timeout(&mut self, _buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    impl Drop for Dev {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().closes += 1;
+        }
+    }
+    struct Backend(Arc<Mutex<St>>);
+    impl HidBackend for Backend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            vec![HidDeviceInfo {
+                path: "/dev/hidraw-sc26-disabled".into(),
+                vid: VALVE_VENDOR_ID,
+                pid: SC26_USB_PRODUCT_ID,
+                usage_page: HID_VENDOR_USAGE_PAGE,
+                interface_number: 2,
+                busid: Some("1-10".into()),
+            }]
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            self.0.lock().unwrap().opens += 1;
+            Ok(Box::new(Dev(Arc::clone(&self.0))))
+        }
+    }
+
+    let st = Arc::new(Mutex::new(St::default()));
+    let registry = Registry::new();
+    let mut pads = Gamepads {
+        arbitration: registry.clone(),
+        sc26: Sc26Manager::with_worker_backend(Arc::new(Backend(Arc::clone(&st)))),
+        ..Default::default()
+    };
+
+    // Start the worker and wait until it has opened the SC26 handle.
+    let _ = pads.poll_sc26(None, false);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while st.lock().unwrap().opens < 1 {
+        assert!(Instant::now() < deadline, "SC26 worker did not open device");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(pads.sc26.has_worker());
+
+    // Toggle controllers OFF (sends async `CloseAll`, clears `sc26.controllers` -> `is_empty() == true`)
+    // and IMMEDIATELY claim the SC26 for USB forwarding + arbitrate.
+    pads.configure(&crate::config::Settings {
+        controllers: false,
+        ..Default::default()
+    });
+    assert!(pads.sc26_disabled);
+    assert!(pads.sc26.is_empty());
+    assert!(pads.sc26.has_worker());
+
+    let _claim = registry.claim(
+        registry.owner(),
+        Forwarded::new(VALVE_VENDOR_ID, SC26_USB_PRODUCT_ID, "1-10"),
+    );
+    let _ = pads.arbitrate(None, false);
+    assert_eq!(
+        st.lock().unwrap().closes,
+        1,
+        "Gamepads::arbitrate must wait for SC26 worker CloseAll/UpdateArbitration ack even when sc26_disabled"
+    );
+    pads.close_all();
+}

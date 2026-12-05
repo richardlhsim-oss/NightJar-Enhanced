@@ -28,6 +28,7 @@ import static org.junit.Assert.*;
 public class HostCursorShapesTest {
     private static final class CountingCursorView extends LocalCursorView {
         int shapes;
+        int moves;
         float hotspotX;
 
         CountingCursorView(Context context) {
@@ -38,6 +39,11 @@ public class HostCursorShapesTest {
             shapes++;
             this.hotspotX = hotspotX;
             super.setCursor(cursor, hotspotX, hotspotY);
+        }
+
+        @Override public void moveTo(float x, float y) {
+            moves++;
+            super.moveTo(x, y);
         }
     }
 
@@ -118,6 +124,34 @@ public class HostCursorShapesTest {
         }
     }
 
+    /** Automatic mouse mode: a host image is as large as the PC's cursor in the video, whatever the screen's density. */
+    @Test public void atVideoSizeAnImageScalesWithThePicture() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        LocalCursorView cursor = new LocalCursorView(context);
+        TrackpadPointer pointer = new TrackpadPointer(null, new View(context), cursor, false, null, null);
+        HostCursorShapes shapes = new HostCursorShapes(context.getResources(), cursor, pointer, () -> fail("rejected"), true);
+        try {
+            shapes.accept(image(1, 8));
+            decoded(shapes);
+            cursor.measure(0, 0);
+            assertEquals(16, cursor.getMeasuredWidth());
+            assertEquals(16, cursor.getMeasuredHeight());
+            assertEquals(8f, (float) ReflectionHelpers.getField(cursor, "hotspotX"), 1e-3f);
+            // A 1080p stream drawn 2160 pixels high: one stream pixel takes two.
+            cursor.setStreamScale(2f);
+            cursor.measure(0, 0);
+            assertEquals(32, cursor.getMeasuredWidth());
+            assertEquals(32, cursor.getMeasuredHeight());
+            assertEquals(16f, (float) ReflectionHelpers.getField(cursor, "hotspotX"), 1e-3f);
+            // Nightjar's own arrow keeps its size.
+            cursor.setDefaultCursor();
+            cursor.measure(0, 0);
+            assertEquals(context.getDrawable(com.limelight.R.drawable.ic_local_cursor).getIntrinsicWidth(), cursor.getMeasuredWidth());
+        } finally {
+            shapes.close();
+        }
+    }
+
     @Test public void onlyANewCursorSizeLaysTheViewOutAgain() {
         Context context = RuntimeEnvironment.getApplication();
         LocalCursorView cursor = new LocalCursorView(context);
@@ -139,5 +173,35 @@ public class HostCursorShapesTest {
         };
         cursor.setCursor(sameSize, 2, 2);
         assertFalse(cursor.isLayoutRequested());
+    }
+
+    @Test public void acceptPositionCoalescesBurstAndStopsAfterClose() {
+        Context context = RuntimeEnvironment.getApplication();
+        View streamView = new View(context);
+        streamView.layout(0, 0, 1000, 500);
+        CountingCursorView cursor = new CountingCursorView(context);
+        TrackpadPointer pointer = new TrackpadPointer(null, streamView, cursor, false, null, null);
+        pointer.setReferenceSize(1000, 500);
+        pointer.setLocalCursor(true);
+        HostCursorShapes shapes = new HostCursorShapes(context.getResources(), cursor, pointer, () -> fail("rejected"));
+        try {
+            cursor.moves = 0;
+            // A burst before the UI looper runs must coalesce to one update with the newest coordinates.
+            shapes.acceptPosition(true, 10000, 10000);
+            shapes.acceptPosition(true, 30000, 40000);
+            shapes.acceptPosition(true, 65535, 0);
+            ShadowLooper.idleMainLooper();
+            assertEquals(1, cursor.moves);
+            assertEquals(999f, ReflectionHelpers.<Float>getField(pointer, "cursorX"), 1e-3f);
+            assertEquals(0f, ReflectionHelpers.<Float>getField(pointer, "cursorY"), 1e-3f);
+        } finally {
+            shapes.close();
+        }
+        // Positions queued after close() are dropped.
+        cursor.moves = 0;
+        shapes.acceptPosition(true, 0, 65535);
+        ShadowLooper.idleMainLooper();
+        assertEquals(0, cursor.moves);
+        assertEquals(999f, ReflectionHelpers.<Float>getField(pointer, "cursorX"), 1e-3f);
     }
 }

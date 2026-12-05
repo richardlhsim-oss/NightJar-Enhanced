@@ -347,6 +347,26 @@ public class DesktopControlsPanelTest {
         }
     }
 
+    @Test public void opacityScalesKeyCapFillWhileKeepingLabelsCrisp() {
+        try (ActivityController<UiNavigationTest.Screen> screen = Robolectric.buildActivity(UiNavigationTest.Screen.class).setup()) {
+            RecordingSink sink = new RecordingSink();
+            DesktopControlsPanel panel = panel(screen, sink);
+            DesktopControlsConfig cfg = panel.getConfig();
+            cfg.opacityPercent = 40;
+            cfg.save(screen.get());
+            panel.reloadConfiguration();
+            MaterialButton keyA = button(panel, "A");
+            assertNotNull(keyA);
+            assertTrue(keyA.getBackground() instanceof GlassControlDrawable);
+            GlassControlDrawable bg = (GlassControlDrawable) keyA.getBackground();
+            int restAlpha = android.graphics.Color.alpha(bg.restFill());
+            int effectiveAlpha = android.graphics.Color.alpha(bg.fillNow());
+            assertTrue("Key fill alpha should scale down with opacityPercent", effectiveAlpha < restAlpha / 2 + 20);
+            int labelAlpha = android.graphics.Color.alpha(keyA.getCurrentTextColor());
+            assertTrue("Key label alpha stays crisp (>= 75%)", labelAlpha >= 190);
+        }
+    }
+
     private static DesktopControlsPanel panel(ActivityController<UiNavigationTest.Screen> screen, RecordingSink sink) {
         DesktopControlsPanel panel = new DesktopControlsPanel(screen.get(), sink, () -> { }, () -> { });
         screen.get().setContentView(panel);

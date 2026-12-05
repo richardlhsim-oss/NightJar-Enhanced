@@ -51,6 +51,9 @@ public class RecentStreamRowTest {
         @Implementation protected static long getVideoReceiveBufferInfo() {
             return info;
         }
+        @Implementation protected static long getDecoderDrops() {
+            return 0;
+        }
     }
 
     private ActivityController<Activity> activity;
@@ -80,9 +83,6 @@ public class RecentStreamRowTest {
         ShadowBuild.setModel(model);
         PreferenceConfiguration prefs = new PreferenceConfiguration();
         prefs.videoFormat = PreferenceConfiguration.FormatOption.FORCE_HEVC;
-        prefs.codecLowLatency = true;
-        prefs.vendorLowLatency = true;
-        prefs.rustEngine = true;
         renderer = new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, false, "", null);
         ReflectionHelpers.setField(renderer, "renderTarget", surface);
         ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_H265);
@@ -120,7 +120,7 @@ public class RecentStreamRowTest {
         renderer.cleanup();
         String section = RecentStreams.section();
         for (String part : new String[] {"1970-01-01T00:00:00Z 97 s", "c2.mtk.hevc.decoder video/hevc", "3840x2160 60 fps",
-                "HDR off", "engine new", "low latency on", "vendor on", "RFI off", "keyframe net on",
+                "HDR off", "engine Rust", "low latency on", "vendor on", "RFI off", "keyframe net on",
                 "frames in 3 ", "keyframes 2, largest 512 B", "climbs 0, settled 0, repairs climb 0 end 0 quiet 0 limit 0",
                 "gap frames 0", "held 0 frames 0 ms", "input waits 0", "input buffer 4096 B", "receive buffer unknown",
                 "hottest normal, thermal protection off", "link wired 1000 Mbps"}) {
@@ -176,6 +176,67 @@ public class RecentStreamRowTest {
         assertEquals(log, log.indexOf(line), log.lastIndexOf(line));
     }
 
+    // nightjar#119: eight judder rows, none saying its pacing or why 2-3% of the frames were not shown.
+    @Test
+    public void theRowSaysHowFramesWerePacedAndWhyTheyWereDropped() {
+        stream("AFTNE4E43F", "c2.mtk.hevc.decoder", 512);
+        PreferenceConfiguration prefs = ReflectionHelpers.getField(renderer, "prefs");
+        prefs.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
+        ReflectionHelpers.setField(renderer, "hostPhaseLock", true);
+        ReflectionHelpers.setField(renderer, "balancedOnOutput", 2700L);
+        ReflectionHelpers.setField(renderer, "balancedOnVsync", 3L);
+        FrameLatencyStats stats = ReflectionHelpers.getField(renderer, "frameLatencyStats");
+        stats.onDropReason(101, "catch_up");
+        stats.onDropReason(102, "replaced");
+        stats.onDropReason(103, "catch_up");
+        // Ten out, four shown: three with a reason, three without one.
+        ReflectionHelpers.setField(renderer, "numFramesOut", 10);
+        VideoStats global = ReflectionHelpers.getField(renderer, "globalVideoStats");
+        VideoStats window = ReflectionHelpers.getField(renderer, "activeWindowVideoStats");
+        ReflectionHelpers.setField(global, "totalFramesRendered", 0);
+        ReflectionHelpers.setField(window, "totalFramesRendered", 4);
+        ReflectionHelpers.setField(renderer, "phaseReports", 2650L);
+        ReflectionHelpers.setField(renderer, "outputHasArrSupport", true);
+        renderer.cleanup();
+        String section = RecentStreams.section();
+        for (String part : new String[] {"out 10 rendered 4", "| pacing balanced (release passes as outputs came out 2700, " +
+                "outputs queued for vsync 3), PC frame times off, timed to your screen on, report batches 2650, ARR screen on, " +
+                "VRR off, vsync ",
+                "| dropped catch_up 2, replaced 1, other 3 |"}) {
+            assertTrue(part + " in " + section, section.contains(part));
+        }
+        String log = com.limelight.LimeLog.getRedactedLog();
+        assertTrue(log, log.contains("Stream summary: "));
+        assertTrue(log, log.contains("| dropped catch_up 2, replaced 1, other 3 |"));
+    }
+
+    @Test
+    public void pacingDropsOverlayLineFormatsDropsAndSharedSlots() {
+        assertNull(MediaCodecOverlayReport.formatPacingDropsLine("none", 0));
+        assertNull(MediaCodecOverlayReport.formatPacingDropsLine(null, 0));
+        assertNull(MediaCodecOverlayReport.formatPacingDropsLine("", 0));
+        assertNull(MediaCodecOverlayReport.formatPacingDropsLine("none", -1));
+        assertEquals("Discarded before display: catch_up 4",
+                MediaCodecOverlayReport.formatPacingDropsLine("catch_up 4", 0));
+        assertEquals("Discarded before display: catch_up 4, replaced 1 | shared refresh 2",
+                MediaCodecOverlayReport.formatPacingDropsLine("catch_up 4, replaced 1", 2));
+        assertEquals("Shared refresh slots: 3",
+                MediaCodecOverlayReport.formatPacingDropsLine("none", 3));
+        assertEquals("Shared refresh slots: 1",
+                MediaCodecOverlayReport.formatPacingDropsLine(null, 1));
+    }
+
+    @Test
+    public void lowestLatencyWithNothingDroppedSaysSo() {
+        stream("AFTNE4E43F", "c2.mtk.hevc.decoder", 512);
+        ReflectionHelpers.setField(renderer, "numFramesOut", 0);
+        renderer.cleanup();
+        String section = RecentStreams.section();
+        assertTrue(section, section.contains("| pacing lowest latency, PC frame times off, timed to your screen off (other PC), report batches 0"));
+        assertFalse("no Vulkan renderer", section.contains("Vulkan renderer"));
+        assertTrue(section, section.contains("| dropped none |"));
+    }
+
     @Test
     public void anotherDecoderShowsItsNetOffAndCleaningUpTwiceAddsOneRow() {
         stream("AFTMM", "c2.mtk.hevc.decoder", 128);
@@ -220,6 +281,22 @@ public class RecentStreamRowTest {
         assertEquals(ThermalMonitor.NORMAL, (int) ReflectionHelpers.<Integer>getField(renderer, "hottestThermalLevel"));
     }
 
+
+    @Test
+    public void theRowSaysFullRangeAndTheOutputsColorRange() {
+        stream("TB375FC", "c2.mtk.hevc.decoder.lowlatency", 128);
+        ReflectionHelpers.<PreferenceConfiguration>getField(renderer, "prefs").fullRange = true;
+        MediaFormat output = MediaFormat.createVideoFormat("video/raw", 2944, 1840);
+        output.setInteger(MediaFormat.KEY_COLOR_FORMAT, 2130708361);
+        output.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        output.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        output.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        ReflectionHelpers.setField(renderer, "outputFormat", output);
+        renderer.cleanup();
+        String section = RecentStreams.section();
+        assertTrue(section, section.contains("HDR off full range"));
+        assertTrue(section, section.contains("output 2944x1840 color 2130708361 standard 1 transfer 3 range 2"));
+    }
 
     @Test
     public void aStreamThatNeverStartedLeavesNoRow() {

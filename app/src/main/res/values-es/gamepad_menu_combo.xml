@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_gamepad_menu_combo">Botones para mostrar u ocultar el Centro de control</string>
+    <string name="summary_list_gamepad_menu_combo">Mantén pulsados estos botones a la vez para abrir el Centro de control desde el mando, y otra vez para cerrarlo. Elige una combinación que tus juegos no usen; la que sale de la transmisión no se puede elegir.</string>
+    <string name="gamepad_menu_combo_unset">Sin configurar</string>
+    <string name="gamepad_menu_combo_reset">Restablecer</string>
+</resources>

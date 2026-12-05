@@ -240,4 +240,44 @@ public class OverlayPlacementTest {
         assertEquals(8, corner.bottomMargin);
         assertEquals(8, corner.getMarginEnd());
     }
+
+    @Test
+    public void portraitCompactOverlayShiftsBelowShoulderButtonsWhenEdgesOverlapControls() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout parent = new FrameLayout(activity);
+        View overlay = new View(activity);
+        parent.addView(overlay, new FrameLayout.LayoutParams(584, 52, Gravity.TOP | Gravity.START));
+        activity.setContentView(parent);
+        parent.measure(View.MeasureSpec.makeMeasureSpec(786, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1704, View.MeasureSpec.EXACTLY));
+        parent.layout(0, 0, 786, 1704);
+
+        List<Rect> portraitControls = Arrays.asList(
+                new Rect(233, 16, 329, 112), new Rect(345, 16, 441, 112), new Rect(457, 16, 553, 112),
+                new Rect(20, 128, 164, 224), new Rect(622, 128, 766, 224),
+                new Rect(20, 237, 164, 333), new Rect(622, 237, 766, 333),
+                new Rect(31, 1395, 220, 1584), new Rect(16, 1592, 112, 1688),
+                new Rect(229, 1560, 364, 1695), new Rect(404, 1542, 557, 1695),
+                new Rect(575, 1404, 755, 1584), new Rect(674, 1592, 770, 1688));
+        OverlayPlacement.Spot spot = OverlayPlacement.place(overlay, parent, out -> out.addAll(portraitControls), 16);
+        assertNotNull(spot);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
+        int top = (lp.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM
+                ? parent.getHeight() - lp.bottomMargin - 52 : lp.topMargin;
+        Rect placed = new Rect(16, top, 16 + 584, top + 52);
+        for (Rect control : portraitControls) {
+            assertFalse("Portrait overlay " + placed + " overlaps " + control, Rect.intersects(placed, control));
+        }
+        // With a top cutout (like sunset's 91px), TOP_START shifts just below LB/RB (333) with smaller displacement.
+        parent.setPadding(0, 91, 0, 0);
+        OverlayPlacement.place(overlay, parent, out -> out.addAll(portraitControls), 16);
+        lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
+        int cutoutTop = parent.getPaddingTop() + lp.topMargin;
+        Rect cutoutPlaced = new Rect(16, cutoutTop, 16 + 584, cutoutTop + 52);
+        assertEquals(Gravity.TOP, lp.gravity & Gravity.VERTICAL_GRAVITY_MASK);
+        assertTrue("Expected overlay below LB/RB (333): " + cutoutPlaced, cutoutPlaced.top > 333);
+        for (Rect control : portraitControls) {
+            assertFalse("Portrait cutout overlay " + cutoutPlaced + " overlaps " + control, Rect.intersects(cutoutPlaced, control));
+        }
+    }
 }

@@ -2,11 +2,11 @@
 //! ones `callbacks.c` calls, so the renderers and the connection listener serve both engines
 //! unchanged. Session threads attach to the VM on first use and detach when they end.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JStaticMethodID, JValue};
 use jni::signature::{Primitive, ReturnType};
-use jni::sys::jvalue;
+use jni::sys::{jboolean, jvalue};
 use jni::{JNIEnv, JavaVM};
 
 use crate::platform;
@@ -19,12 +19,17 @@ pub struct Methods {
     pub dr_stop: JStaticMethodID,
     pub dr_cleanup: JStaticMethodID,
     pub dr_submit: JStaticMethodID,
+    pub dr_submit_direct: JStaticMethodID,
+    pub dr_submit_raw: JStaticMethodID,
     pub dr_chunks: JStaticMethodID,
+    pub dr_chunks_direct: JStaticMethodID,
+    pub dr_chunks_raw: JStaticMethodID,
     pub ar_init: JStaticMethodID,
     pub ar_start: JStaticMethodID,
     pub ar_stop: JStaticMethodID,
     pub ar_cleanup: JStaticMethodID,
-    pub ar_play: JStaticMethodID,
+    pub ar_play_direct: JStaticMethodID,
+    pub ar_play_pending: JStaticMethodID,
     pub ar_init_encoded: JStaticMethodID,
     pub ar_play_encoded: JStaticMethodID,
     pub stage_starting: JStaticMethodID,
@@ -45,12 +50,19 @@ pub struct Methods {
     pub link_notice: JStaticMethodID,
     pub rate_change: JStaticMethodID,
     pub cursor_shape: JStaticMethodID,
+    pub cursor_position: JStaticMethodID,
+    pub cursor_state: JStaticMethodID,
     pub steam_haptic: JStaticMethodID,
     pub steam_settings: JStaticMethodID,
     pub text_input: JStaticMethodID,
     pub usb_changed: JStaticMethodID,
     pub clipboard_sync: JStaticMethodID,
     pub clipboard_sync_refused: JStaticMethodID,
+    pub quick_suspend: JStaticMethodID,
+    pub dvr_state: JStaticMethodID,
+    pub dvr_clip: JStaticMethodID,
+    pub launch_curtain: JStaticMethodID,
+    pub party_audio: JStaticMethodID,
 }
 
 pub struct Bridge {
@@ -59,16 +71,26 @@ pub struct Bridge {
     pub m: Methods,
 }
 
-static BRIDGE: OnceLock<Bridge> = OnceLock::new();
+static BRIDGE: Mutex<Option<Arc<Bridge>>> = Mutex::new(None);
 
-/// Looks up MoonBridge and its callbacks; called from `RustBridge.init()` on a Java thread,
-/// where the app's class loader can find MoonBridge.
-pub fn init(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    if BRIDGE.get().is_some() {
-        return Ok(());
+/// Looks up MoonBridge's callbacks on the caller's class; called from `NightjarJni.rustBridgeInit()`
+/// when a stream starts so Robolectric sandboxes bind their own `MoonBridge` classloader without
+/// triggering `MoonBridge.<clinit>` during `System.loadLibrary`.
+pub fn init(env: &mut JNIEnv, class: &JClass) -> jni::errors::Result<()> {
+    if class.is_null() {
+        return Err(jni::errors::Error::NullPtr("MoonBridge class"));
     }
-    let class = env.find_class("com/limelight/nvstream/jni/MoonBridge")?;
-    let mut id = |name: &str, signature: &str| env.get_static_method_id(&class, name, signature);
+    {
+        let guard = BRIDGE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(existing) = guard.as_ref()
+            && env
+                .is_same_object(existing.class.as_obj(), class)
+                .unwrap_or(false)
+        {
+            return Ok(());
+        }
+    }
+    let mut id = |name: &str, signature: &str| env.get_static_method_id(class, name, signature);
     let m = Methods {
         dr_setup: id("bridgeDrSetup", "(IIII)I")?,
         dr_setup_packing: id("bridgeDrSetupPacking", "(IIIII)I")?,
@@ -77,12 +99,20 @@ pub fn init(env: &mut JNIEnv) -> jni::errors::Result<()> {
         dr_stop: id("bridgeDrStop", "()V")?,
         dr_cleanup: id("bridgeDrCleanup", "()V")?,
         dr_submit: id("bridgeDrSubmitDecodeUnit", "([BIIIICJJJJ)I")?,
+        dr_submit_direct: id(
+            "bridgeDrSubmitDirectDecodeUnit",
+            "(Ljava/nio/ByteBuffer;IIIICJJJJ)I",
+        )?,
+        dr_submit_raw: id("drSubmitRawDecodeUnit", "(JIIIICJJJJ)I")?,
         dr_chunks: id("bridgeDrSubmitChunks", "([BIZ)V")?,
+        dr_chunks_direct: id("bridgeDrSubmitChunksDirect", "(Ljava/nio/ByteBuffer;IZ)V")?,
+        dr_chunks_raw: id("drSubmitChunksRaw", "(JIZ)V")?,
         ar_init: id("bridgeArInit", "(III)I")?,
         ar_start: id("bridgeArStart", "()V")?,
         ar_stop: id("bridgeArStop", "()V")?,
         ar_cleanup: id("bridgeArCleanup", "()V")?,
-        ar_play: id("bridgeArPlaySample", "([SI)V")?,
+        ar_play_direct: id("arPlaySampleDirect", "(JII)I")?,
+        ar_play_pending: id("arPlaySamplePending", "([SII)V")?,
         ar_init_encoded: id("bridgeArInitEncoded", "(II)I")?,
         ar_play_encoded: id("bridgeArPlayEncoded", "([BI)V")?,
         stage_starting: id("bridgeClStageStarting", "(I)V")?,
@@ -103,24 +133,31 @@ pub fn init(env: &mut JNIEnv) -> jni::errors::Result<()> {
         link_notice: id("bridgeClLinkNotice", "(III)V")?,
         rate_change: id("bridgeClRateChange", "(IIIIIII)V")?,
         cursor_shape: id("bridgeClCursorShape", "([B)V")?,
+        cursor_position: id("bridgeClCursorPosition", "(ZIII)V")?,
+        cursor_state: id("bridgeClCursorState", "(IIIIIIII)V")?,
         steam_haptic: id("bridgeClSteamHaptic", "(S[B)V")?,
         steam_settings: id("bridgeClSteamSettings", "(SB[B)V")?,
         text_input: id("bridgeClTextInput", "(IIII)V")?,
         usb_changed: id("bridgeClUsbChanged", "()V")?,
         clipboard_sync: id("bridgeClClipboardSync", "(Ljava/lang/String;)V")?,
         clipboard_sync_refused: id("bridgeClClipboardSyncRefused", "(I)V")?,
+        quick_suspend: id("bridgeClQuickSuspend", "(IIIIJ)V")?,
+        dvr_state: id("bridgeClDvrState", "(IIIIIIJJ)V")?,
+        dvr_clip: id("bridgeClDvrClip", "(IIIIJ)V")?,
+        launch_curtain: id("bridgeClLaunchCurtain", "()V")?,
+        party_audio: id("bridgeClPartyAudio", "([B)V")?,
     };
-    let bridge = Bridge {
+    let bridge = Arc::new(Bridge {
         vm: env.get_java_vm()?,
-        class: env.new_global_ref(&class)?,
+        class: env.new_global_ref(class)?,
         m,
-    };
-    let _ = BRIDGE.set(bridge);
+    });
+    *BRIDGE.lock().unwrap_or_else(|p| p.into_inner()) = Some(bridge);
     Ok(())
 }
 
-pub fn get() -> Option<&'static Bridge> {
-    BRIDGE.get()
+pub fn get() -> Option<Arc<Bridge>> {
+    BRIDGE.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 pub fn int(value: i32) -> jvalue {
@@ -226,5 +263,41 @@ impl Bridge {
                 R::default()
             }
         }
+    }
+}
+
+fn exact_key16(bytes: Vec<u8>) -> Option<[u8; 16]> {
+    bytes.try_into().ok()
+}
+
+pub(crate) fn key16(env: &mut JNIEnv, array: &JByteArray) -> Option<[u8; 16]> {
+    if array.is_null() {
+        return None;
+    }
+    let bytes = env.convert_byte_array(array).ok()?;
+    exact_key16(bytes)
+}
+
+pub(crate) fn jbool(value: bool) -> jboolean {
+    jboolean::from(value)
+}
+
+pub(crate) fn string(env: &mut JNIEnv, value: &jni::objects::JString) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    env.get_string(value).ok().map(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exact_key16;
+
+    #[test]
+    fn key16_accepts_only_exact_16_bytes() {
+        assert_eq!(exact_key16(vec![7u8; 16]), Some([7u8; 16]));
+        assert_eq!(exact_key16(vec![7u8; 15]), None);
+        assert_eq!(exact_key16(vec![7u8; 17]), None);
+        assert_eq!(exact_key16(Vec::new()), None);
     }
 }

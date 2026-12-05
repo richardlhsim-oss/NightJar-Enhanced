@@ -6,6 +6,7 @@ import android.content.res.Configuration;
 
 import com.limelight.nvstream.av.video.HostTimingReport;
 import com.limelight.nvstream.http.HardwareMetrics;
+import com.limelight.nvstream.jni.MoonBridge;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,6 +26,54 @@ public class PerformanceOverlayTest {
         Configuration config = new Configuration(app.getResources().getConfiguration());
         config.setLocale(locale);
         return app.createConfigurationContext(config);
+    }
+
+    @Test
+    public void frameWarpLineShowsItsStateAndOnceLockedItsNumbers() {
+        Context us = context(Locale.US);
+        float[] none = new float[4];
+        assertNull("no line with the setting off", PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_OFF, none));
+        assertEquals("Frame Warp: not offered by the PC",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_NOT_OFFERED, none));
+        assertEquals("Frame Warp: learning", PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_LEARNING, none));
+        assertEquals("Frame Warp: off for this stream",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_OFF_FOR_STREAM, none));
+        assertEquals("Frame Warp: locked 0.35 px/count, lag 33 ms, shift 12.3 px (peak 40.0)",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_MOUSE, new float[] {0.346f, 33.4f, 12.3f, 40f}));
+        assertEquals("Frame Warp: locked 1200 px/s, lag 17 ms, shift 0.0 px (peak 8.5)",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_STICK, new float[] {1200f, 16.6f, 0f, 8.5f}));
+        String german = PerformanceOverlay.frameWarpText(context(Locale.GERMANY), MoonBridge.FRAME_WARP_MOUSE,
+                new float[] {0.346f, 33.4f, 12.3f, 40f});
+        assertTrue("numbers follow the language: " + german,
+                german.contains("0,35") && german.contains("12,3") && german.contains("40,0"));
+    }
+
+    @Test
+    public void frameWarpLineAddsTheConfidenceAndGyroAndNamesAPcToUpdate() {
+        Context us = context(Locale.US);
+        assertEquals("before the PC's first confidence the line is as it was",
+                "Frame Warp: locked 0.35 px/count, lag 33 ms, shift 12.3 px (peak 40.0)",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_MOUSE,
+                        new float[] {0.346f, 33.4f, 12.3f, 40f, -1f, 0f}));
+        assertEquals("Frame Warp: locked 0.35 px/count, lag 33 ms, shift 12.3 px (peak 40.0), confidence 96%",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_MOUSE,
+                        new float[] {0.346f, 33.4f, 12.3f, 40f, 0.958f, 0f}));
+        assertEquals("Frame Warp: learning, confidence 40%, gyro locked",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_LEARNING, new float[] {0f, 0f, 0f, 0f, 0.4f, 1f}));
+        assertEquals("Frame Warp: needs the current version on the PC",
+                PerformanceOverlay.frameWarpText(us, MoonBridge.FRAME_WARP_UPDATE_HOST,
+                        new float[MoonBridge.FRAME_WARP_STATUS_NUMBERS]));
+        String german = PerformanceOverlay.frameWarpText(context(Locale.GERMANY), MoonBridge.FRAME_WARP_STICK,
+                new float[] {1200f, 16.6f, 0f, 8.5f, 0.5f, 1f});
+        assertTrue(german, german.startsWith("Frame Warp: erfasst 1200 px/s") && german.endsWith(", Gyro erfasst"));
+        for (Locale locale : new Locale[] {Locale.US, Locale.GERMANY, Locale.JAPAN}) {
+            for (int status : new int[] {MoonBridge.FRAME_WARP_LEARNING, MoonBridge.FRAME_WARP_MOUSE,
+                    MoonBridge.FRAME_WARP_UPDATE_HOST}) {
+                String line = PerformanceOverlay.frameWarpText(context(locale), status,
+                        new float[] {1f, 1f, 1f, 1f, 1f, 1f});
+                assertFalse(line, line.contains("Experimental") || line.contains("Frame Warp 1"));
+            }
+        }
     }
 
     @Test
@@ -254,6 +303,30 @@ public class PerformanceOverlayTest {
         assertEquals("statistics", PerformanceOverlay.normalizeMode("expanded"));
         assertEquals("debug", PerformanceOverlay.normalizeMode("advanced"));
         assertEquals("debug", PerformanceOverlay.normalizeMode("debug"));
+        assertEquals("micro", PerformanceOverlay.normalizeMode("micro"));
+    }
+
+    @Test
+    public void microIsCompactsNumbersWithoutTheirLabels() {
+        Context context = context(Locale.US);
+        CharSequence text = PerformanceOverlay.microText(context, 119.94f, 119.94f, 120, -1, 8, 0, 4.6f);
+        assertEquals("● 120 · 8ms · 0%", text.toString());
+        assertEquals(0xff5fd38d, dotColor(text));
+        assertEquals("Stream good: 120 · 8ms · 0%", PerformanceOverlay.describeCompact(context, text));
+        // A little loss keeps a decimal so it never reads as none; from 1% it is whole and the mark turns amber.
+        assertEquals("● 60 · 12ms · 0.4%", PerformanceOverlay.microText(context, 60, 60, 60, -1, 12, 0.4f, 4).toString());
+        CharSequence lossy = PerformanceOverlay.microText(context, 60, 60, 60, -1, 12, 2.4f, 4);
+        assertEquals("▲ 60 · 12ms · 2%", lossy.toString());
+        assertEquals("", PerformanceOverlay.microText(context, -1, -1, -1, -1, -1, -1, -1).toString());
+    }
+
+    @Test
+    public void theOverlayTextFadesLessThanItsPanel() {
+        assertEquals(1f, PerformanceOverlay.textAlpha(100), 1e-6);
+        assertEquals(0.68f, PerformanceOverlay.textAlpha(20), 1e-6);
+        assertEquals("Below the lowest setting counts as the lowest", 0.68f, PerformanceOverlay.textAlpha(0), 1e-6);
+        assertEquals("High Contrast keeps full text opacity", 1f, PerformanceOverlay.textAlpha(20, true), 1e-6);
+        assertEquals(0.68f, PerformanceOverlay.textAlpha(20, false), 1e-6);
     }
 
     @Test
@@ -274,7 +347,7 @@ public class PerformanceOverlayTest {
         LinkNoticeStatus status = LinkNoticeStatus.parse(LinkNoticeStatus.STATE_LIMITED, 150_000, 37_500);
         CharSequence compact = PerformanceOverlay.compactText(context, 119.94f, 120, 8, 0.14f, 4.6f);
         CharSequence with = PerformanceOverlay.withLinkNotice(context, compact, status);
-        assertEquals("● 119.9 FPS · 8 ms RTT · 0.1% loss\nHost lowered the bitrate to 38 Mbps: network", with.toString());
+        assertEquals("● 119.9 FPS · 8 ms RTT · 0.1% loss\nPC lowered the bitrate to 38 Mbps: network", with.toString());
         assertEquals(0xff5fd38d, dotColor(with));
         android.text.Spanned spanned = (android.text.Spanned) with;
         android.text.style.ForegroundColorSpan[] amber = spanned.getSpans(compact.length(), with.length(),
@@ -285,18 +358,38 @@ public class PerformanceOverlayTest {
         assertSame(compact, PerformanceOverlay.withLinkNotice(context, compact, null));
         String statistics = PerformanceOverlay.statisticsText(context, "AV1", 60, 60, 20, 0, 8, 1, 2, -1, 4, 1, false).toString();
         assertTrue(PerformanceOverlay.withLinkNotice(context, statistics, status).toString()
-                .endsWith("Decode: 4.00 ms · Display wait: 1.00 ms\nHost lowered the bitrate to 38 Mbps: network"));
+                .endsWith("Decode: 4.00 ms · Display wait: 1.00 ms\nPC lowered the bitrate to 38 Mbps: network"));
+    }
+
+    @Test
+    public void compactDeviceInfoAppendsBatteryAndClockWithoutDroppingHealthSpan() {
+        Context context = context(Locale.US);
+        CharSequence compact = PerformanceOverlay.compactText(context, 119.94f, 120, 8, 0.14f, 4.6f);
+        CharSequence withBoth = PerformanceOverlay.withCompactDeviceInfo(compact, "84%", "20:15");
+        assertEquals("● 119.9 FPS · 8 ms RTT · 0.1% loss · 84% · 20:15", withBoth.toString());
+        assertEquals(0xff5fd38d, dotColor(withBoth));
+        assertEquals("Stream good: 119.9 FPS · 8 ms RTT · 0.1% loss · 84% · 20:15",
+                PerformanceOverlay.describeCompact(context, withBoth, null));
+
+        // Desktop / Android TV devices with no battery still show the clock cleanly.
+        CharSequence clockOnly = PerformanceOverlay.withCompactDeviceInfo(compact, null, "20:15");
+        assertEquals("● 119.9 FPS · 8 ms RTT · 0.1% loss · 20:15", clockOnly.toString());
+        assertEquals(0xff5fd38d, dotColor(clockOnly));
+
+        // Waiting-for-video empty base text stays empty so callers show the localized waiting text instead.
+        assertEquals("", PerformanceOverlay.withCompactDeviceInfo("", "84%", "20:15").toString());
+        assertNull(PerformanceOverlay.withCompactDeviceInfo(null, "84%", "20:15"));
     }
 
     @Test
     public void theNoticeSaysMbpsInTheUsersLocaleAndTheCompactDescriptionCarriesIt() {
         LinkNoticeStatus floor = LinkNoticeStatus.parse(LinkNoticeStatus.STATE_FLOOR, 150_000, 4_500);
-        assertEquals("Host lowered the bitrate to 4.5 Mbps: network",
+        assertEquals("PC lowered the bitrate to 4.5 Mbps: network",
                 PerformanceOverlay.linkNoticeText(context(Locale.US), floor));
-        assertEquals("Host hat die Bitrate auf 4,5 Mbit/s gesenkt: Netzwerk",
+        assertEquals("PC hat die Bitrate auf 4,5 Mbit/s gesenkt: Netzwerk",
                 PerformanceOverlay.linkNoticeText(context(Locale.GERMANY), floor));
         CharSequence compact = PerformanceOverlay.compactText(context(Locale.US), 119.94f, 120, 8, 0.14f, 4.6f);
-        assertEquals("Stream good: 119.9 FPS · 8 ms RTT · 0.1% loss. Host lowered the bitrate to 4.5 Mbps: network",
+        assertEquals("Stream good: 119.9 FPS · 8 ms RTT · 0.1% loss. PC lowered the bitrate to 4.5 Mbps: network",
                 PerformanceOverlay.describeCompact(context(Locale.US), compact, floor));
         assertEquals(PerformanceOverlay.describeCompact(context(Locale.US), compact),
                 PerformanceOverlay.describeCompact(context(Locale.US), compact, null));
@@ -421,15 +514,13 @@ public class PerformanceOverlayTest {
         // Over video the overlay uses the media (night) tones whatever the app theme is.
         Context context = context(Locale.US);
         assertEquals(androidx.core.content.ContextCompat.getColor(context, com.limelight.R.color.night_status_ok),
-                PerformanceOverlay.healthColor(PerformanceOverlay.Health.GOOD));
+                PerformanceOverlay.healthColor(context, PerformanceOverlay.Health.GOOD));
         assertEquals(androidx.core.content.ContextCompat.getColor(context, com.limelight.R.color.night_status_warn),
-                PerformanceOverlay.healthColor(PerformanceOverlay.Health.FAIR));
+                PerformanceOverlay.healthColor(context, PerformanceOverlay.Health.FAIR));
         assertEquals(androidx.core.content.ContextCompat.getColor(context, com.limelight.R.color.night_error),
-                PerformanceOverlay.healthColor(PerformanceOverlay.Health.POOR));
+                PerformanceOverlay.healthColor(context, PerformanceOverlay.Health.POOR));
         assertEquals(androidx.core.content.ContextCompat.getColor(context, com.limelight.R.color.night_on_surface_variant),
-                PerformanceOverlay.healthColor(PerformanceOverlay.Health.UNKNOWN));
-        assertEquals(androidx.core.content.ContextCompat.getColor(context, com.limelight.R.color.night_tertiary),
-                PerformanceOverlay.MEDIA_INFO);
+                PerformanceOverlay.healthColor(context, PerformanceOverlay.Health.UNKNOWN));
     }
 
     @Test
@@ -464,8 +555,8 @@ public class PerformanceOverlayTest {
                 "{\"id\":11520,\"name\":\"AMD Radeon\",\"metrics\":{\"gpu_usage_percent\":50,\"gpu_temperature_c\":47,\"gpu_power_w\":28}}," +
                 "{\"id\":7,\"name\":\"\",\"metrics\":{\"gpu_usage_percent\":0}}]}");
         String text = PerformanceOverlay.withHardwareMetrics(context(Locale.US), "Stream stats", metrics, false).toString();
-        assertEquals("Stream stats\nHost CPU: 41.6%\nHost GPU 11520: 50.0% · 47.0 °C · 28.0 W\n" +
-                "Host GPU 7: 0.0% · — °C · — W", text);
+        assertEquals("Stream stats\nPC CPU: 41.6%\nPC GPU 11520: 50.0% · 47.0 °C · 28.0 W\n" +
+                "PC GPU 7: 0.0% · — °C · — W", text);
         assertFalse(text.contains("Encoder GPU"));
     }
 
@@ -478,14 +569,25 @@ public class PerformanceOverlayTest {
                 "\"gpu_voltage_mv\":950,\"gpu_fan_rpm\":0,\"gpu_fan_percent\":0," +
                 "\"gpu_power_w\":28,\"gpu_board_power_w\":40,\"gpu_vram_used_mb\":2679,\"gpu_vram_usage_percent\":13.09}}]}");
         String text = PerformanceOverlay.withHardwareMetrics(context(Locale.US), "Decode\np95/p99", metrics, true).toString();
-        assertTrue(text.startsWith("Decode\np95/p99\n\nHost hardware (all GPUs)\nHost CPU: —%"));
-        assertTrue(text.contains("Host sample: 1791712800000 ms since Unix epoch · Interval: 2000 ms"));
+        assertTrue(text.startsWith("Decode\np95/p99\n\nPC hardware (all GPUs)\nPC CPU: —%"));
+        assertTrue(text.contains("PC sample: 1791712800000 ms since Unix epoch · Interval: 2000 ms"));
         assertTrue(text.contains("GPU 4 · AMD Radeon"));
         assertTrue(text.contains("Usage: 20.0% · GPU clock: 1200 MHz · Memory clock: 900 MHz"));
         assertTrue(text.contains("GPU: 47.0 °C · Hotspot: 51.0 °C · Memory: 50.0 °C"));
         assertTrue(text.contains("Voltage: 950 mV · Fan: 0 RPM (0.0%)"));
         assertTrue(text.contains("GPU power: 28.0 W · Board power: 40.0 W"));
         assertTrue(text.contains("VRAM: 2679 MB (13.1%)"));
+        assertFalse("no encoder line without a reading", text.contains("Video encoder"));
+    }
+
+    @Test
+    public void encoderLoadShowsOnlyWhereThePcSendsIt() throws Exception {
+        HardwareMetrics metrics = HardwareMetrics.parse("{\"version\":1,\"sampled_at_unix_ms\":1,\"interval_ms\":1000," +
+                "\"cpu\":{},\"gpus\":[{\"id\":-5,\"name\":\"NVIDIA\",\"metrics\":{\"gpu_usage_percent\":60,\"gpu_encoder_percent\":22.5}}]}");
+        String compact = PerformanceOverlay.withHardwareMetrics(context(Locale.US), "S", metrics, false).toString();
+        assertTrue(compact, compact.endsWith("PC GPU -5: 60.0% · — °C · — W · Encoder 22.5%"));
+        String debug = PerformanceOverlay.withHardwareMetrics(context(Locale.US), "S", metrics, true).toString();
+        assertTrue(debug, debug.contains("Video encoder: 22.5%"));
     }
 
     @Test
@@ -493,11 +595,11 @@ public class PerformanceOverlayTest {
         HardwareMetrics metrics = HardwareMetrics.parse("{\"version\":1,\"sampled_at_unix_ms\":1000,\"interval_ms\":1000," +
                 "\"cpu\":{\"cpu_usage_percent\":41.6},\"gpus\":[{\"id\":7,\"name\":\"\",\"metrics\":{}}]}");
         String text = PerformanceOverlay.withHardwareMetrics(context(Locale.GERMANY), "Stream", metrics, true).toString();
-        assertTrue(text.contains("Host-CPU: 41,6%"));
+        assertTrue(text.contains("PC-CPU: 41,6%"));
         assertTrue(text.contains("GPU 7 · Unbenannte GPU"));
         assertTrue(text.contains("Lüfter: — U/min (—%)"));
         HardwareMetrics empty = HardwareMetrics.parse("{\"version\":1,\"sampled_at_unix_ms\":2000,\"interval_ms\":1000,\"cpu\":{},\"gpus\":[]}");
-        assertEquals("Stream\nHost CPU: —%", PerformanceOverlay.withHardwareMetrics(context(Locale.US), "Stream", empty, false).toString());
+        assertEquals("Stream\nPC CPU: —%", PerformanceOverlay.withHardwareMetrics(context(Locale.US), "Stream", empty, false).toString());
         CharSequence base = PerformanceOverlay.statisticsText(context(Locale.US), "AV1", 60, 60, 20, 0, 8, 1, 2, -1, 4, 1, false);
         assertSame(base, PerformanceOverlay.withHardwareMetrics(context(Locale.US), base, null, false));
         assertSame(base, PerformanceOverlay.withHardwareMetrics(context(Locale.US), base, null, true));

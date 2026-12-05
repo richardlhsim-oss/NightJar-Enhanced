@@ -1,9 +1,9 @@
 # Nightjar privacy
 
-[Documentation](index.md)
+[Nightjar docs](index.md) › [Reference](index.md#reference)
 
-This policy covers Nightjar 4.0 for Android, Android TV and Fire TV, and
-Nightjar for Windows and Linux. The sections up to
+This policy covers Nightjar for Android, Android TV and Fire TV, and
+Nightjar for Windows, Linux and macOS. The sections up to
 [Backups and deletion](#backups-and-deletion) describe the Android app;
 [Nightjar for Windows and Linux](#nightjar-for-windows-and-linux) covers the
 desktop client.
@@ -28,8 +28,7 @@ on, after explaining why. Nightjar reads no location with it, reads the Wi-Fi
 name only on the Profiles screen and when a stream starts while a home Wi-Fi is
 listed, and never sends, logs or includes Wi-Fi names in reports. Without the
 access, every Wi-Fi counts as other Wi-Fi. Turn it off in Android's app
-settings at any time, and remove listed names under **Settings → Video →
-Profiles**.
+settings at any time, and remove listed names under **Settings → Profiles**.
 
 A short, redacted event log is kept in memory. A redacted record of the latest
 crash or abnormal exit is saved locally. Frame-timing measurements are saved in
@@ -49,8 +48,13 @@ Stream content, input and clipboard transfers are between your device and the
 PC you connect to. When you turn on **Send microphone to the PC**, Nightjar asks
 for microphone access and, during a stream, sends your microphone, encrypted, to
 that PC only. It is not recorded or stored on your device, and it stops when you
-mute it in the stream menu or the stream ends. Pairing exchanges identity
+mute it in the Control Center or the stream ends. Pairing exchanges identity
 information with that PC. Host discovery also uses your local network.
+
+**Guests.** On a PC that offers guests, the device playing reads every few
+seconds during a stream which devices joined its game or want to; their device
+names come from the PC and stay in memory for the stream. A device that joins
+as a guest sees and hears everything the stream shows.
 
 **Scan QR code** in Add PC asks for camera access only when you tap it. The
 camera reads the pairing code on your PC's screen; no picture is saved or
@@ -66,9 +70,11 @@ See [sharing](sharing.md).
 
 **Check for updates automatically** (not in the Google Play build) asks
 GitHub's public API for Nightjar's latest release when the app opens, at most
-twice a day, and Nightjar can ask the same API for the latest Rubylight release
-to tell you that your PC's host has an update. GitHub receives your public IP
-address. Nothing is installed without your choice.
+twice a day, and when a Rubylight PC does not report its own updates, the same
+setting asks that API for the latest Rubylight release to tell you that your
+PC's host has an update. GitHub receives your public IP address. Nothing is
+installed without your choice. The Google Play build never asks GitHub; it shows
+a host update only when the Rubylight PC reports one itself.
 
 If you enable **Send hardware metrics to client** on a host that supports it
 (Rubylight 3.0), Nightjar can request host CPU usage and available AMD GPU
@@ -86,19 +92,52 @@ identifier to recognize this installation across requests.
 
 The app also makes public network checks. It can contact
 `stun.moonlight-stream.org` to find an external network address and
-`android.conntest.moonlight-stream.org` to diagnose connection failures. Those
-servers receive your public IP address and network protocol traffic. They do
-not receive your stream, clipboard or problem reports. Their operators'
-retention practices apply.
+Moonlight's port-test server `android.conntest.moonlight-stream.org` to
+diagnose connection failures. The port test runs when you choose **Test the
+network** on the screen of a stream that could not start, and by itself after
+some failed connections, such as a stream that stops or cannot start or a PC
+you add by address that cannot be reached. It never runs during a stream.
+Those servers receive your public IP address and network protocol traffic.
+They do not receive your stream, clipboard or problem reports. Their
+operators' retention practices apply.
+
+**Play over the internet** (on by default, Settings → Streaming → Connection)
+acts only for a PC that offers it and that gave this device its key while you
+were on its network. When neither the local network, the PC's IPv6 address nor
+a forwarded port answers, Nightjar asks `stun.moonlight-stream.org` and
+`stun.cloudflare.com` for this device's public address and meets the PC
+through the Mainline DHT, a public peer-to-peer directory that BitTorrent apps
+also use (joined through `router.bittorrent.com`, `dht.transmissionbt.com`,
+`router.utorrent.com` and `dht.libtorrent.org`). Nightjar only reads and
+leaves encrypted notes there; nothing is downloaded or shared through it.
+Directory nodes, run by anyone, see your public IP address and store notes
+encrypted with keys only this device and the PC hold; they cannot read them or
+link them to you, the PC or another hour. The stream then goes directly
+between this device and the PC, sealed with those keys. No server of the
+Nightjar project is involved. Turn the setting off to never contact them.
 
 Opening a help or source link contacts the website you choose to visit. The
 site and your browser apply their own privacy practices.
+
+**Artwork and game info** (Settings → Advanced, off until you enter a key).
+With a SteamGridDB API key, Nightjar sends the names (or Steam app ids) of
+games your PC has no cover for to `www.steamgriddb.com` and downloads the cover
+it finds. With an IGDB client ID and secret (a Twitch developer app), it asks
+`id.twitch.tv` for an access token and sends your games' names or Steam app ids
+to `api.igdb.com` for their genres, themes and time to beat. The keys stay on
+this device, in a file of their own (`game_info_keys.json` beside the desktop
+settings; a preferences file of its own on Android), never in shared settings,
+profiles or logs, and the token only in memory. What came back is kept in the
+app's cache folder (`game-info`) for up to 30 days. Those services see your
+public IP address and the game names; their own terms and privacy policies
+apply. Clear the fields to stop it.
 
 ## Sharing a problem or crash report
 
 Nightjar does not automatically send problem or crash reports. A report is
 shared only after you choose Share and select a receiving app in Android's
-share sheet. Canceling the sheet does not share the report. The report omits
+share sheet, or choose **Send to PC**, which copies it into the file-transfer
+folder of the paired PC you pick. Canceling either does not share the report. The report omits
 addresses, user-assigned host names, PINs, credentials and free-text diagnostic
 details. The receiving app controls what happens to the report afterward.
 
@@ -143,7 +182,9 @@ the contact details on the Nightjar store listing.
 The desktop client stores its settings, paired PCs (names, addresses,
 identifiers and host certificates), its client certificate and private key,
 controller layouts, cached app lists and cover art, and its logs in
-`%APPDATA%\Nightjar\config` on Windows or `~/.config/nightjar` on Linux.
+`%APPDATA%\Nightjar\config` on Windows, `~/.config/nightjar` on Linux
+(`~/.var/app/io.github.ramazankara.nightjar/config/nightjar` in the Flatpak)
+or `~/Library/Application Support/Nightjar` on macOS.
 Screenshots you take with F12 and statistics you export are saved there too.
 The log keeps the last two runs and stays on the computer until you attach it
 to a report yourself. If you list a home Wi-Fi for named profiles, its name is
@@ -155,16 +196,23 @@ traffic and the microphone go only between this computer and the PC you
 stream from, as on Android. Apart from your PCs, the desktop client contacts:
 
 - `api.github.com` on Windows and in the AppImage, once per launch, to check
-  for a newer Nightjar release when **Check for updates** is on. Nothing is
-  downloaded until you choose **Update now**, which fetches the release from
+  for a newer Nightjar release when **Check for updates automatically** is on,
+  and once each time you choose **Check now** under **Check for updates now**.
+  Nothing is downloaded until you choose **Update now**, which fetches the release from
   `github.com` and GitHub's asset storage (`release-assets.githubusercontent.com`,
   `objects.githubusercontent.com`).
 - `stun.moonlight-stream.org` to learn this network's public IPv4 address, so
   a PC on your home network can be reached from outside it.
+- `qt.conntest.moonlight-stream.org`, Moonlight's port-test server, only when
+  you choose **Test the network** on the card of a stream that could not
+  start; never during a stream. It tries TCP ports 47984, 47989 and 48010 and
+  UDP ports 47998 to 48000 and 48010, after port 443 as a reference, to tell
+  whether a firewall blocks streaming.
 
-Both receive your public IP address. To remove the desktop client's data on
+All three receive your public IP address. To remove the desktop client's data on
 Windows, choose "Remove them too" in the uninstaller: it deletes everything in
 `%APPDATA%\Nightjar\config` except the `screenshots` and `statistics`
 folders, which hold your own files; delete those yourself. On Linux, delete
-`~/.config/nightjar`. Revoke pairing on the PC to remove this computer's access
-there.
+`~/.config/nightjar` (or the Flatpak's folder above); on macOS, delete
+`~/Library/Application Support/Nightjar`. Revoke pairing on the PC to remove
+this computer's access there.

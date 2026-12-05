@@ -16,7 +16,7 @@
     <string name="console_badge_running">Uruchomiona</string>
     <string name="console_badge_suspended">Wstrzymana</string>
     <string name="console_card_on_host">Na: %1$s</string>
-    <string name="console_card_on_hosts">Na %1$d hostach</string>
+    <string name="console_card_on_hosts">Na %1$d komputerach</string>
     <string name="console_host_games">Gry: %1$d</string>
     <string name="console_host_saved_games">Offline. Zapisane gry: %1$d</string>
     <string name="console_host_offline">Offline</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">Gra %1$s jest uruchomiona. Uruchomienie tej gry ją zamknie.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Ustawienia główne</string>
-    <string name="console_home_setting_title">Otwieraj na ekranie startowym</string>
-    <string name="console_home_setting_summary">Zaczyna od gier do kontynuowania i biblioteki. Po wyłączeniu zaczyna od listy komputerów.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Ostatnio grane</string>
     <string name="console_row_other">Inne aplikacje</string>
@@ -66,12 +64,14 @@
     <!-- tv-redesign-5 -->
     <string name="console_detail_installed">Zainstalowana</string>
     <string name="console_card_asleep">%1$s, komputer uśpiony</string>
-    <string name="console_wake_and_play">Obudź komputer i graj</string>
-    <string name="console_wake_waiting">Czekam, aż %1$s się obudzi…</string>
-    <string name="console_wake_timeout">%1$s nie obudził się na czas. Sprawdź, czy Wake-on-LAN jest skonfigurowany, i spróbuj ponownie.</string>
+    <string name="console_wake_and_play">Wybudź komputer i graj</string>
+    <string name="console_wake_waiting">Czekam, aż %1$s się wybudzi…</string>
+    <string name="console_wake_timeout">%1$s nie wybudził się na czas. Sprawdź, czy Wake-on-LAN jest skonfigurowany, i spróbuj ponownie.</string>
     <string name="console_choose_pc">Na którym komputerze grać?</string>
     <string name="console_badge_asleep">Komputer uśpiony</string>
     <string name="pc_status_online">Online</string>
     <string name="pc_status_not_paired">Nie sparowano</string>
     <string name="pc_action_wake">Wybudź</string>
+    <string name="console_filter_only_pc">Pokaż tylko gry tego komputera</string>
+    <string name="console_filter_all_pcs">Pokaż gry wszystkich komputerów</string>
 </resources>

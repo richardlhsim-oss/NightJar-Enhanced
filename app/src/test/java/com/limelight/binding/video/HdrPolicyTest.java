@@ -8,6 +8,7 @@ import android.view.Display;
 import com.limelight.binding.video.HdrPolicy.Metadata;
 import com.limelight.binding.video.HdrPolicy.Refusal;
 import com.limelight.binding.video.HdrPolicy.Status;
+import com.limelight.nvstream.http.HostCapabilities;
 
 import org.junit.Test;
 
@@ -34,14 +35,6 @@ public class HdrPolicyTest {
         assertEquals(Refusal.DISPLAY_WITHOUT_HDR10, HdrPolicy.displayRefusal(33, true, NO_TYPES, null));
         // Some devices return no capabilities at all (Lenovo Mirage Solo, Android 8.0).
         assertEquals(Refusal.DISPLAY_WITHOUT_HDR10, HdrPolicy.displayRefusal(33, true, null, null));
-    }
-
-    @Test
-    public void beforeAndroid7NoHdrIsAskedFor() {
-        for (int sdk : new int[] {21, 23}) {
-            assertEquals(Refusal.ANDROID_TOO_OLD, HdrPolicy.displayRefusal(sdk, true, new int[] {HDR10}, null));
-        }
-        assertEquals(Refusal.NONE, HdrPolicy.displayRefusal(24, true, new int[] {HDR10}, null));
     }
 
     @Test
@@ -127,6 +120,14 @@ public class HdrPolicyTest {
     }
 
     @Test
+    public void aPcWithoutCachedCapabilitiesOffersNoHdrFormats() {
+        int formats = HostCapabilities.UNKNOWN.hdrFormats();
+        assertEquals(0, formats);
+        assertEquals(Refusal.DISPLAY_WITHOUT_HDR10,
+                HdrPolicy.displayRefusal(33, true, new int[] {HLG}, null, formats));
+    }
+
+    @Test
     public void anHlgScreenGetsHdrWhenThePcOffersHlg() {
         assertEquals(Refusal.NONE, HdrPolicy.displayRefusal(33, true, new int[] {HLG}, null, HdrFormatPolicy.HLG));
         assertEquals(Refusal.NONE, HdrPolicy.displayRefusal(33, true, new int[] {HLG}, null, HdrFormatPolicy.ALL));
@@ -135,8 +136,6 @@ public class HdrPolicyTest {
                 HdrFormatPolicy.DV_81));
         assertEquals(Refusal.DISPLAY_WITHOUT_HDR10, HdrPolicy.displayRefusal(33, true, NO_TYPES, null,
                 HdrFormatPolicy.ALL));
-        assertEquals(Refusal.ANDROID_TOO_OLD, HdrPolicy.displayRefusal(23, true, new int[] {HLG}, null,
-                HdrFormatPolicy.HLG));
     }
 
     @Test
@@ -187,6 +186,26 @@ public class HdrPolicyTest {
         for (Status status : Status.values()) {
             assertEquals(status, HdrPolicy.drawnStatus(status, false));
         }
+    }
+
+    @Test
+    public void onlyAHdrStreamThatVulkanToneMapsHandsBack() {
+        assertTrue(HdrPolicy.handsBackFromVulkan(true, true));
+        // A 10-bit stream the PC reports as SDR is not changed by the renderer's tone mapping.
+        assertFalse(HdrPolicy.handsBackFromVulkan(false, true));
+        assertFalse(HdrPolicy.handsBackFromVulkan(true, false));
+        assertFalse(HdrPolicy.handsBackFromVulkan(false, false));
+    }
+
+    @Test
+    public void aVulkanRendererWhoseStopGaveUpKeepsTheStream() {
+        // Nothing was drawing through Vulkan: no window is held, so the handover can go ahead.
+        assertTrue(HdrPolicy.handOverAfterVulkanStop(false, false));
+        // The stop finished, so the output window is free for the standard renderer.
+        assertTrue(HdrPolicy.handOverAfterVulkanStop(true, true));
+        assertTrue(HdrPolicy.handOverAfterVulkanStop(false, true));
+        // The stop gave up after RendererGate.STOP_WAIT_MS and may still use the window.
+        assertFalse(HdrPolicy.handOverAfterVulkanStop(true, false));
     }
 
     @Test

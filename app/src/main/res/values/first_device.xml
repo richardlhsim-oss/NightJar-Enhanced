@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">Report a problem</string>
-    <string name="report_problem_summary">Share a report with personal details removed</string>
+    <string name="report_problem_summary">Share a diagnostic report with personal details removed.</string>
     <string name="report_problem_details">Share a report with personal details removed.\nYou choose where to send it.</string>
     <string name="report_problem_share">Share problem report</string>
     <string name="report_problem_failed">Could not share the report.\nCheck storage and install a file-sharing app.</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">Not now</string>
     <string name="stream_restore_help">Stream interrupted.\nOpen your PC’s app list to resume.</string>
     <string name="stream_presets">Presets</string>
-    <string name="stream_presets_help">Native streams at this screen\'s resolution and refresh rate with every latency setting on.\nBattery saver keeps that resolution at 30 fps.\nPC profiles still take priority.</string>
-    <string name="summary_frame_pacing">Balance response time and smoothness when VRR is off.</string>
-    <string name="summary_language">Choose the language used by the app.</string>
-    <string name="overlay_mode_help">Off hides the overlay. Compact shows one line: rendered FPS, network round trip (RTT) and frame loss, behind a dot that turns amber or red when the stream struggles. Statistics shows live stream measurements. Debug adds timing percentiles and decoder diagnostics; scroll to see all details. You can also change it from the stream menu.</string>
+    <string name="stream_presets_help">Native: screen resolution and refresh rate with low-latency defaults.\nSmooth TV: screen resolution and refresh rate paced for smoothest motion.\nWi-Fi / Away: 2/3 resolution at 60 FPS for weaker networks.\nBattery saver: 2/3 resolution at 30 FPS.\nPer-PC overrides still take priority.</string>
+    <string name="summary_frame_pacing">Lowest latency shows frames immediately. Balanced and Smoothest wait for screen refreshes for steadier motion at slightly higher latency.</string>
+    <string name="summary_language">Display language for Nightjar menus.</string>
+    <string name="overlay_mode_help">Off hides the overlay. Compact shows one line: rendered FPS, network round trip (RTT) and frame loss, behind a dot that turns amber or red when the stream struggles. Micro shows the same three numbers without their labels, in smaller text, for an overlay you keep on. Statistics shows live stream measurements. Debug adds timing percentiles and decoder diagnostics; scroll to see all details. You can also change it from the Control Center.</string>
     <string name="overlay_statistics">Statistics</string>
     <string name="overlay_debug">Debug</string>
     <string name="overlay_copy">Copy stats</string>
@@ -37,7 +37,7 @@
     <string name="perf_overlay_low_latency_android">Android</string>
     <string name="perf_overlay_low_latency_vendor">chip vendor</string>
     <string name="perf_overlay_low_latency_off">off</string>
-    <string name="perf_overlay_low_latency_requested">requested, the decoder doesn\'t confirm it</string>
+    <string name="perf_overlay_low_latency_requested">requested, the decoder doesn’t confirm it</string>
     <string name="perf_overlay_low_latency_keys">Decoder settings accepted: %1$s</string>
     <string name="perf_overlay_low_latency_unconfirmed">Decoder settings unconfirmed: %1$s</string>
     <string name="perf_overlay_phone_hints">Phone performance hints: %1$s</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Ping %1$s · Jitter %2$s · Loss %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">Speed not measured: the test failed</string>
-    <string name="pair_connection_fix">Use the same network and start the host.\nCheck its firewall, then retry.</string>
+    <string name="connection_test_cant_connect">Can’t connect to this PC</string>
+    <string name="connection_test_cant_connect_step">Check that the PC is on and on this network, then try again.</string>
+    <string name="connection_test_stutters">Streaming will stutter</string>
+    <string name="connection_test_step_loss">The network loses data. Connect this device or the PC by cable, or move closer to the router.</string>
+    <string name="connection_test_step_jitter">The delay keeps changing. Connect by cable, or pause other downloads on this network.</string>
+    <string name="connection_test_step_speed">The connection is slower than the stream needs. Lower the bitrate in Settings.</string>
+    <string name="connection_test_good">Good for streaming</string>
+    <string name="pair_connection_fix">Use the same network and start the PC’s streaming app.\nCheck its firewall, then retry.</string>
     <string name="pair_try_again">Try again</string>
     <string name="discovery_add">Add a PC manually</string>
     <string name="discovery_help">Pairing help</string>
     <string name="wol_help_title">Set up Wake-on-LAN</string>
-    <string name="summary_wol_help">Learn how to wake a sleeping PC from the app.</string>
-    <string name="wol_help_text">1. Pair while the PC is awake.\n2. Enable Wake-on-LAN on the PC.\n3. Use LAN, then choose Wake PC.</string>
+    <string name="wol_help_text">Wakes a sleeping PC from this device. The PC needs Wake-on-LAN turned on and a wired network connection, and this device must have connected to it once while it was awake.</string>
 </resources>

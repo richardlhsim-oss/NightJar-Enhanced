@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="stream_rate_change">Change bitrate / frame rate</string>
-    <string name="stream_rate_change_help">The host changes the running stream. A value left as it is stays.</string>
+    <string name="stream_rate_change_help">PC가 실행 중인 스트림을 바꿉니다. 그대로 둔 값은 유지됩니다.</string>
     <string name="stream_rate_change_fps">Frame rate (fps)</string>
     <string name="stream_rate_change_fps_invalid">Enter a frame rate from 10 to 500 fps</string>
     <string name="stream_rate_change_nothing">Change the bitrate or the frame rate first</string>
-    <string name="stream_rate_change_not_sent">The change could not be sent to the host.</string>
+    <string name="stream_rate_change_not_sent">변경 사항을 PC로 보내지 못했습니다.</string>
     <string name="stream_rate_change_stream_ended">The stream ended before the change was sent. Nothing was changed.</string>
     <string name="stream_rate_change_bitrate_applied">Bitrate: %1$.1f Mbps</string>
     <string name="stream_rate_change_bitrate_clamped">Bitrate: %1$.1f Mbps, lower than asked. %2$s</string>
@@ -13,19 +13,17 @@
     <string name="stream_rate_change_fps_applied">Frame rate: %1$s fps</string>
     <string name="stream_rate_change_fps_clamped">Frame rate: %1$s fps, lower than asked. %2$s</string>
     <string name="stream_rate_change_fps_refused">Frame rate not changed, still %1$s fps. %2$s</string>
-    <string name="stream_rate_change_reason_invalid">The host did not accept the value.</string>
-    <string name="stream_rate_change_reason_disabled">The host has these changes turned off.</string>
+    <string name="stream_rate_change_reason_invalid">PC가 이 값을 받아들이지 않았습니다.</string>
+    <string name="stream_rate_change_reason_disabled">PC에서 이런 변경이 꺼져 있습니다.</string>
     <string name="stream_rate_change_reason_codec">This stream\'s video format cannot change it while streaming.</string>
-    <string name="stream_rate_change_reason_host_limit">That is the most the host or this device allows.</string>
-    <string name="stream_rate_change_reason_encoder_limit">That is the most the host\'s encoder manages at this resolution.</string>
-    <string name="stream_rate_change_reason_encoder_failed">The host\'s encoder could not run at it, so the stream stayed as it was.</string>
+    <string name="stream_rate_change_reason_host_limit">PC 또는 이 기기가 허용하는 최댓값입니다.</string>
+    <string name="stream_rate_change_reason_encoder_limit">이 해상도에서 PC의 인코더가 처리할 수 있는 최댓값입니다.</string>
+    <string name="stream_rate_change_reason_encoder_failed">PC의 인코더가 이 값으로 동작하지 못해 스트림이 그대로 유지되었습니다.</string>
     <string name="stream_rate_change_reason_superseded">A newer change replaced it.</string>
-    <string name="stream_rate_change_reason_other">The host could not apply it.</string>
-    <string name="stream_rate_change_auto_stopped">Loss-based bitrate stopped for this stream: the host refused a change. %1$s</string>
-    <string name="stream_rate_change_auto_not_sent">Loss-based bitrate stopped for this stream: a change could not be sent to the host.</string>
-    <string name="stream_rate_change_no_answer">The host did not answer the change.</string>
-    <string name="stream_rate_change_auto_no_answer">Loss-based bitrate stopped for this stream: the host did not answer a change.</string>
-    <string name="title_rate_change_bitrate">Loss-based bitrate (Rust engine)</string>
-    <string name="summary_short_rate_change_bitrate">Off: uses Device controls bitrate. On: this device adjusts from frame loss and network delay.</string>
-    <string name="summary_rate_change_bitrate">Nightjar watches frame loss and network delay and asks the host for a lower or higher bitrate, in place of Device controls bitrate. Needs the Rust engine and a host that offers bitrate changes; other streams use Device controls bitrate.</string>
+    <string name="stream_rate_change_reason_other">PC가 적용하지 못했습니다.</string>
+    <string name="stream_rate_change_auto_stopped">이 스트림의 손실 기반 비트레이트 조정을 중지했습니다: PC가 변경을 거부했습니다. %1$s</string>
+    <string name="stream_rate_change_auto_not_sent">이 스트림의 손실 기반 비트레이트 조정을 중지했습니다: 변경 사항을 PC로 보내지 못했습니다.</string>
+    <string name="stream_rate_change_no_answer">PC가 변경에 응답하지 않았습니다.</string>
+    <string name="stream_rate_change_auto_no_answer">이 스트림의 손실 기반 비트레이트 조정을 중지했습니다: PC가 변경에 응답하지 않았습니다.</string>
+    <string name="summary_rate_change_bitrate">프레임이 누락되면 즉시 비트레이트를 낮추고 네트워크가 안정되면 다시 올립니다. 적응형 비트레이트를 대체하며 PC 지원이 필요합니다.</string>
 </resources>

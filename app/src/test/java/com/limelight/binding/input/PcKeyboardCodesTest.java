@@ -62,5 +62,6 @@ public class PcKeyboardCodesTest {
             assertSameAsPhysical(layout, "WinL", KeyEvent.KEYCODE_META_LEFT);
         }
         assertSameAsPhysical(PcKeyboardLayout.byId(PcKeyboardLayout.DE), "AltGr", KeyEvent.KEYCODE_ALT_RIGHT);
+        assertSameAsPhysical(PcKeyboardLayout.byId(PcKeyboardLayout.FR), "AltGr", KeyEvent.KEYCODE_ALT_RIGHT);
     }
 }

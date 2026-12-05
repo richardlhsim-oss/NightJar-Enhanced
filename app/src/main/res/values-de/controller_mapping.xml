@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Controller-Tasten</string>
-    <string name="controller_mapping_summary">Tasten je Controllermodell belegen</string>
+    <string name="controller_mapping_title">Tastenbelegung</string>
+    <string name="controller_mapping_summary">Belege Tasten und Sticks neu oder ändere den an den PC gemeldeten Controllertyp, wenn Spiele falsche Tastensymbole anzeigen.</string>
     <string name="controller_mapping_intro">Tippe auf „Taste zuordnen“ und drücke dann die Controller-Taste.\nGilt ab dem nächsten Stream.</string>
     <string name="controller_mapping_waiting">Verbinde einen Controller und tippe auf „Taste zuordnen“.</string>
     <string name="controller_mapping_unnamed">Controller</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Verbinden als</string>
     <string name="controller_connect_as_automatic">Automatisch</string>
     <string name="controller_connect_as_xbox_summary">Xbox (ohne Bewegungssensoren und Touchpad)</string>
-    <string name="pc_tap_to_pair">%1$s\nZum Koppeln tippen</string>
+    <string name="controller_button_scan">Zusatztaste %1$s</string>
 </resources>

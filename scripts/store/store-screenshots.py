@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Compose Play Store screenshots from the demo-mode stills.
+"""Compose Play Store screenshots from the current Nightjar 7.0 stills.
 
-Input: docs/screenshots/demo/*.png (1080x2400 portrait, 2400x1080 landscape),
-made by scripts/demo/capture-stills.ps1. Output: fastlane phoneScreenshots,
-1080x1920 portrait and 1920x1080 landscape (Play rejects sides over 2:1).
-Needs Pillow and the Inter font, static or variable (set INTER_DIR if it is not in
-a system path). Flat Nightjar night background, ink text and an amber bar.
+Input: docs/assets/readme/*.webp (720x1496 portrait phone, 1600x900 landscape
+handheld/stream). Output: fastlane phoneScreenshots (1080x1920 portrait and
+1920x1080 landscape; Play rejects sides over 2:1) plus refreshed 1920x1080
+Control Center and touch-controls screenshots for 7-inch tablets (which
+play_upload.py also reuses for 10-inch tablets).
+Needs Pillow and the Inter font, static or variable (set INTER_DIR if it is not
+in a system path). Flat Nightjar night background, ink text and an amber bar.
 """
 import os
 import sys
@@ -14,8 +16,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
-SRC = ROOT / "docs/screenshots/demo"
-OUT = ROOT / "fastlane/metadata/android/en-US/images/phoneScreenshots"
+SRC = ROOT / "docs/assets/readme"
+IMAGES = ROOT / "fastlane/metadata/android/en-US/images"
+OUT = IMAGES / "phoneScreenshots"
 
 # Nightjar brand: night #14161F, moon amber #F2A93B, ink #F4EFE6; the subline is
 # the app's night on-surface-variant.
@@ -24,22 +27,31 @@ MOON = (242, 169, 59)
 TEXT = (244, 239, 230)
 SUB = (193, 196, 210)
 
-# (file, source, crop box or None, headline, subline). Uncropped portrait
-# screens run off the bottom edge; cropped ones sit under the caption as a card.
-# The stream crop starts at x 150 to keep the compact overlay, which sits in the
-# screen's top-left corner over the pillarbox, whole; presets end below Audio,
-# and the PiP card stops above the navigation bar.
+# (file, source, crop box or None, headline, subline). Portrait phone screens
+# sit as a centred framed phone below the caption; landscape screens fill the
+# card width below the caption.
 SHOTS = [
-    ("1_stream.png", "landscape-compact.png", (150, 0, 2070, 1036),
-     "Stream your PC with low latency", "Your desktop and apps, on your phone"),
-    ("2_computers.png", "pc-list.png", None,
-     "All your PCs", "Pair once, then connect with a tap"),
-    ("3_library.png", "library.png", None,
-     "Your whole library", "Pick an app and start streaming"),
-    ("4_presets.png", "settings-presets.png", (0, 0, 1080, 1627),
-     "Quick presets", "Native quality, or save battery"),
-    ("5_pip.png", "pip.png", (330, 1660, 1080, 2266),
-     "Keep it in view", "Picture-in-picture, on top"),
+    ("1_home.png", "phone-home.webp", None,
+     "All your PC games", "One library, tuned for your screen"),
+    ("2_game.png", "phone-game.webp", None,
+     "Every game, one page", "Resume, settings and controls in one tap"),
+    ("3_control_center.png", "control-center.webp", None,
+     "Tune while you play", "Live bitrate, picture, audio and PC controls"),
+    ("4_handheld.png", "handheld-home.webp", None,
+     "Made for handhelds", "Controller-first Home with on-screen button hints"),
+    ("5_controls.png", "stream-controls.webp", None,
+     "Sculpted touch controls", "Custom layouts, FPS touch zones and PC keyboard"),
+    ("6_stats.png", "stream-stats.webp", None,
+     "Built for low latency", "Real VRR, Frame Warp 2 and live stream stats"),
+    ("7_themes.png", "handheld-light.webp", None,
+     "Dark, light or OLED black", "Follows your cover art and system theme"),
+]
+
+# Full-bleed 1920x1080 16:9 additions for 7-inch and 10-inch tablet listings
+# (replaces the old 5_pcs.png that showed a stale host version badge).
+TABLET_EXTRAS = [
+    ("5_control_center.png", "control-center.webp"),
+    ("6_stream_controls.png", "stream-controls.webp"),
 ]
 
 
@@ -111,10 +123,10 @@ def caption(canvas, head, sub, top, size_head, size_sub):
     for line in wrap(d, head, fh, w * 0.88):
         d.text(((w - d.textlength(line, font=fh)) / 2, y), line, font=fh, fill=TEXT)
         y += int(size_head * 1.12)
-    bar_y = y + int(size_head * 0.38)
+    bar_y = y + int(size_head * 0.34)
     d.rounded_rectangle((w / 2 - 40, bar_y, w / 2 + 40, bar_y + 10), 5, fill=MOON)
-    y = bar_y + 10 + int(size_sub * 0.6)
-    for line in wrap(d, sub, fs, w * 0.88):
+    y = bar_y + 10 + int(size_sub * 0.55)
+    for line in wrap(d, sub, fs, w * 0.86):
         d.text(((w - d.textlength(line, font=fs)) / 2, y), line, font=fs, fill=SUB)
         y += int(size_sub * 1.25)
     return y
@@ -125,24 +137,20 @@ def fit(shot, max_w, max_h):
     return shot.convert("RGB").resize((round(shot.width * scale), round(shot.height * scale)), Image.LANCZOS)
 
 
-def portrait(src, head, sub, cropped):
+def portrait(src, head, sub):
     W, H = 1080, 1920
     canvas = background(W, H).convert("RGBA")
-    top = caption(canvas, head, sub, 96, 100, 54) + 64
-    if cropped:
-        shot = fit(src, W - 140, H - top - 70)
-        place(canvas, shot, (W - shot.width) // 2, top + 20, 44)
-    else:
-        shot = fit(src, W - 120, 10_000)
-        place(canvas, shot, (W - shot.width) // 2, top, 44)
+    top = caption(canvas, head, sub, 88, 92, 48) + 48
+    shot = fit(src, W - 200, H - top - 56)
+    place(canvas, shot, (W - shot.width) // 2, top, 44)
     return canvas
 
 
 def landscape(src, head, sub):
     W, H = 1920, 1080
     canvas = background(W, H).convert("RGBA")
-    below = caption(canvas, head, sub, 48, 72, 42)
-    top = below + 36
+    below = caption(canvas, head, sub, 44, 70, 40)
+    top = below + 32
     shot = fit(src, W - 200, H - top - 44)
     place(canvas, shot, (W - shot.width) // 2, top, 32)
     return canvas
@@ -156,9 +164,19 @@ def main():
         src = Image.open(SRC / src_name)
         if box:
             src = src.crop(box)
-        out = landscape(src, head, sub) if src.width > src.height * 1.3 else portrait(src, head, sub, box is not None)
+        out = landscape(src, head, sub) if src.width > src.height * 1.3 else portrait(src, head, sub)
         out.convert("RGB").save(OUT / name, optimize=True)
         print(name, out.size)
+
+    for folder in ("sevenInchScreenshots",):
+        target = IMAGES / folder
+        stale = target / "5_pcs.png"
+        if stale.exists():
+            stale.unlink()
+        for name, src_name in TABLET_EXTRAS:
+            im = Image.open(SRC / src_name).convert("RGB").resize((1920, 1080), Image.LANCZOS)
+            im.save(target / name, optimize=True)
+            print(f"{folder}/{name}", im.size)
 
 
 if __name__ == "__main__":

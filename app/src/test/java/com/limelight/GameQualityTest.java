@@ -230,6 +230,13 @@ public class GameQualityTest {
             String after = ReflectionHelpers.callInstanceMethod(game.videoOutput, "displaySignature");
             assertNotEquals(before, after);
             assertTrue(after.contains("2560x1440"));
+            // The problem report keeps the line whole: "2560x1440@60.0" read as an e-mail address
+            // and became "[email]" (nightjar#119).
+            com.limelight.utils.RedactedLog log = new com.limelight.utils.RedactedLog();
+            String line = "Display modes changed: " + before + " -> " + after;
+            log.add("INFO", line);
+            assertEquals("INFO " + line, log.snapshot());
+            assertTrue(after, after.endsWith(", up to 60.0 Hz"));
         } finally {
             ShadowDisplayManager.setSupportedModes(local.getDisplayId(), originalModes);
         }
@@ -360,6 +367,14 @@ public class GameQualityTest {
         PreferenceConfiguration config = ReflectionHelpers.getField(game, "prefConfig");
         config.adaptiveQualityMode = AdaptiveQualityController.Mode.DETAIL;
         try {
+            // On a 0x5538 host whose link-rate controller has not yielded, Automatic quality leaves bitrate to the PC.
+            QualityBridge.linkNotice = true;
+            ReflectionHelpers.callInstanceMethod(game.adaptation, "startAdaptiveQuality");
+            assertNull("0x5538 host keeps its own bitrate controller",
+                    ReflectionHelpers.getField(game, "adaptiveBitrate"));
+
+            // Without 0x5538 (e.g. host bitrate_adaptation = off or older host), Automatic quality runs session ABR.
+            QualityBridge.linkNotice = false;
             ReflectionHelpers.callInstanceMethod(game.adaptation, "startAdaptiveQuality");
             assertNotNull("Automatic quality adapts the bitrate during this stream",
                     ReflectionHelpers.getField(game, "adaptiveBitrate"));
@@ -490,6 +505,7 @@ public class GameQualityTest {
         StreamReconfigureRequester requester = ReflectionHelpers.getField(game, "reconfigureRequester");
         requester.start(1920, 1080, 120000, 1920, 1080, 120000);
         QualityBridge.send = true;
+        QualityBridge.linkNotice = false;
         QualityBridge.requests = 0;
         QualityBridge.lastRate = 0;
         return game;
@@ -498,15 +514,174 @@ public class GameQualityTest {
     @Implements(value = MoonBridge.class, isInAndroidSdk = false)
     public static class QualityBridge {
         static boolean send;
+        static boolean linkNotice;
         static int requests;
         static int lastRate;
+        static int lastWidth, lastHeight;
         @Implementation protected static void __staticInitializer__() {}
-        @Implementation public static boolean hostSupportsControlMessage(int messageType) { return true; }
+        @Implementation public static boolean hostSupportsControlMessage(int messageType) {
+            return messageType != MoonBridge.CONTROL_MESSAGE_LINK_NOTICE || linkNotice;
+        }
         @Implementation public static long getEstimatedRttInfo() { return 0; }
         @Implementation public static boolean requestReconfigure(int width, int height, int fpsMillihz) {
             requests++;
             lastRate = fpsMillihz;
+            lastWidth = width;
+            lastHeight = height;
             return send;
+        }
+    }
+
+    public static class WindowedGame extends Game {
+        boolean windowed;
+        @Override public boolean isInMultiWindowMode() { return windowed; }
+    }
+
+    /**
+     * The real screen launched from stored settings: {@code resolution} saved with "follows the screen" on or off, at
+     * 60 fps, automatic quality on (motion) down to 360p, in settings already moved to the follow-the-screen switch
+     * (no migration turns it on).
+     */
+    static <T extends Game> T launch(Class<T> type, String resolution, boolean followsScreen) {
+        Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putInt(preferenceKey("PREFS_VERSION_PREF_STRING"),
+                        ReflectionHelpers.getStaticField(PreferenceConfiguration.class, "PROFILE_NATIVE_VERSION"))
+                .putString(preferenceKey("RESOLUTION_PREF_STRING"), resolution)
+                .putBoolean(preferenceKey("RESOLUTION_FOLLOWS_SCREEN_PREF_STRING"), followsScreen)
+                .putString(preferenceKey("FPS_PREF_STRING"), "60")
+                .putString("adaptive_quality_mode", "motion")
+                .putString("adaptive_quality_min_resolution", "360")
+                .commit();
+        Intent intent = new Intent(context, type).putExtra(Game.EXTRA_HOST, "192.0.2.1")
+                .putExtra(Game.EXTRA_UNIQUEID, "device").putExtra(Game.EXTRA_APP_ID, 11)
+                .putExtra(Game.EXTRA_PC_UUID, "custom-size-pc");
+        return Robolectric.buildActivity(type, intent).create().get();
+    }
+
+    private static String preferenceKey(String constant) {
+        return ReflectionHelpers.getStaticField(PreferenceConfiguration.class, constant);
+    }
+
+    /**
+     * {@link #launch} on this test's 1920x1080 60 Hz panel, then what connecting supplies, which this test has no host
+     * for: a decoder set up at the launch size that can change size, a connected stream and its launch size.
+     */
+    private static <T extends Game> T launchedGame(Class<T> type, String resolution, boolean followsScreen) {
+        T game = launch(type, resolution, followsScreen);
+        assertEquals("the test's panel", "1920x1080", PreferenceConfiguration.nativeResolution(game));
+        PreferenceConfiguration config = ReflectionHelpers.getField(game, "prefConfig");
+        assertEquals(AdaptiveQualityController.Mode.MOTION, config.adaptiveQualityMode);
+        int width = config.width, height = config.height;
+        ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+        MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(game, config, null, 0,
+                false, false, "", null) {
+            @Override public int[] getReconfigureLimits() { return new int[] {4096, 4096, 2, 2}; }
+            @Override public boolean prepareForReconfigure(int w, int h) { return true; }
+            @Override public int[] getStreamSize() { return new int[] {width, height}; }
+        };
+        ReflectionHelpers.setField(game, "decoderRenderer", renderer);
+        ReflectionHelpers.setField(game, "connected", true);
+        ReflectionHelpers.setField(game, "foreground", true);
+        ReflectionHelpers.setField(game, "streamFps", 60);
+        ReflectionHelpers.setField(game, "streamPanelHz", 60f);
+        game.videoOutput.startInWindowShape(com.limelight.nvstream.http.HostCapabilities.UNKNOWN, true);
+        QualityBridge.send = true;
+        QualityBridge.requests = 0;
+        QualityBridge.lastRate = QualityBridge.lastWidth = QualityBridge.lastHeight = 0;
+        return game;
+    }
+
+    /**
+     * The launch reads it from the stored settings: a custom size keeps its size, "follows the screen" streams at the
+     * screen's own size and follows it.
+     */
+    @Test
+    @Config(shadows = PcViewLifecycleTest.NoNativeMoonBridge.class, instrumentedPackages = "com.limelight.nvstream.jni",
+            qualifiers = "w1920dp-h1080dp-land-mdpi")
+    public void theLaunchLetsOnlyTheScreensOwnSizeFollowTheScreen() {
+        for (boolean followsScreen : new boolean[] {false, true}) {
+            Game game = launch(Game.class, "1600x900", followsScreen);
+            PreferenceConfiguration config = ReflectionHelpers.getField(game, "prefConfig");
+            assertEquals(followsScreen ? "1920x1080" : "1600x900", config.width + "x" + config.height);
+            assertEquals(followsScreen, ReflectionHelpers.<Boolean>getField(game, "nativeResolutionStream"));
+            game.finish();
+        }
+    }
+
+    /**
+     * Tracking starts as once connected, then automatic quality as the launch read it, and once the display-settling
+     * delay is over the check its timer runs; run directly, as the launched screen's other queued work needs services
+     * this test has not got.
+     */
+    private static AdaptiveQualityController startTrackingWithQuality(Game game) {
+        ReflectionHelpers.callInstanceMethod(game.videoOutput, "startReconfigureTracking");
+        ReflectionHelpers.callInstanceMethod(game.adaptation, "startAdaptiveQuality");
+        settledCheck(game);
+        AdaptiveQualityController quality = ReflectionHelpers.getField(game, "adaptiveQuality");
+        assertNotNull(quality);
+        return quality;
+    }
+
+    // The reconfigure check its timer runs once the display-settling delay is over.
+    private static void settledCheck(Game game) {
+        ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(StreamReconfigureRequester.SETTLE_MS));
+        ReflectionHelpers.callInstanceMethod(game.videoOutput, "checkStreamReconfigure");
+    }
+
+    /**
+     * Seen on a 1920x1080 handheld: a custom 1600x900 stream with automatic quality on was asked for 1920x1080 a
+     * second after it started. The size chosen is automatic quality's ceiling, as a preset's is, on every reconfigure check.
+     */
+    @Test
+    @Config(shadows = QualityBridge.class, instrumentedPackages = "com.limelight.nvstream.jni",
+            qualifiers = "w1920dp-h1080dp-land-mdpi")
+    public void aCustomSizeIsAutomaticQualitysCeilingNotThePanel() {
+        Game game = launchedGame(Game.class, "1600x900", false);
+        try {
+            AdaptiveQualityController quality = startTrackingWithQuality(game);
+            assertEquals("nothing asked once the stream settled", 0, QualityBridge.requests);
+            assertTrue(quality.ceiling().matches(1600, 900, 60));
+            // A display change checks again (onDisplayModesChanged); the ceiling stays the size chosen.
+            ReflectionHelpers.callInstanceMethod(game.videoOutput, "checkStreamReconfigure");
+            assertEquals(0, QualityBridge.requests);
+            assertTrue(quality.ceiling().matches(1600, 900, 60));
+            assertEquals(1600, (int) ReflectionHelpers.getField(game, "qualityMaxWidth"));
+            assertEquals(900, (int) ReflectionHelpers.getField(game, "qualityMaxHeight"));
+        } finally {
+            clearQualityCallbacks(game);
+        }
+    }
+
+    /**
+     * Split screen: a custom size, like a preset, stays the size asked for and is scaled into the pane (it was asked
+     * for the pane's 948x970); a stream that follows the screen still takes the pane's size.
+     */
+    @Test
+    @Config(shadows = QualityBridge.class, instrumentedPackages = "com.limelight.nvstream.jni",
+            qualifiers = "w1920dp-h1080dp-land-mdpi")
+    public void inSplitScreenOnlyAStreamFollowingTheScreenTakesThePanesSize() {
+        for (int[] stream : new int[][] {{1600, 900, 0}, {1280, 720, 0}, {1920, 1080, 1}}) {
+            boolean followsScreen = stream[2] == 1;
+            WindowedGame game = launchedGame(WindowedGame.class, stream[0] + "x" + stream[1], followsScreen);
+            try {
+                AdaptiveQualityController quality = startTrackingWithQuality(game);
+                assertEquals(0, QualityBridge.requests);
+                game.windowed = true;
+                // The pane laid out anew (onPaneLaidOut) asks for a check once the window settled.
+                game.findViewById(android.R.id.content).layout(0, 0, 948, 970);
+                settledCheck(game);
+                if (followsScreen) {
+                    assertEquals(1, QualityBridge.requests);
+                    assertEquals(948, QualityBridge.lastWidth);
+                    assertEquals(970, QualityBridge.lastHeight);
+                } else {
+                    assertEquals(stream[0] + "x" + stream[1] + " keeps its size", 0, QualityBridge.requests);
+                    assertTrue(quality.ceiling().matches(stream[0], stream[1], 60));
+                }
+            } finally {
+                clearQualityCallbacks(game);
+            }
         }
     }
 

@@ -127,17 +127,32 @@ public final class OverlayPlacement {
      * showing all change where it goes. {@code corner} is read on each placement, so a new choice only
      * needs a layout; {@code onPlaced} may be null.
      */
-    public static void attach(View overlay, ViewGroup parent, Obstacles obstacles, Supplier<Corner> corner, OnPlaced onPlaced) {
-        int margin = Math.round(8 * parent.getResources().getDisplayMetrics().density);
+    public static Runnable attach(View overlay, ViewGroup parent, Obstacles obstacles, Supplier<Corner> corner, OnPlaced onPlaced) {
+        float density = parent.getResources().getDisplayMetrics().density;
+        int wideMargin = Math.round(12 * density);
+        int tightMargin = Math.round(8 * density);
+        List<Rect> probe = new ArrayList<>();
         ViewTreeObserver.OnGlobalLayoutListener listener = () -> {
+            probe.clear();
+            if (obstacles != null) obstacles.collect(probe);
+            int margin = probe.isEmpty() ? wideMargin : tightMargin;
             Spot spot = place(overlay, parent, obstacles, margin, corner.get());
             if (spot != null && onPlaced != null) onPlaced.placed(spot);
         };
-        parent.getViewTreeObserver().addOnGlobalLayoutListener(listener);
+        ViewTreeObserver observer = parent.getViewTreeObserver();
+        observer.addOnGlobalLayoutListener(listener);
+        return () -> {
+            ViewTreeObserver current = parent.getViewTreeObserver();
+            if (current.isAlive()) {
+                current.removeOnGlobalLayoutListener(listener);
+            } else if (observer.isAlive()) {
+                observer.removeOnGlobalLayoutListener(listener);
+            }
+        };
     }
 
-    public static void attach(View overlay, ViewGroup parent, Obstacles obstacles) {
-        attach(overlay, parent, obstacles, () -> Corner.TOP_LEFT, null);
+    public static Runnable attach(View overlay, ViewGroup parent, Obstacles obstacles) {
+        return attach(overlay, parent, obstacles, () -> Corner.TOP_LEFT, null);
     }
 
     /** Places the overlay now, top left unless something covers it; returns the spot it took. */
@@ -157,13 +172,24 @@ public final class OverlayPlacement {
         if (obstacles != null) obstacles.collect(covered);
         boolean rtl = ViewCompat.getLayoutDirection(parent) == ViewCompat.LAYOUT_DIRECTION_RTL;
         Spot spot = choose(area, overlay.getWidth(), overlay.getHeight(), covered, corner.spot(rtl), rtl);
+        int width = overlay.getWidth(), height = overlay.getHeight();
+        Rect chosen = bounds(spot, area, width, height, rtl);
+        if (overlapArea(chosen, covered) > 0) {
+            Placement shifted = chooseWithVerticalShift(area, width, height, covered, corner.spot(rtl), rtl, margin);
+            if (shifted != null) {
+                spot = shifted.spot;
+                chosen = shifted.bounds;
+            }
+        }
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) overlay.getLayoutParams();
         int gravity = (spot == Spot.BOTTOM_START || spot == Spot.BOTTOM_END ? Gravity.BOTTOM : Gravity.TOP) |
                 (spot == Spot.TOP_CENTER ? Gravity.CENTER_HORIZONTAL :
                         spot == Spot.TOP_START || spot == Spot.BOTTOM_START ? Gravity.START : Gravity.END);
         // FrameLayout already offsets children by its padding; the margins add the rest of the safe area.
         int left = area.left - parent.getPaddingLeft(), right = parent.getWidth() - parent.getPaddingRight() - area.right;
-        int top = area.top - parent.getPaddingTop(), bottom = parent.getHeight() - parent.getPaddingBottom() - area.bottom;
+        int top = (spot == Spot.BOTTOM_START || spot == Spot.BOTTOM_END ? area.top : chosen.top) - parent.getPaddingTop();
+        int bottom = parent.getHeight() - parent.getPaddingBottom() -
+                (spot == Spot.BOTTOM_START || spot == Spot.BOTTOM_END ? chosen.bottom : area.bottom);
         int start = rtl ? right : left, end = rtl ? left : right;
         if (spot == Spot.TOP_CENTER) start = end = 0;
         if (params.gravity != gravity || params.getMarginStart() != start || params.getMarginEnd() != end ||
@@ -178,6 +204,74 @@ public final class OverlayPlacement {
             overlay.setLayoutParams(params);
         }
         return spot;
+    }
+
+    private static final class Placement {
+        final Spot spot;
+        final Rect bounds;
+
+        Placement(Spot spot, Rect bounds) {
+            this.spot = spot;
+            this.bounds = bounds;
+        }
+    }
+
+    private static long overlapArea(Rect bounds, List<Rect> obstacles) {
+        long covered = 0;
+        Rect overlap = new Rect();
+        for (Rect obstacle : obstacles) {
+            if (overlap.setIntersect(bounds, obstacle)) {
+                covered += (long) overlap.width() * overlap.height();
+            }
+        }
+        return covered;
+    }
+
+    /**
+     * When every edge spot overlaps on-screen controls (such as a wide compact HUD in portrait beside LT/RT),
+     * shifts vertically inside {@code area} past blocking controls to find a clear band with zero overlap.
+     */
+    private static Placement chooseWithVerticalShift(Rect area, int width, int height, List<Rect> obstacles,
+            Spot preferred, boolean rtl, int gap) {
+        if (area.height() < height) return null;
+        Spot mirror = preferred == Spot.TOP_END ? Spot.BOTTOM_END : preferred == Spot.BOTTOM_END ? Spot.TOP_END
+                : preferred == Spot.BOTTOM_START ? Spot.TOP_START : null;
+        List<Spot> order = new ArrayList<>(PREFERENCE.length);
+        order.add(preferred);
+        if (mirror != null && mirror != preferred) order.add(mirror);
+        for (Spot s : PREFERENCE) {
+            if (!order.contains(s)) order.add(s);
+        }
+        int minTop = area.top;
+        int maxTop = area.bottom - height;
+        Placement best = null;
+        long bestCovered = Long.MAX_VALUE;
+        int bestShift = Integer.MAX_VALUE;
+        for (Spot spot : order) {
+            boolean fromBottom = spot == Spot.BOTTOM_START || spot == Spot.BOTTOM_END;
+            int edgeTop = fromBottom ? maxTop : minTop;
+            List<Integer> ys = new ArrayList<>(obstacles.size() + 1);
+            ys.add(edgeTop);
+            for (Rect obstacle : obstacles) {
+                int y = fromBottom ? obstacle.top - gap - height : obstacle.bottom + gap;
+                if (y >= minTop && y <= maxTop) ys.add(y);
+            }
+            ys.sort(fromBottom ? (a, b) -> Integer.compare(b, a) : Integer::compare);
+            boolean left = (spot == Spot.TOP_START || spot == Spot.BOTTOM_START) != rtl;
+            int x = spot == Spot.TOP_CENTER ? area.centerX() - width / 2 : left ? area.left : area.right - width;
+            for (int y : ys) {
+                Rect candidate = new Rect(x, y, x + width, y + height);
+                long covered = overlapArea(candidate, obstacles);
+                int shift = Math.abs(y - edgeTop);
+                if (covered < bestCovered || (covered == bestCovered && shift < bestShift)) {
+                    bestCovered = covered;
+                    bestShift = shift;
+                    best = new Placement(spot, candidate);
+                    if (covered == 0) break;
+                }
+            }
+        }
+        return best;
     }
 
     /** Adds the bounds of every visible child view, in {@code parent}'s coordinates. */

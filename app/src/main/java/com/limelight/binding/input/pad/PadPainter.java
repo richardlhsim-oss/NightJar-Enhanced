@@ -2,27 +2,36 @@ package com.limelight.binding.input.pad;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RadialGradient;
 import android.graphics.RectF;
-import android.graphics.Shader;
-import android.graphics.Typeface;
-
-import androidx.core.content.ContextCompat;
 
 import com.limelight.R;
 import com.limelight.binding.input.LayoutStick;
 import com.limelight.binding.input.StickMath;
 import com.limelight.nvstream.input.ControllerPacket;
 
+import java.util.Arrays;
+
 /**
- * Draws the modern controls. Resting controls are dark glass with a thin light rim, so they read over
- * bright and dark games alike; a press fills with the app's amber, like every selected thing in
- * Nightjar. The stream view and the layout editor share it, so the editor shows exactly what plays.
+ * Draws the modern controls as console hardware on glass, in the 7.0 material {@link PadSkin70}: a control at rest is a
+ * matte, faintly dark body with a crisp light rim and a white glyph, the same for every controller family, so it reads
+ * over bright and dark games alike. A press lights its body and rim amber at once, sinks it a little and spills a glow
+ * past its edge where a thumb leaves it in view ({@link #drawHalo}); let go, it eases back within {@link #RELEASE_MS}.
+ * The stream view, the layout editor and its Add tiles share it, so the editor shows exactly what plays.
+ *
+ * <p>A control draws only inside its own box, since its view cuts there; the glow and a stick's cap, which reach past
+ * it, draw in views of their own around that one control. It is all solid fills and strokes from paints built once, so
+ * a frame allocates nothing, needs no blur, shadow or offscreen layer, and draws the same on every Android. At opacity
+ * 0 nothing is drawn at all.
  */
 final class PadPainter {
+    /** The parts a press lights on their own: a face cluster's buttons, a D-pad's arms or the WASD keys; one elsewhere. */
+    static final int PARTS = 4;
+    /** How long a part takes to ease back once let go, and the touchpad finger's trail to fade. */
+    static final long RELEASE_MS = 120, TRAIL_MS = 220;
+    /** How many of a touchpad finger's last places its trail keeps. */
+    static final int TRAIL = 12;
+
     /** What one control shows besides its shape. */
     static final class State {
         /**
@@ -35,194 +44,331 @@ final class PadPainter {
         /** A stick's position (-1..1, up positive) and its drawn center inside the box, in pixels; NaN centers the base. */
         float stickX, stickY, centerX = Float.NaN, centerY = Float.NaN;
         boolean stickActive;
+        /**
+         * A stick's deadzone as a share of its travel: the thumb leaves this ring around where it landed before the
+         * stick answers, and the stick draws it as a guide. A setting, so {@link #clear} keeps it.
+         */
+        float deadzone;
+        /** A trackpad's finger inside the box, in pixels; NaN while none touches it. */
+        float touchX = Float.NaN, touchY = Float.NaN;
+        /** The pointer touchpad's short mode word ({@link #pointerLabel}); empty for other controls. */
+        String label = "";
+        /**
+         * How far each part is pressed in, 0 to 1: a face cluster's buttons in {@link PadInput#FACE_CENTERS} order, a
+         * D-pad's arms and the WASD keys up, down, left, right, and part 0 for every other control. It is 1 the moment
+         * a part is held; {@link PadControlView} eases it back to 0 once let go ({@link #easeBack}).
+         */
+        final float[] press = new float[PARTS];
+        /** A touchpad finger's last places and when it was there, the oldest at {@link #trailStart}, for its trail. */
+        final float[] trailX = new float[TRAIL], trailY = new float[TRAIL];
+        final long[] trailAt = new long[TRAIL];
+        int trailStart, trailCount;
+        /** The time this frame draws at, on the clock of {@link #trailAt}. */
+        long now;
 
         void clear() {
             flags = 0; pressed = false; stickX = 0; stickY = 0; centerX = Float.NaN; centerY = Float.NaN; stickActive = false;
+            touchX = Float.NaN; touchY = Float.NaN;
+            Arrays.fill(press, 0);
+            trailStart = trailCount = 0;
+        }
+
+        /** The finger was at ({@code x}, {@code y}) at {@code at}: the trail grows, its oldest place giving way. */
+        void trail(float x, float y, long at) {
+            int index;
+            if (trailCount < TRAIL) {
+                index = (trailStart + trailCount) % TRAIL;
+                trailCount++;
+            } else {
+                index = trailStart;
+                trailStart = (trailStart + 1) % TRAIL;
+            }
+            trailX[index] = x;
+            trailY[index] = y;
+            trailAt[index] = at;
+        }
+
+        /** Whether some of the trail still shows at {@code now}. */
+        boolean trailShows(long now) {
+            return trailCount > 1 && now - trailAt[(trailStart + trailCount - 1) % TRAIL] < TRAIL_MS;
         }
     }
 
-    private static final int GLASS = 0x59000000, GLASS_STRONG = 0x80000000, RIM = 0x66FFFFFF, LABEL = 0xEBFFFFFF;
-    private final int accent, onAccent;
-    private final float density;
-    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), stroke = new Paint(Paint.ANTI_ALIAS_FLAG),
-            text = new Paint(Paint.ANTI_ALIAS_FLAG), dashed = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final RectF rect = new RectF();
-    private final Path path = new Path();
-    /** The held knob's shadow: a disc this much larger than the knob, dropped this share of its radius. */
-    private static final float SHADOW_SCALE = 1.2f, SHADOW_DROP = .12f;
-    // A fixed unit radial fade: the canvas is moved and scaled onto the knob instead of the shader,
-    // so a frame neither allocates nor rebuilds the native shader.
-    private final RadialGradient shadowShader = new RadialGradient(0, 0, 1,
-            new int[] {0x66000000, 0x4D000000, 0x00000000}, new float[] {0, .8f, 1}, Shader.TileMode.CLAMP);
-    private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /**
+     * In dp: the stroke the stick geometry is measured with, and how far a shape that fills its box stays inside it,
+     * which leaves its dark hairline room.
+     */
+    private static final float STROKE_DP = 1.5f;
+    static final float EDGE_DP = 3;
+    /** A Steam trackpad's and the pointer touchpad's corner radius, as a share of their shorter side. */
+    static final float PAD_CORNER = .2f, TOUCHPAD_CORNER = .18f;
+    /** A stick's cap is this much denser than a body, so it reads as a cap over its base; and how lit a held one is. */
+    private static final float CAP_DENSITY = 1.8f, CAP_HELD = .35f;
+
+    final PadSkin70 skin;
+    final float density;
+    private final float edgeStroke;
+    final RectF rect = new RectF(), chip = new RectF();
+    /** The face letters and shoulder names; the layout editor changes it and every view redraws. */
+    private PadLayout.Glyph glyph = PadLayout.Glyph.XBOX;
+    /** The face cluster's buttons stand in the Nintendo arrangement ({@link PadLayout#facesSwapped}). */
+    private boolean facesSwapped;
     /** The stick geometry for the last size drawn, recomputed only when a stick's size changes. */
     private float stickSize = Float.NaN, stickBase, stickKnob;
     private final float[] knobAt = new float[2];
+    /** The pointer touchpad's mode words in its chip ({@link #pointerLabel}). */
+    private final String mouseWord, cameraWord;
+    private final PadPainterHalo halo;
+    private final PadPainterControls controls;
 
     PadPainter(Context context) {
-        density = context.getResources().getDisplayMetrics().density;
-        accent = ContextCompat.getColor(context, R.color.night_primary);
-        onAccent = ContextCompat.getColor(context, R.color.night_on_primary);
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(1.5f * density);
-        stroke.setStrokeCap(Paint.Cap.ROUND);
-        stroke.setStrokeJoin(Paint.Join.ROUND);
-        text.setTextAlign(Paint.Align.CENTER);
-        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        dashed.setStyle(Paint.Style.STROKE);
-        dashed.setStrokeWidth(1.5f * density);
-        dashed.setPathEffect(new DashPathEffect(new float[] {6 * density, 5 * density}, 0));
-        shadowPaint.setShader(shadowShader);
+        skin = new PadSkin70(context);
+        density = skin.density;
+        mouseWord = context.getString(R.string.pad_touchpad_chip_mouse);
+        cameraWord = context.getString(R.string.pad_touchpad_chip_camera);
+        edgeStroke = STROKE_DP * density;
+        halo = new PadPainterHalo(this);
+        controls = new PadPainterControls(this);
     }
 
-    int accent() {
-        return accent;
+    /**
+     * How visible the controls drawn from now on are, 0 to 1, for the editor and its tiles; the caller sets it back
+     * to 1. The stream's views stay at 1 and fade through their own alpha.
+     */
+    void setOpacity(float opacity) {
+        skin.setOpacity(opacity);
+    }
+
+    /** The word the pointer touchpad shows for its mode, in play and in the editor. */
+    String pointerLabel(boolean camera) {
+        return camera ? cameraWord : mouseWord;
+    }
+
+    PadLayout.Glyph glyph() {
+        return glyph;
+    }
+
+    void setGlyph(PadLayout.Glyph glyph) {
+        this.glyph = glyph;
+    }
+
+    /** Draws and reads the face cluster with its buttons in the Nintendo arrangement, or the standard one. */
+    void setFacesSwapped(boolean swapped) {
+        facesSwapped = swapped;
+    }
+
+    boolean facesSwapped() {
+        return facesSwapped;
+    }
+
+    /** The face button drawn at {@code place} of the cluster, in {@link PadInput#FACE_CENTERS} order. */
+    int faceButtonAt(int place) {
+        return PadInput.faceOrder(facesSwapped)[place];
+    }
+
+    /** The parts {@code state} holds now, as bits in {@link State#press} order, with the standard face buttons. */
+    static int heldParts(PadLayout.Control control, State state) {
+        return heldParts(control, state, false);
+    }
+
+    /** The parts {@code state} holds now; a face cluster's places hold its buttons in the Nintendo order if swapped. */
+    static int heldParts(PadLayout.Control control, State state, boolean facesSwapped) {
+        switch (control.shape) {
+            case FACE: {
+                int[] order = PadInput.faceOrder(facesSwapped);
+                int bits = 0;
+                for (int i = 0; i < PARTS; i++) {
+                    if ((state.flags & PadInput.FACE_FLAGS[order[i]]) != 0) bits |= 1 << i;
+                }
+                return bits;
+            }
+            case DPAD:
+                return directions(state.flags, ControllerPacket.UP_FLAG, ControllerPacket.DOWN_FLAG,
+                        ControllerPacket.LEFT_FLAG, ControllerPacket.RIGHT_FLAG);
+            case STICK:
+                if (control == PadLayout.Control.WASD) {
+                    return directions(state.flags, LayoutStick.UP, LayoutStick.DOWN, LayoutStick.LEFT, LayoutStick.RIGHT);
+                }
+                return (state.flags & PadInput.buttonFlag(control)) != 0 ? 1 : 0;
+            default:
+                return state.pressed ? 1 : 0;
+        }
+    }
+
+    private static int directions(int flags, int up, int down, int left, int right) {
+        return ((flags & up) != 0 ? 1 : 0) | ((flags & down) != 0 ? 2 : 0) | ((flags & left) != 0 ? 4 : 0)
+                | ((flags & right) != 0 ? 8 : 0);
+    }
+
+    /** How far a part let go {@code sinceMs} ago is still pressed in: from 1 back to 0 over {@link #RELEASE_MS}, fast at first. */
+    static float easeBack(long sinceMs) {
+        if (sinceMs <= 0) return 1;
+        if (sinceMs >= RELEASE_MS) return 0;
+        float rest = 1 - sinceMs / (float) RELEASE_MS;
+        return rest * rest;
     }
 
     /** Draws {@code control} filling the box ({@code left}, {@code top}, {@code width}, {@code height}). */
     void draw(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
+        if (skin.hidden()) return;
         switch (control.shape) {
-            case STICK: drawStick(canvas, control, left, top, width, height, state); break;
-            case DPAD: drawDpad(canvas, left, top, Math.min(width, height), state.flags); break;
-            case FACE: drawFace(canvas, left, top, Math.min(width, height), state.flags); break;
-            case PILL: drawPill(canvas, control, left, top, width, height, state.pressed); break;
-            default: drawRound(canvas, control, left, top, Math.min(width, height), state.pressed); break;
+            case STICK:
+                drawStickBase(canvas, control, left, top, width, height, state);
+                drawStickKnob(canvas, control, left, top, width, height, state);
+                break;
+            case DPAD: controls.drawDpad(canvas, left, top, width, height, state); break;
+            case FACE: controls.drawFace(canvas, left, top, width, height, state); break;
+            case PILL: controls.drawPill(canvas, control, left, top, width, height, state); break;
+            case PAD: controls.drawPad(canvas, left, top, width, height, state, PAD_CORNER,
+                    control == PadLayout.Control.LEFT_PAD ? "L" : "R", null); break;
+            case TOUCHPAD: controls.drawPad(canvas, left, top, width, height, state, TOUCHPAD_CORNER, null, state.label); break;
+            case FACE_BUTTON: controls.drawFaceButton(canvas, control, left, top, width, height, state); break;
+            case DPAD_ARM: controls.drawDpadArm(canvas, control, left, top, width, height, state); break;
+            default: controls.drawRound(canvas, control, left, top, width, height, state); break;
         }
-    }
-
-    /** The editor's outline around a control: amber when selected, dashed white otherwise. */
-    void drawOutline(Canvas canvas, float left, float top, float width, float height, boolean selected, boolean hidden) {
-        float pad = 3 * density, radius = 12 * density;
-        rect.set(left - pad, top - pad, left + width + pad, top + height + pad);
-        if (selected) {
-            stroke.setColor(accent);
-            stroke.setStrokeWidth(2.5f * density);
-            canvas.drawRoundRect(rect, radius, radius, stroke);
-            stroke.setStrokeWidth(1.5f * density);
-            // Corner handles say "this one can be resized".
-            fill.setColor(accent);
-            float h = 4 * density;
-            canvas.drawCircle(rect.left, rect.top, h, fill);
-            canvas.drawCircle(rect.right, rect.top, h, fill);
-            canvas.drawCircle(rect.left, rect.bottom, h, fill);
-            canvas.drawCircle(rect.right, rect.bottom, h, fill);
-        } else {
-            dashed.setColor(hidden ? 0x66FFFFFF : 0x99FFFFFF);
-            canvas.drawRoundRect(rect, radius, radius, dashed);
-        }
-    }
-
-    private void glass(Canvas canvas, boolean pressed, float cx, float cy, float r) {
-        fill.setColor(pressed ? accent : GLASS);
-        canvas.drawCircle(cx, cy, r, fill);
-        if (!pressed) {
-            stroke.setColor(RIM);
-            canvas.drawCircle(cx, cy, r, stroke);
-        }
-    }
-
-    private void label(Canvas canvas, String label, float cx, float cy, float size, boolean pressed) {
-        text.setTextSize(size);
-        text.setColor(pressed ? onAccent : LABEL);
-        canvas.drawText(label, cx, cy - (text.descent() + text.ascent()) / 2, text);
-    }
-
-    private void drawStick(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
-        drawStickBase(canvas, control, left, top, width, height, state);
-        drawStickKnob(canvas, control, left, top, width, height, state);
     }
 
     /**
-     * A stick's base: the glass disc, its rim and, while pushed, the amber arc pointing where. The WASD stick
-     * also shows its four keys, a held one in amber.
+     * The press cue past a control's edge, drawn under the controls by that control's {@link PadControlView.HaloLayer}:
+     * an amber glow around every held part that fades as it eases back, so a thumb covering a small button still shows
+     * it answered. Every part a player presses has one: face buttons, the D-pad's arms, pills, round buttons, a stick's
+     * click, each held key of the WASD stick on its side of the ring and a finger on a touchpad; pushing an analog
+     * stick shows in its arc instead. It reaches {@link #haloReach} past the box at most.
+     */
+    void drawHalo(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
+        if (skin.hidden()) return;
+        halo.drawHalo(canvas, control, left, top, width, height, state);
+    }
+
+    /** How far past each edge of a control's box its glow can draw, in whole pixels. */
+    int haloReach() {
+        return (int) Math.ceil(skin.glowReach());
+    }
+
+    /**
+     * A stick's base: a sculpted double-ring dark metallic socket whose outer rim is the ring the cap travels to at
+     * full tilt, with a recessed dark well, concentric travel guide ring and 4 crisp compass ticks; while pushed, a
+     * Rubylight Ruby arc on the rim points where and grows with the push, and a click lights the rim. The WASD stick
+     * shows its four keys instead of the ticks, a held one lit ruby.
      */
     void drawStickBase(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height,
                        State state) {
+        if (skin.hidden()) return;
         stickGeometry(Math.min(width, height));
         float base = stickBase;
         float cx = left + width / 2, cy = top + height / 2;
-        fill.setColor(state.stickActive ? GLASS_STRONG : GLASS);
-        canvas.drawCircle(cx, cy, base, fill);
-        stroke.setColor(RIM);
-        canvas.drawCircle(cx, cy, base, stroke);
+        boolean wasd = control == PadLayout.Control.WASD;
+        float rim = skin.rimWidth, ring = base - rim / 2;
+        float click = wasd ? 0 : state.press[0];
+        skin.disc(canvas, cx, cy, base, base, skin.fill,
+                PadSkin70.blend(skin.rim, skin.pressedRim, click), 0);
+        // Sculpted recessed inner socket well & double-ring metallic bezel matching tactile console hardware.
+        float wellRadius = base * .86f;
+        canvas.drawCircle(cx, cy, wellRadius, skin.fill(PadSkin70.SOCKET_WELL));
+        canvas.drawCircle(cx, cy, wellRadius, skin.line(
+                PadSkin70.blend(PadSkin70.alpha(skin.rim, .42f), skin.pressedRim, click * .6f), 1.2f * density));
+        if (wasd) {
+            float reach = base * .66f, key = base * .21f;
+            wasdKey(canvas, "W", cx, cy - reach, key, state.press[0]);
+            wasdKey(canvas, "S", cx, cy + reach, key, state.press[1]);
+            wasdKey(canvas, "A", cx - reach, cy, key, state.press[2]);
+            wasdKey(canvas, "D", cx + reach, cy, key, state.press[3]);
+        } else {
+            // Concentric mid travel track ring + 4 crisp compass ticks inside the double-ring bezel.
+            canvas.drawCircle(cx, cy, base * .62f, skin.line(PadSkin70.alpha(skin.rim, .22f), density));
+            Paint tick = skin.line(PadSkin70.alpha(skin.label, .65f), 1.65f * density);
+            for (int i = 0; i < 4; i++) {
+                int dx = i == 0 ? 1 : i == 2 ? -1 : 0, dy = i == 1 ? 1 : i == 3 ? -1 : 0;
+                canvas.drawLine(cx + dx * base * .73f, cy + dy * base * .73f, cx + dx * base * .85f, cy + dy * base * .85f, tick);
+            }
+        }
         float magnitude = (float) Math.min(1, Math.hypot(state.stickX, state.stickY));
         if (magnitude > 0) {
-            // An amber arc on the rim points where the stick is pushed; it grows with the push.
             float angle = (float) Math.toDegrees(Math.atan2(-state.stickY, state.stickX));
-            float sweep = 30 + 50 * magnitude;
-            stroke.setColor(accent);
-            stroke.setStrokeWidth(4 * density);
-            float r = base - 3 * density;
-            rect.set(cx - r, cy - r, cx + r, cy + r);
-            canvas.drawArc(rect, angle - sweep / 2, sweep, false, stroke);
-            stroke.setStrokeWidth(1.5f * density);
-        }
-        if (control == PadLayout.Control.WASD) {
-            float reach = base * .7f, size = base * .26f;
-            wasdLabel(canvas, "W", cx, cy - reach, size, (state.flags & LayoutStick.UP) != 0);
-            wasdLabel(canvas, "A", cx - reach, cy, size, (state.flags & LayoutStick.LEFT) != 0);
-            wasdLabel(canvas, "S", cx, cy + reach, size, (state.flags & LayoutStick.DOWN) != 0);
-            wasdLabel(canvas, "D", cx + reach, cy, size, (state.flags & LayoutStick.RIGHT) != 0);
+            float sweep = 30 + 60 * magnitude;
+            rect.set(cx - ring, cy - ring, cx + ring, cy + ring);
+            canvas.drawArc(rect, angle - sweep / 2, sweep, false,
+                    skin.line(skin.pressedRim, rim + (1 + 2 * magnitude) * density));
+            rect.set(cx - wellRadius, cy - wellRadius, cx + wellRadius, cy + wellRadius);
+            canvas.drawArc(rect, angle - sweep * .42f, sweep * .84f, false,
+                    skin.line(PadSkin70.alpha(skin.pressedRim, .55f * magnitude), 1.5f * density));
         }
     }
 
-    private void wasdLabel(Canvas canvas, String key, float cx, float cy, float size, boolean held) {
-        text.setTextSize(size);
-        text.setColor(held ? accent : LABEL);
-        canvas.drawText(key, cx, cy - (text.descent() + text.ascent()) / 2, text);
+    /** One key of the WASD stick: a small cap that lights amber while its key is held, under its letter. */
+    private void wasdKey(Canvas canvas, String key, float cx, float cy, float half, float level) {
+        rect.set(cx - half, cy - half, cx + half, cy + half);
+        float corner = half * .45f;
+        if (level > 0) canvas.drawRoundRect(rect, corner, corner, skin.fill(PadSkin70.alpha(skin.pressedFill, level)));
+        canvas.drawRoundRect(rect, corner, corner,
+                skin.line(PadSkin70.blend(PadSkin70.alpha(skin.rim, .4f), skin.pressedRim, level), density));
+        skin.text(canvas, key, cx, cy, half * 1.25f);
     }
 
     /**
-     * A stick's knob for the control in the box ({@code left}, {@code top}, {@code width},
-     * {@code height}). Its centre travels to the base's rim at full deflection, so the canvas must
-     * reach {@link #knobOverhang} past the box on every side; while held it lifts on a soft shadow.
+     * A stick's cap for the control in the box ({@code left}, {@code top}, {@code width}, {@code height}): a denser
+     * matte disc with a thumb ring, its rim amber while a thumb holds it and the whole cap amber when clicked. Its
+     * centre travels to the base's rim at full tilt, so the canvas must reach {@link #knobOverhang} past the box on
+     * every side. Under it, where the thumb landed, a small ring marks the deadzone the thumb leaves before the stick
+     * answers; it comes into view as the cap moves away.
      */
     void drawStickKnob(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
-        stickGeometry(Math.min(width, height));
+        if (skin.hidden()) return;
+        float size = Math.min(width, height);
+        stickGeometry(size);
         float base = stickBase, knob = stickKnob;
-        // The base stays put; a floating stick's knob starts where the thumb landed.
+        // The base stays put; a floating stick's cap starts where the thumb landed.
         float cx = left + width / 2, cy = top + height / 2;
         float originX = cx, originY = cy;
         if (state.stickActive && !Float.isNaN(state.centerX)) {
             originX = left + state.centerX;
             originY = top + state.centerY;
         }
+        if (state.deadzone > 0) {
+            float dead = Math.max(3 * density, state.deadzone * StickMath.travel(size));
+            for (int pass = 0; pass < 2; pass++) {
+                canvas.drawCircle(originX, originY, dead, skin.ink(pass, density, PadSkin70.alpha(skin.label, .7f)));
+            }
+        }
         StickMath.knob(cx, cy, originX, originY, state.stickX, state.stickY, base, knobAt);
         float kx = knobAt[0], ky = knobAt[1];
-        if (state.stickActive) {
-            // Light from above: the shadow falls a little below the knob and fades out past its edge.
-            float shadow = knob * SHADOW_SCALE;
-            int saved = canvas.save();
-            canvas.translate(kx, ky + knob * SHADOW_DROP);
-            canvas.scale(shadow, shadow);
-            canvas.drawCircle(0, 0, 1, shadowPaint);
-            canvas.restoreToCount(saved);
-        }
-        boolean clicked = (state.flags & PadInput.buttonFlag(control)) != 0;
-        // Held, the knob is solid: it sits on top of the rim it rides over, not behind glass.
-        fill.setColor(clicked ? accent : state.stickActive ? 0xFFF2F2F2 : 0x99FFFFFF);
-        canvas.drawCircle(kx, ky, knob, fill);
-        if (clicked) {
-            label(canvas, control == PadLayout.Control.LEFT_STICK ? "L3" : "R3", kx, ky, knob * .7f, true);
+        boolean wasd = control == PadLayout.Control.WASD;
+        float click = wasd ? 0 : state.press[0];
+        float active = Math.max(click, state.stickActive ? CAP_HELD : 0);
+        int body = PadSkin70.blend(PadSkin70.alpha(skin.fill, CAP_DENSITY), skin.pressedFill, active);
+        int rim = state.stickActive ? skin.pressedRim : PadSkin70.blend(skin.rim, skin.pressedRim, click);
+        float sunk = skin.sink(click);
+        skin.disc(canvas, kx, ky, knob, knob, body, rim, sunk);
+        float capR = knob - sunk;
+        if (!wasd && (state.flags & PadInput.buttonFlag(control)) != 0) {
+            skin.text(canvas, control == PadLayout.Control.LEFT_STICK ? "L3" : "R3", kx, ky, capR * .7f);
         } else {
-            // A small ring in the knob, like a thumb grip.
-            stroke.setColor(state.stickActive ? 0x33000000 : 0x40000000);
-            canvas.drawCircle(kx, ky, knob * .55f, stroke);
+            // Sculpted concave thumbstick dish: recessed dark core + double concentric grip rings + center tactile dot.
+            canvas.drawCircle(kx, ky, capR * .70f, skin.fill(PadSkin70.SOCKET_WELL));
+            int gripRim = state.stickActive || click > 0
+                    ? PadSkin70.blend(PadSkin70.alpha(skin.rim, .55f), skin.pressedRim, Math.max(click, .65f))
+                    : PadSkin70.alpha(skin.rim, .55f);
+            canvas.drawCircle(kx, ky, capR * .70f, skin.line(gripRim, 1.35f * density));
+            canvas.drawCircle(kx, ky, capR * .44f, skin.line(PadSkin70.alpha(skin.rim, .30f), density));
+            canvas.drawCircle(kx, ky, Math.max(2f * density, capR * .09f), skin.fill(gripRim));
         }
+    }
+
+    float stickBaseFor(float size) {
+        stickGeometry(size);
+        return stickBase;
     }
 
     private void stickGeometry(float size) {
         if (size == stickSize) return;
         stickSize = size;
-        stickBase = StickMath.baseRadius(size, stroke.getStrokeWidth());
+        stickBase = StickMath.baseRadius(size, edgeStroke);
         stickKnob = StickMath.knobRadius(size);
     }
 
-    /** How far past each edge of a stick of this box its knob and the knob's shadow can draw. */
+    /** How far past each edge of a stick of this box its cap, with its dark hairline, can draw. */
     float knobOverhang(float width, float height) {
-        float size = Math.min(width, height), knob = StickMath.knobRadius(size);
-        float shadowReach = knob * (SHADOW_SCALE - 1 + SHADOW_DROP);
-        return StickMath.overhang(size, stroke.getStrokeWidth(), shadowReach);
+        return StickMath.overhang(Math.min(width, height), edgeStroke, skin.keyline + 1);
     }
 
     /** How far the finger travels for full deflection on a stick of this size; ModernController uses it as the stick radius. */
@@ -230,153 +376,11 @@ final class PadPainter {
         return StickMath.travel(size);
     }
 
-    private void drawDpad(Canvas canvas, float left, float top, float size, int flags) {
-        float arm = size * .34f, r = size * .07f;
-        float cx = left + size / 2, cy = top + size / 2;
-        // The plus as one rounded shape, then each held arm filled amber on top.
-        path.reset();
-        path.addRoundRect(cx - arm / 2, top, cx + arm / 2, top + size, r, r, Path.Direction.CW);
-        path.addRoundRect(left, cy - arm / 2, left + size, cy + arm / 2, r, r, Path.Direction.CW);
-        path.setFillType(Path.FillType.WINDING);
-        fill.setColor(GLASS);
-        canvas.drawPath(path, fill);
-        stroke.setColor(RIM);
-        drawPlusOutline(canvas, left, top, size, arm, r);
-        float reach = (size - arm) / 2;
-        armFill(canvas, (flags & ControllerPacket.UP_FLAG) != 0, cx - arm / 2, top, cx + arm / 2, top + reach + r, r);
-        armFill(canvas, (flags & ControllerPacket.DOWN_FLAG) != 0, cx - arm / 2, top + size - reach - r, cx + arm / 2, top + size, r);
-        armFill(canvas, (flags & ControllerPacket.LEFT_FLAG) != 0, left, cy - arm / 2, left + reach + r, cy + arm / 2, r);
-        armFill(canvas, (flags & ControllerPacket.RIGHT_FLAG) != 0, left + size - reach - r, cy - arm / 2, left + size, cy + arm / 2, r);
-        float chevron = arm * .22f, inset = reach * .5f;
-        chevron(canvas, cx, top + inset, 0, -1, chevron, (flags & ControllerPacket.UP_FLAG) != 0);
-        chevron(canvas, cx, top + size - inset, 0, 1, chevron, (flags & ControllerPacket.DOWN_FLAG) != 0);
-        chevron(canvas, left + inset, cy, -1, 0, chevron, (flags & ControllerPacket.LEFT_FLAG) != 0);
-        chevron(canvas, left + size - inset, cy, 1, 0, chevron, (flags & ControllerPacket.RIGHT_FLAG) != 0);
-    }
-
-    private void drawPlusOutline(Canvas canvas, float left, float top, float size, float arm, float r) {
-        float a = (size - arm) / 2, b = a + arm, right = left + size, bottom = top + size;
-        path.reset();
-        path.moveTo(left + a + r, top);
-        path.lineTo(left + b - r, top);
-        path.quadTo(left + b, top, left + b, top + r);
-        path.lineTo(left + b, top + a);
-        path.lineTo(right - r, top + a);
-        path.quadTo(right, top + a, right, top + a + r);
-        path.lineTo(right, top + b - r);
-        path.quadTo(right, top + b, right - r, top + b);
-        path.lineTo(left + b, top + b);
-        path.lineTo(left + b, bottom - r);
-        path.quadTo(left + b, bottom, left + b - r, bottom);
-        path.lineTo(left + a + r, bottom);
-        path.quadTo(left + a, bottom, left + a, bottom - r);
-        path.lineTo(left + a, top + b);
-        path.lineTo(left + r, top + b);
-        path.quadTo(left, top + b, left, top + b - r);
-        path.lineTo(left, top + a + r);
-        path.quadTo(left, top + a, left + r, top + a);
-        path.lineTo(left + a, top + a);
-        path.lineTo(left + a, top + r);
-        path.quadTo(left + a, top, left + a + r, top);
-        path.close();
-        canvas.drawPath(path, stroke);
-    }
-
-    private void armFill(Canvas canvas, boolean held, float l, float t, float r, float b, float radius) {
-        if (!held) return;
-        fill.setColor(accent);
-        canvas.drawRoundRect(l, t, r, b, radius, radius, fill);
-    }
-
-    private void chevron(Canvas canvas, float cx, float cy, int dx, int dy, float s, boolean held) {
-        path.reset();
-        // Tip toward (dx, dy), arms back from it.
-        float tipX = cx + dx * s * .6f, tipY = cy + dy * s * .6f;
-        float backX = cx - dx * s * .4f, backY = cy - dy * s * .4f;
-        path.moveTo(backX - dy * s, backY + dx * s);
-        path.lineTo(tipX, tipY);
-        path.lineTo(backX + dy * s, backY - dx * s);
-        stroke.setColor(held ? onAccent : LABEL);
-        stroke.setStrokeWidth(2 * density);
-        canvas.drawPath(path, stroke);
-        stroke.setStrokeWidth(1.5f * density);
-    }
-
-    private void drawFace(Canvas canvas, float left, float top, float size, int flags) {
-        float r = size * PadInput.FACE_RADIUS;
-        for (int i = 0; i < PadInput.FACE_CENTERS.length; i++) {
-            float cx = left + PadInput.FACE_CENTERS[i][0] * size, cy = top + PadInput.FACE_CENTERS[i][1] * size;
-            boolean held = (flags & PadInput.FACE_FLAGS[i]) != 0;
-            glass(canvas, held, cx, cy, r);
-            label(canvas, PadInput.FACE_LABELS[i], cx, cy, r * .95f, held);
-        }
-    }
-
-    private void drawPill(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, boolean pressed) {
-        float inset = stroke.getStrokeWidth();
-        rect.set(left + inset, top + inset, left + width - inset, top + height - inset);
-        float radius = rect.height() / 2;
-        fill.setColor(pressed ? accent : GLASS);
-        canvas.drawRoundRect(rect, radius, radius, fill);
-        if (!pressed) {
-            stroke.setColor(RIM);
-            canvas.drawRoundRect(rect, radius, radius, stroke);
-        }
-        if (control == PadLayout.Control.TOUCHPAD) {
-            // Touchpad: a small pad with its click line, like the one on a PlayStation pad.
-            float h = rect.height() * .4f, w = Math.min(rect.width() * .5f, h * 1.8f);
-            float l = rect.centerX() - w / 2, t = rect.centerY() - h / 2;
-            stroke.setColor(pressed ? onAccent : LABEL);
-            rect.set(l, t, l + w, t + h);
-            canvas.drawRoundRect(rect, h * .25f, h * .25f, stroke);
-            canvas.drawLine(rect.centerX(), t + h * .3f, rect.centerX(), t + h * .7f, stroke);
-            return;
-        }
-        label(canvas, control.name(), rect.centerX(), rect.centerY(), rect.height() * .42f, pressed);
-    }
-
-    private void drawRound(Canvas canvas, PadLayout.Control control, float left, float top, float size, boolean pressed) {
-        float cx = left + size / 2, cy = top + size / 2, r = size / 2 - stroke.getStrokeWidth();
-        glass(canvas, pressed, cx, cy, r);
-        int color = pressed ? onAccent : LABEL;
-        float g = r * .42f;
-        stroke.setColor(color);
-        fill.setColor(color);
+    static String pillLabel(PadLayout.Control control) {
         switch (control) {
-            case SELECT: {
-                // View: two overlapping windows.
-                float w = g * 1.1f, h = g * .85f, o = g * .35f;
-                rect.set(cx - w / 2 - o, cy - h / 2 - o, cx + w / 2 - o, cy + h / 2 - o);
-                canvas.drawRoundRect(rect, g * .15f, g * .15f, stroke);
-                rect.offset(2 * o, 2 * o);
-                fill.setColor(pressed ? accent : 0xFF2A2A2A);
-                canvas.drawRoundRect(rect, g * .15f, g * .15f, fill);
-                canvas.drawRoundRect(rect, g * .15f, g * .15f, stroke);
-                break;
-            }
-            case START: {
-                // Menu: three lines.
-                for (int i = -1; i <= 1; i++) {
-                    canvas.drawLine(cx - g * .75f, cy + i * g * .5f, cx + g * .75f, cy + i * g * .5f, stroke);
-                }
-                break;
-            }
-            case HOME: {
-                // Home: a house.
-                path.reset();
-                path.moveTo(cx - g * .8f, cy - g * .05f);
-                path.lineTo(cx, cy - g * .8f);
-                path.lineTo(cx + g * .8f, cy - g * .05f);
-                path.moveTo(cx - g * .55f, cy - g * .25f);
-                path.lineTo(cx - g * .55f, cy + g * .7f);
-                path.lineTo(cx + g * .55f, cy + g * .7f);
-                path.lineTo(cx + g * .55f, cy - g * .25f);
-                canvas.drawPath(path, stroke);
-                break;
-            }
-            default:
-                label(canvas, control.name(), cx, cy, r * .7f, pressed);
-                break;
+            case LEFT_GRIP: return "L GRIP";
+            case RIGHT_GRIP: return "R GRIP";
+            default: return control.name();
         }
     }
 }

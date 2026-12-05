@@ -2,9 +2,7 @@ package com.limelight.files;
 
 import com.limelight.LimeLog;
 import com.limelight.nativeapi.HostEndpoint;
-
-import org.json.JSONArray;
-import org.json.JSONException;
+import com.limelight.nvstream.jni.Json;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -26,6 +24,9 @@ public final class FileTransferController {
     /** Opens a file and detaches its descriptor for the Rust client, which closes it. */
     public interface Opener {
         int open() throws IOException;
+
+        /** Releases any pre-opened descriptor or temporary resource if the transfer never consumed it. */
+        default void close() {}
     }
 
     public interface Ui {
@@ -90,6 +91,7 @@ public final class FileTransferController {
 
     private long add(long id, Job job) {
         if (closed || id < 0) {
+            job.opener.close();
             if (job.discard != null) worker.execute(job.discard);
             return -1;
         }
@@ -137,7 +139,10 @@ public final class FileTransferController {
         engine.clearFinished(handle);
         changed();
         for (Long id : jobs.keySet().toArray(new Long[0])) {
-            if (!contains(id)) jobs.remove(id);
+            if (!contains(id)) {
+                Job removed = jobs.remove(id);
+                if (removed != null) removed.opener.close();
+            }
         }
     }
 
@@ -154,6 +159,9 @@ public final class FileTransferController {
         engine.cancelAll(handle);
         refresh();
         discardFinished();
+        for (Job job : jobs.values()) {
+            job.opener.close();
+        }
         closed = true;
         engine.destroy(handle);
     }
@@ -179,10 +187,11 @@ public final class FileTransferController {
     private void discardFinished() {
         for (FileRow row : rows) {
             Job job = jobs.get(row.id);
-            if (job != null && !job.upload && !job.started && !job.discarded && row.isFinished()
-                    && row.state != FileRow.State.DONE) {
-                job.discarded = true;
-                worker.execute(job.discard);
+            if (job != null && !job.started && row.isFinished() && row.state != FileRow.State.DONE) {
+                if (!job.upload && !job.discarded) {
+                    job.discarded = true;
+                    worker.execute(job.discard);
+                }
             }
         }
     }
@@ -191,14 +200,14 @@ public final class FileTransferController {
         if (closed) return;
         String started = engine.startNext(handle);
         try {
-            JSONArray starts = new JSONArray(started);
+            Json.Arr starts = Json.parseArray(started);
             for (int i = 0; i < starts.length(); i++) {
-                long id = starts.getJSONObject(i).getLong("id");
+                long id = starts.getObject(i).getLong("id");
                 Job job = jobs.get(id);
                 if (job != null) job.started = true;
                 worker.execute(() -> run(id, job));
             }
-        } catch (JSONException e) {
+        } catch (Json.SyntaxException e) {
             throw new IllegalStateException("Unreadable transfer start: " + started, e);
         }
         if (starts(started)) changed();

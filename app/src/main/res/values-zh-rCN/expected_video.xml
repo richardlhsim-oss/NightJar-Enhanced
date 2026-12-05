@@ -6,8 +6,6 @@
     <string name="refresh_diag_battery_saver">屏幕停留在 %2$s Hz，而不是请求的 %1$s Hz：省电模式限制了它。</string>
     <string name="refresh_diag_thermal">屏幕停留在 %2$s Hz，而不是请求的 %1$s Hz：设备过热，已限制为 60 Hz。</string>
     <string name="refresh_diag_unexplained">屏幕停留在 %2$s Hz，而不是请求的 %1$s Hz。Android 没有给出原因（模式：%3$s Hz）。</string>
-    <string name="stream_vrr_old_android">可变刷新率需要 Android 16，因此屏幕以最高刷新率运行。连接 Rubylight 电脑时，仅当游戏帧率在最高刷新率下会卡顿且能无黑屏切换时，屏幕才会切换到匹配的较低刷新率。</string>
-    <string name="stream_vrr_no_arr">此屏幕没有自适应刷新率，因此以最高刷新率运行。连接 Rubylight 电脑时，仅当游戏帧率在最高刷新率下会卡顿且能无黑屏切换时，屏幕才会切换到匹配的较低刷新率。</string>
     <string name="stream_vrr_arr_half_rate">屏幕只显示了 %2$d FPS 中的 %1$d FPS：Android 将其限制在串流速率的一半。</string>
     <string name="stream_hdr_mode_unsupported">此屏幕模式无法显示 HDR，因此视频流为 SDR。</string>
     <string name="stream_hdr_not_negotiated">已请求 HDR，但电脑没有发送 HDR 视频，因此视频流为 SDR。</string>
@@ -18,10 +16,11 @@
     <string name="stream_hdr_pq_on_hlg_screen">此屏幕只能以 HLG 显示 HDR，但电脑发送的是 HDR10，因此亮度和颜色可能不正确。</string>
     <string name="stream_hdr_vulkan_shown_as_sdr">%1$s 以 SDR 显示：屏幕拒绝了“通过 Vulkan 渲染”的 HDR。</string>
     <string name="stream_hdr_vulkan_no_dolby_vision">Dolby Vision 需要关闭“通过 Vulkan 渲染”，因此视频流为 HDR10。</string>
-    <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+ 需要关闭“通过 Vulkan 渲染”，因此视频流为不含 HDR10+ 的 HDR10。</string>
+    <string name="stream_hdr_frame_warp_no_dolby_vision">Dolby Vision 需要关闭 Frame Warp，因此视频流为 HDR10。</string>
+    <string name="stream_hdr_vulkan_no_hdr10_plus">在此 Android 版本上，使用“通过 Vulkan 渲染”不会传递 HDR10+，因此视频流为不含 HDR10+ 的 HDR10。</string>
     <string name="stream_hdr_pyrowave_no_dolby_vision">Dolby Vision 需要 HEVC 或 AV1，因此 PyroWave 以 %1$s 串流。</string>
     <string name="stream_hdr_pyrowave_no_hdr10_plus">HDR10+ 需要 HEVC 或 AV1，因此 PyroWave 串流不含 HDR10+ 的 HDR10。</string>
-    <string name="stream_hdr_pq_on_hlg_screen_host_update">此屏幕只能以 HLG 显示 HDR，但电脑通过 PyroWave 发送的是 HDR10，因此亮度和颜色可能不正确。更新电脑上的主机程序即可在 PyroWave 上使用 HLG。</string>
+    <string name="stream_hdr_pq_on_hlg_screen_host_update">此屏幕只能以 HLG 显示 HDR，但电脑通过 PyroWave 发送的是 HDR10，因此亮度和颜色可能不正确。更新电脑上的串流应用即可在 PyroWave 上使用 HLG。</string>
     <string name="stream_hdr_pq_on_hlg_screen_display_refused">此屏幕只能以 HLG 显示 HDR，但它拒绝了 PyroWave 的 HLG，因此电脑发送的是 HDR10，亮度和颜色可能不正确。</string>
     <string name="stream_hdr_pyrowave_hlg_lost">此屏幕在串流开始前接受了 PyroWave 的 HLG，但随后没有以 HLG 显示串流。</string>
 </resources>

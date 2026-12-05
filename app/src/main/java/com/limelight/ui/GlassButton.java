@@ -26,6 +26,13 @@ public class GlassButton extends MaterialButton {
     private final float pressScale;
     private final Runnable invalidator = this::invalidate;
 
+    /** A button that cannot be pressed says so: glass has one fill and one text colour, so the whole capsule dims. */
+    @Override
+    public void setEnabled(boolean enabled) {
+        super.setEnabled(enabled);
+        setAlpha(enabled ? 1f : 0.45f);
+    }
+
     public GlassButton(Context context, AttributeSet attrs) {
         super(context, attrs);
         TypedArray a = context.obtainStyledAttributes(attrs, R.styleable.GlassButton);
@@ -41,7 +48,8 @@ public class GlassButton extends MaterialButton {
                 shape.setColor(ResourcesCompat.getColor(res, R.color.nj_hc_color_moon, null));
             } else {
                 shape.setOrientation(GradientDrawable.Orientation.TOP_BOTTOM);
-                shape.setColors(new int[] {ResourcesCompat.getColor(res, R.color.nj_color_moon_hi, null), 0xFFEE9F2E});
+                shape.setColors(new int[] {ResourcesCompat.getColor(res, R.color.nj_play_fill_top, null),
+                        ResourcesCompat.getColor(res, R.color.nj_play_fill_bottom, null)});
             }
             setTextColor(ResourcesCompat.getColor(res, highContrast ? R.color.nj_hc_color_on_moon : R.color.nj_color_on_moon, null));
             setIconTint(android.content.res.ColorStateList.valueOf(
@@ -55,7 +63,7 @@ public class GlassButton extends MaterialButton {
         }
         setBackgroundTintList(null);
         setBackground(shape);
-        glow.setColor(0x66F2A93B);
+        glow.setColor(ResourcesCompat.getColor(res, R.color.nj_play_glow, null));
         glowBlur = moon && !highContrast ? res.getDimension(R.dimen.glass_play_glow) : 0f;
         boolean reduced = Motion.reduced(context);
         focusScale = reduced ? 1f : ResourcesCompat.getFloat(res, R.dimen.nj_focus_scale_control);
@@ -68,6 +76,25 @@ public class GlassButton extends MaterialButton {
     /** This control floats over covers with nothing to frost it: the denser fill keeps its words readable on bright art. */
     public void setOverArt() {
         ((GradientDrawable) getBackground()).setColor(MaterialColors.getColor(getContext(), R.attr.glassControlOverArt, 0));
+    }
+
+    /** Visually isolated outlined soft-danger treatment for destructive actions such as Quit game. */
+    public void setDanger() {
+        android.content.res.Resources res = getResources();
+        AppTheme.Look look = AppTheme.look(getContext());
+        boolean day = look == AppTheme.Look.DAY;
+        boolean hc = look == AppTheme.Look.HIGH_CONTRAST;
+        int fill = hc ? 0xFF2B0D10 : ResourcesCompat.getColor(res,
+                day ? R.color.nj_day_color_danger_soft_fill : R.color.nj_color_danger_soft_fill, null);
+        int border = hc ? ResourcesCompat.getColor(res, R.color.nj_hc_color_error, null) : ResourcesCompat.getColor(res,
+                day ? R.color.nj_day_color_danger_border : R.color.nj_color_danger_border, null);
+        int text = hc ? ResourcesCompat.getColor(res, R.color.nj_hc_color_error, null) : ResourcesCompat.getColor(res,
+                day ? R.color.nj_day_color_danger_text : R.color.nj_color_danger_text, null);
+        GradientDrawable shape = (GradientDrawable) getBackground();
+        shape.setColor(fill);
+        shape.setStroke(Math.max(1, Math.round(res.getDisplayMetrics().density * (hc ? 2f : 1.5f))), border);
+        setTextColor(text);
+        setIconTint(android.content.res.ColorStateList.valueOf(text));
     }
 
     @Override

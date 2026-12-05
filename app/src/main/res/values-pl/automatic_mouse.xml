@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">Mysz: wskaźnik pulpitu, zablokowany</string>
+    <string name="stream_mouse_mode_captured_locked">Mysz: przechwytywanie, zablokowane</string>
+    <string name="stream_mouse_mode_automatic">Mysz: automatycznie</string>
+    <string name="stream_mouse_status_automatic_desktop">Mysz: automatycznie, wskaźnik pulpitu</string>
+    <string name="stream_mouse_status_automatic_captured">Mysz: automatycznie, przechwytywanie</string>
+    <string name="stream_mouse_status_desktop_locked">Mysz: wskaźnik pulpitu (zablokowany)</string>
+    <string name="stream_mouse_status_captured_locked">Mysz: przechwytywanie (zablokowane)</string>
+    <string name="stream_mouse_status_unsupported">Mysz: przechwytywanie (ten komputer nie potrafi go przełączyć)</string>
+    <string name="stream_mouse_status_waiting">Mysz: przechwytywanie (czekanie na komputer)</string>
+</resources>

@@ -15,11 +15,11 @@ public class RelativeTouchContext implements TouchContext {
     private int originalTouchX = 0;
     private int originalTouchY = 0;
     private long originalTouchTime = 0;
-    private long lastMoveTime = 0;
     private boolean cancelled;
     private boolean confirmedMove;
     private boolean confirmedDrag;
     private boolean confirmedScroll;
+    private boolean gestureScrolled;
     private boolean pendingButtonUp;
     private double distanceMoved;
     private float xFactor, yFactor;
@@ -37,6 +37,7 @@ public class RelativeTouchContext implements TouchContext {
     private final TrackpadPointer pointer;
     private final float density;
     private final Handler handler;
+    private boolean isotropic;
 
     private final Runnable dragTimerRunnable = new Runnable() {
         @Override
@@ -85,6 +86,29 @@ public class RelativeTouchContext implements TouchContext {
         this.handler = new Handler(Looper.getMainLooper());
     }
 
+    public void setIsotropic(boolean isotropic) {
+        this.isotropic = isotropic;
+    }
+
+    /**
+     * Computes per-axis pointer scale factors from view pixels to host reference pixels.
+     * When {@code isotropic} is true (input-only streams without a video frame) or when the view and
+     * reference have opposite orientations (e.g. portrait view with landscape stream dimensions),
+     * returns an equal X/Y scale so horizontal and vertical finger motion stay 1:1.
+     */
+    public static float[] motionScale(int refWidth, int refHeight, int viewWidth, int viewHeight,
+                                      float speed, boolean isotropic) {
+        float vw = Math.max(1, viewWidth);
+        float vh = Math.max(1, viewHeight);
+        boolean orientationMismatch = (refWidth > refHeight && viewHeight > viewWidth)
+                || (refHeight > refWidth && viewWidth > viewHeight);
+        if (isotropic || orientationMismatch) {
+            float uniform = Math.max(refWidth, refHeight) / (float) Math.max(1, Math.max(viewWidth, viewHeight)) * speed;
+            return new float[] {uniform, uniform};
+        }
+        return new float[] {refWidth / vw * speed, refHeight / vh * speed};
+    }
+
     @Override
     public int getActionIndex()
     {
@@ -101,7 +125,7 @@ public class RelativeTouchContext implements TouchContext {
 
     private boolean isTap(long eventTime)
     {
-        if (confirmedDrag || confirmedMove || confirmedScroll) {
+        if (confirmedDrag || confirmedMove || confirmedScroll || gestureScrolled) {
             return false;
         }
 
@@ -130,22 +154,24 @@ public class RelativeTouchContext implements TouchContext {
     public boolean touchDownEvent(int eventX, int eventY, long eventTime, boolean isNewFinger)
     {
         // Get the view dimensions to scale inputs on this touch
-        float speed = (pointer.isLocalCursor() ? prefConfig.localCursorSpeed : prefConfig.trackpadSpeed) / 100f;
+        float speed = (pointer.isTouchLocalCursor() ? prefConfig.localCursorSpeed : prefConfig.trackpadSpeed) / 100f;
         if (pointer.isLocalCursor()) {
             // Under desktop zoom the drawn pointer keeps pace with the finger on screen.
             speed /= pointer.zoomScale();
         }
-        xFactor = referenceWidth / (float)targetView.getWidth() * speed;
-        yFactor = referenceHeight / (float)targetView.getHeight() * speed;
+        xFactor = motionScale(referenceWidth, referenceHeight, targetView.getWidth(), targetView.getHeight(), speed, isotropic)[0];
+        yFactor = motionScale(referenceWidth, referenceHeight, targetView.getWidth(), targetView.getHeight(), speed, isotropic)[1];
 
         originalTouchX = lastTouchX = eventX;
         originalTouchY = lastTouchY = eventY;
-        lastMoveTime = eventTime;
 
         if (isNewFinger) {
             maxPointerCountInGesture = pointerCount;
             originalTouchTime = eventTime;
             cancelled = confirmedDrag = confirmedMove = confirmedScroll = false;
+            if (pointerCount <= 1) {
+                gestureScrolled = false;
+            }
             distanceMoved = 0;
 
             if (actionIndex == 0) {
@@ -178,7 +204,7 @@ public class RelativeTouchContext implements TouchContext {
             conn.sendMouseButtonUp(buttonIndex);
             confirmedDrag = false;
         }
-        else if (actionIndex == 0 && confirmedMove && !confirmedScroll && maxPointerCountInGesture == 1) {
+        else if (actionIndex == 0 && confirmedMove && !confirmedScroll && !gestureScrolled && maxPointerCountInGesture == 1) {
             // A flick keeps the pointer gliding when momentum is on.
             pointer.release(eventTime);
         }
@@ -236,8 +262,12 @@ public class RelativeTouchContext implements TouchContext {
     private void checkForConfirmedScroll() {
         // Enter scrolling mode if we've already left the tap zone
         // and we have 2 fingers on screen. Leave scroll mode if
-        // we no longer have 2 fingers on screen
+        // we no longer have 2 fingers on screen, but keep gestureScrolled
+        // latched until all fingers lift so the remaining finger never jumps the cursor.
         confirmedScroll = (actionIndex == 0 && pointerCount == 2 && confirmedMove);
+        if (confirmedScroll) {
+            gestureScrolled = true;
+        }
     }
 
     @Override
@@ -257,8 +287,9 @@ public class RelativeTouchContext implements TouchContext {
                 float gain = 1;
                 PointerAcceleration acceleration = pointer.acceleration();
                 if (acceleration != null && pointerCount != 2) {
-                    gain = acceleration.gain(PointerAcceleration.speed(eventX - lastTouchX, eventY - lastTouchY,
-                            eventTime - lastMoveTime, density));
+                    // MotionEvent times are milliseconds; the curve averages in nanoseconds.
+                    gain = acceleration.gain(eventX - lastTouchX, eventY - lastTouchY,
+                            eventTime * 1_000_000L, density);
                 }
                 int deltaX = deltaXAccumulator.scale(eventX - lastTouchX, xFactor * gain);
                 int deltaY = deltaYAccumulator.scale(eventY - lastTouchY, yFactor * gain);
@@ -267,7 +298,7 @@ public class RelativeTouchContext implements TouchContext {
                     if (confirmedScroll) {
                         conn.sendMouseHighResScroll((short)(deltaY * SCROLL_SPEED_FACTOR));
                     }
-                } else {
+                } else if (!gestureScrolled) {
                     if (deltaX != 0 || deltaY != 0) {
                         pointer.moveBy(deltaX, deltaY);
                     }
@@ -275,7 +306,6 @@ public class RelativeTouchContext implements TouchContext {
                 }
 
             }
-            lastMoveTime = eventTime;
             lastTouchX = eventX;
             lastTouchY = eventY;
         }
@@ -289,6 +319,7 @@ public class RelativeTouchContext implements TouchContext {
             return;
         }
         cancelled = true;
+        gestureScrolled = false;
 
         // Cancel the drag timer
         cancelDragTimer();
@@ -309,6 +340,9 @@ public class RelativeTouchContext implements TouchContext {
     @Override
     public void setPointerCount(int pointerCount) {
         this.pointerCount = pointerCount;
+        if (pointerCount == 0) {
+            gestureScrolled = false;
+        }
 
         if (pointerCount > maxPointerCountInGesture) {
             maxPointerCountInGesture = pointerCount;

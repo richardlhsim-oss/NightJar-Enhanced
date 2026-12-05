@@ -53,6 +53,15 @@ final class GlassControlDrawable extends Drawable {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private boolean focused, checked, active;
+    private float fillOpacity = 1f;
+
+    /** Scales {@link Kind#KEY} fill opacity (0..1) while keeping rims and labels crisp. */
+    void setFillOpacity(float opacity) {
+        float clamped = Math.max(0f, Math.min(1f, opacity));
+        if (fillOpacity == clamped) return;
+        fillOpacity = clamped;
+        invalidateSelf();
+    }
 
     /** The fill at rest and the rim's top colour: for a test. */
     int restFill() {
@@ -78,8 +87,11 @@ final class GlassControlDrawable extends Drawable {
         int controlRim = MaterialColors.getColor(glass, R.attr.glassControlRim, 0);
         switch (kind) {
             case DANGER:
-                fillColor = ResourcesCompat.getColor(res, R.color.nj_color_danger_fill, null);
-                rimTop = rimMid = rimBottom = 0x26FFFFFF;
+                fillColor = highContrast ? ResourcesCompat.getColor(res, R.color.nj_color_danger_fill, null)
+                        : ResourcesCompat.getColor(res, R.color.nj_color_danger_soft_fill, null);
+                int dangerRim = highContrast ? controlRim
+                        : ResourcesCompat.getColor(res, R.color.nj_color_danger_border, null);
+                rimTop = rimMid = rimBottom = dangerRim;
                 break;
             case ROW:
                 fillColor = 0;
@@ -111,7 +123,7 @@ final class GlassControlDrawable extends Drawable {
         checkedFill = kind == Kind.KEY ? ColorUtils.compositeColors(selected, fillColor) : selected;
         checkedRimTop = MaterialColors.getColor(glass, R.attr.glassSelectedRim, 0);
         rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(Math.max(1f, res.getDisplayMetrics().density));
+        rim.setStrokeWidth(Math.max(1f, res.getDisplayMetrics().density * (kind == Kind.DANGER ? 1.5f : 1f)));
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(ringWidth);
         ring.setColor(MaterialColors.getColor(glass, kind == Kind.DANGER ? R.attr.glassRingOnMoon : R.attr.glassRing, 0));
@@ -154,8 +166,8 @@ final class GlassControlDrawable extends Drawable {
         for (int s : state) {
             if (s == android.R.attr.state_focused) nowFocused = true;
             else if (s == android.R.attr.state_checked) nowChecked = true;
-            // A key's selection is its modifier held: a button that is not checkable says it so.
-            else if (s == android.R.attr.state_selected && kind == Kind.KEY) nowChecked = true;
+            // A key's or toggle row's selection is its on state: a button with a custom background is not checkable (T9-18).
+            else if (s == android.R.attr.state_selected && (kind == Kind.KEY || kind == Kind.ROW)) nowChecked = true;
             else if (s == android.R.attr.state_pressed || s == android.R.attr.state_hovered) nowActive = true;
         }
         if (nowFocused == focused && nowChecked == checked && nowActive == active) return false;
@@ -177,7 +189,12 @@ final class GlassControlDrawable extends Drawable {
 
     int fillNow() {
         int base = checked ? checkedFill : fillColor;
-        return focused || active ? ColorUtils.compositeColors(lift, base) : base;
+        int color = focused || active ? ColorUtils.compositeColors(lift, base) : base;
+        if (kind == Kind.KEY && fillOpacity < 1f) {
+            int alpha = Math.round((color >>> 24) * fillOpacity);
+            return ColorUtils.setAlphaComponent(color, alpha);
+        }
+        return color;
     }
 
     boolean ringShown() {

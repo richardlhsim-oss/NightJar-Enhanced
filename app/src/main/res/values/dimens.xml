@@ -24,11 +24,11 @@
     <dimen name="cover_inset">8dp</dimen>
     <dimen name="grid_padding_top">4dp</dimen>
     <dimen name="grid_padding_bottom">16dp</dimen>
-    <dimen name="settings_section_padding">10dp</dimen>
-    <!-- A setting row (layout/settings_preference); TVs pack them tighter so more fit on the screen. -->
-    <dimen name="settings_row_min_height">@dimen/nj_size_row_height</dimen>
-    <dimen name="settings_row_padding">@dimen/space_s</dimen>
-    <dimen name="settings_section_min_height">64dp</dimen>
+    <dimen name="settings_section_padding">8dp</dimen>
+    <!-- Compact 7.0 Obsidian Ruby row density while preserving >= 48dp touch targets across forms. -->
+    <dimen name="settings_row_min_height">52dp</dimen>
+    <dimen name="settings_row_padding">6dp</dimen>
+    <dimen name="settings_section_min_height">56dp</dimen>
     <!-- Phones show a summary whole; the television layouts cap it until the row is selected. -->
     <integer name="settings_section_summary_lines">2147483647</integer>
     <integer name="settings_summary_lines">2147483647</integer>

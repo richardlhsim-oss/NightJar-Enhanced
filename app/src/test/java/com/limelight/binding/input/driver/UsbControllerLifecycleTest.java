@@ -155,4 +155,137 @@ public class UsbControllerLifecycleTest {
         assertFalse("The connection was closed under a USB read", UsbPads.Connection.closedDuringRead);
         assertEquals(UsbPads.Connection.claims.get(), UsbPads.Connection.releases.get());
     }
+
+    @Test
+    public void autoForwardedControllerIsSkippedOnlyWhileForwardingIsActive() throws Exception {
+        UsbPads.Connection.inputReport = UsbPads.dualSenseReport();
+        UsbDevice pad = UsbPads.dualSense("/dev/bus/usb/001/011");
+        app.getSharedPreferences("usb_forwarding", Context.MODE_PRIVATE).edit()
+                .putStringSet("auto", java.util.Collections.singleton(
+                        String.format(java.util.Locale.ROOT, "%04x:%04x", pad.getVendorId(), pad.getProductId())))
+                .commit();
+        com.limelight.binding.usb.UsbForwarding forwarding = null;
+        try {
+            com.limelight.preferences.PreferenceConfiguration config = new com.limelight.preferences.PreferenceConfiguration();
+            config.usbDualSense = true;
+            // Stored "auto" list alone outside an active stream forwarding that device must not block claiming.
+            assertTrue(UsbDriverService.shouldClaimDevice(app, pad, config));
+            bind(pad).start();
+            UsbPads.await(() -> listener.has("added"));
+            assertEquals("Inactive auto pref must not prevent UsbDriverService claiming", 1, UsbPads.Connection.claims.get());
+
+            // Hold the active USB read while asserting forwarding ownership so UsbForwarding's
+            // worker waits in awaitDeviceRelease instead of racing USB_NO_STREAM onto main.
+            forwarding = new com.limelight.binding.usb.UsbForwarding(app, config, null, ignored -> {});
+            forwarding.setDeviceReleaser(UsbDriverService::releaseActiveDevice);
+            UsbPads.Connection.releases.set(0);
+            shadowOf((UsbManager) app.getSystemService(Context.USB_SERVICE)).addOrUpdateUsbDevice(pad, true);
+            UsbPads.holdReads();
+            forwarding.choose(pad);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse(UsbDriverService.shouldClaimDevice(app, pad, config));
+            assertTrue(forwarding.isForwarded(pad));
+        } finally {
+            UsbPads.releaseReads();
+            if (service != null) {
+                service.destroy();
+                service = null;
+            }
+            if (forwarding != null) {
+                forwarding.stop();
+                forwarding.awaitDetaches(2000);
+                shadowOf(Looper.getMainLooper()).idle();
+            }
+            UsbDriverService.awaitDeviceRelease(pad, 2000);
+            shadowOf(Looper.getMainLooper()).idle();
+            app.getSharedPreferences("usb_forwarding", Context.MODE_PRIVATE).edit().clear().commit();
+        }
+    }
+
+    @Test
+    public void releasingActiveDeviceStopsControllerAndFailedForwardAllowsReclaimWithoutReplug() throws Exception {
+        UsbPads.Connection.inputReport = UsbPads.dualSenseReport();
+        UsbDevice pad = UsbPads.dualSense("/dev/bus/usb/001/012");
+        bind(pad).start();
+        UsbPads.await(() -> listener.has("added"));
+
+        UsbDriverService.releaseActiveDevice(pad);
+        UsbDriverService.awaitDeviceRelease(pad, 2000);
+        UsbPads.await(() -> UsbPads.Connection.closes.get() == 1 && listener.has("removed"));
+        assertEquals(UsbPads.Connection.claims.get(), UsbPads.Connection.releases.get());
+
+        // While forwarding still owns the device, a stray attach broadcast must not reclaim it.
+        app.sendBroadcast(new Intent(UsbManager.ACTION_USB_DEVICE_ATTACHED).putExtra(UsbManager.EXTRA_DEVICE, pad));
+        shadowOf(Looper.getMainLooper()).idleFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals("Released device must not be reclaimed while forwarding holds it", 1, UsbPads.Connection.claims.get());
+
+        // Once forwarding fails or ends, UsbDriverService rechecks and reclaims without needing replug.
+        UsbDriverService.onForwardingEnded(pad);
+        shadowOf(Looper.getMainLooper()).idle();
+        UsbPads.await(() -> UsbPads.Connection.claims.get() == 2);
+        assertEquals(2, UsbPads.Connection.claims.get());
+    }
+
+    @Test
+    public void reportsDispatchDirectlyOnCallerThreadWithoutMainLooperAndDropAfterUnclaim() throws Exception {
+        UsbDevice pad = UsbPads.dualSense("/dev/bus/usb/001/015");
+        UsbDriverService.UsbDriverBinder binder = bind(pad);
+        final java.util.concurrent.atomic.AtomicReference<Thread> stateThread = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Thread> touchThread = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Thread> motionThread = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Thread> batteryThread = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicInteger stateCount = new java.util.concurrent.atomic.AtomicInteger();
+        binder.setListener(new UsbDriverListener() {
+            @Override public void reportControllerState(int id, int b, float lx, float ly, float rx, float ry, float lt, float rt) {
+                stateThread.set(Thread.currentThread());
+                stateCount.incrementAndGet();
+            }
+            @Override public void reportControllerTouch(int id, byte eventType, int pointerId, float x, float y, float pressure) {
+                touchThread.set(Thread.currentThread());
+            }
+            @Override public void reportControllerMotion(int id, byte motionType, float x, float y, float z) {
+                motionThread.set(Thread.currentThread());
+            }
+            @Override public void reportControllerBattery(int id, byte state, byte percentage) {
+                batteryThread.set(Thread.currentThread());
+            }
+            @Override public void deviceRemoved(AbstractController controller) {}
+            @Override public void deviceAdded(AbstractController controller) {}
+        });
+        UsbPads.Connection.controlGate = new CountDownLatch(1);
+        UsbPads.Connection.holdControls = true;
+        binder.start();
+        try {
+            UsbDriverService svc = service.get();
+            // Controller 0 is claimed immediately during start(); dispatch from a background reader thread
+            // WITHOUT idling Looper.getMainLooper() to prove zero main-looper bounce on the hot path.
+            java.util.concurrent.atomic.AtomicReference<Thread> callerThread = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread reader = new Thread(() -> {
+                callerThread.set(Thread.currentThread());
+                svc.reportControllerState(0, 1, 0.5f, 0f, 0f, 0f, 0f, 0f);
+                svc.reportControllerTouch(0, (byte) 1, 0, 0.5f, 0.5f, 1f);
+                svc.reportControllerMotion(0, (byte) 2, 1f, 2f, 3f);
+                svc.reportControllerBattery(0, (byte) 1, (byte) 80);
+            }, "usb-reader-test");
+            reader.start();
+            reader.join(2000);
+            assertFalse(reader.isAlive());
+            assertSame("reportControllerState must run on reader thread", callerThread.get(), stateThread.get());
+            assertSame("reportControllerTouch must run on reader thread", callerThread.get(), touchThread.get());
+            assertSame("reportControllerMotion must run on reader thread", callerThread.get(), motionThread.get());
+            assertSame("reportControllerBattery must run on reader thread", callerThread.get(), batteryThread.get());
+            assertEquals(1, stateCount.get());
+
+            // After detach unclaims the pad, direct calls from the reader thread must be dropped immediately.
+            detach(pad);
+            shadowOf(Looper.getMainLooper()).idle();
+            Thread lateReader = new Thread(() -> svc.reportControllerState(0, 1, 0f, 0f, 0f, 0f, 0f, 0f));
+            lateReader.start();
+            lateReader.join(2000);
+            assertEquals("unclaimed pad reports must be dropped immediately", 1, stateCount.get());
+        } finally {
+            UsbPads.Connection.controlGate.countDown();
+            UsbPads.await(() -> UsbPads.Connection.closes.get() == 1);
+        }
+    }
 }

@@ -45,19 +45,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
+import com.limelight.binding.input.ControllerPreparationTestSupport.Connection;
+import com.limelight.binding.input.ControllerPreparationTestSupport.MainThreadPosts;
+import com.limelight.binding.input.ControllerPreparationTestSupport.Pad;
+import static com.limelight.binding.input.ControllerPreparationTestSupport.*;
+
+/**
+ * Verifies pre-launch controller preparation, slot ordering, pinned controller types, USB
+ * DualSense handover synchronization, and permission gating for {@link ControllerHandler}.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, application = Application.class,
-        shadows = {ControllerPreparationTest.ControllerBridge.class, UsbPads.Connection.class},
+        shadows = {ControllerPreparationTestSupport.ControllerBridge.class, UsbPads.Connection.class},
         instrumentedPackages = "com.limelight.nvstream.jni")
 public class ControllerPreparationTest {
-    @Implements(value = MoonBridge.class, isInAndroidSdk = false)
-    public static class ControllerBridge {
-        @Implementation protected static void __staticInitializer__() { }
-        @Implementation protected static boolean guessControllerHasPaddles(int vendor, int product) { return false; }
-        @Implementation protected static boolean guessControllerHasShareButton(int vendor, int product) { return false; }
-        @Implementation protected static byte guessControllerType(int vendor, int product) { return MoonBridge.LI_CTYPE_UNKNOWN; }
-    }
-
     @Test public void builtInAndExternalPadsArePreparedBeforeAnyInputWithoutUsbHaptics() {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
@@ -140,363 +141,6 @@ public class ControllerPreparationTest {
                 assertEquals(2, connection.arrivals);
                 assertEquals(2, connection.inputs);
                 assertEquals(3, connection.activeMask);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    private static PreferenceConfiguration onscreenOwnPlayerPrefs(Activity activity) {
-        // The attached mask reads the saved settings, the handler its session's.
-        android.preference.PreferenceManager.getDefaultSharedPreferences(activity).edit()
-                .putBoolean("checkbox_multi_controller", true)
-                .putBoolean("checkbox_show_onscreen_controls", true)
-                .putBoolean("checkbox_onscreen_own_player", true).commit();
-        return PreferenceConfiguration.readPreferences(activity);
-    }
-
-    private static java.util.Map<Integer, ControllerHandler.InputDeviceContext> contexts(ControllerHandler handler) {
-        return ReflectionHelpers.getField(handler, "inputDeviceContexts");
-    }
-
-    private static final int JOYPAD = InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD;
-
-    @Test public void onscreenOwnPlayerPutsAttachedPadsAfterIt() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            addInputDevice(activity.get(), 4, true, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            // What the launch tells the host: controller 1 and the two pads behind it.
-            assertEquals(7, ControllerHandler.getAttachedControllerMask(activity.get()));
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                String[] prepared = handler.prepareControllersForLaunch().split(",");
-                assertEquals(3, prepared.length);
-                assertTrue(prepared[0], prepared[0].startsWith("0:" + MoonBridge.LI_CTYPE_XBOX + ":0:"));
-                assertEquals(0, Integer.parseUnsignedInt(prepared[0].split(":")[3]) & ControllerPacket.TOUCHPAD_FLAG);
-                assertTrue(prepared[1], prepared[1].startsWith("1:"));
-                assertTrue(prepared[2], prepared[2].startsWith("2:"));
-                assertEquals(1, contexts(handler).get(2).controllerNumber);
-                assertEquals(2, contexts(handler).get(4).controllerNumber);
-
-                connection.events.clear();
-                handler.resendControllerArrivals();
-                // First to arrive and first with a state, or the PC's own numbering starts with a pad.
-                assertEquals("arrival 0", connection.events.get(0));
-                assertEquals("input 0 0", connection.events.get(1));
-                assertEquals(7, connection.activeMask);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerKeepsItsNumberThroughAPadLeavingAndComingBack() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                handler.resendControllerArrivals();
-                assertEquals(1, connection.activeMask);
-
-                // Connected after the stream started.
-                addInputDevice(activity.get(), 5, true, JOYPAD);
-                handler.onInputDeviceAdded(5);
-                assertEquals(1, contexts(handler).get(5).controllerNumber);
-                assertEquals(3, connection.activeMask);
-
-                handler.onInputDeviceRemoved(5);
-                assertEquals(1, connection.activeMask);
-
-                // Back with a new id: the same player, and no pad ever on controller 1.
-                addInputDevice(activity.get(), 6, true, JOYPAD);
-                handler.onInputDeviceAdded(6);
-                assertEquals(1, contexts(handler).get(6).controllerNumber);
-                assertEquals(3, connection.activeMask);
-
-                // The stream menu hiding the controls keeps every number.
-                prefs.onscreenController = false;
-                handler.reportOscState(0, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
-                assertEquals(3, connection.activeMask);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerDoesNotMixWithBuiltInOrUsbPads() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, false, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                handler.deviceAdded(new Pad());
-                handler.resendControllerArrivals();
-                ControllerHandler.InputDeviceContext builtIn = contexts(handler).get(2);
-                assertNotEquals(0, builtIn.controllerNumber);
-                assertTrue(builtIn.reservedControllerNumber);
-                assertEquals(7, connection.activeMask & 7);
-
-                connection.events.clear();
-                handler.reportOscState(ControllerPacket.A_FLAG, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
-                assertEquals(Collections.singletonList("input 0 " + ControllerPacket.A_FLAG), connection.events);
-
-                // A pad's state stays on its own number, without the on-screen press.
-                connection.events.clear();
-                builtIn.inputMap = ControllerPacket.B_FLAG;
-                ReflectionHelpers.callInstanceMethod(handler, "sendControllerInputPacket",
-                        ReflectionHelpers.ClassParameter.from(ControllerHandler.GenericControllerContext.class, builtIn));
-                assertEquals(Collections.singletonList("input " + builtIn.controllerNumber + " " + ControllerPacket.B_FLAG),
-                        connection.events);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerAnnouncesTheTouchpadPadItsButtonNeeds() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                String[] prepared = handler.prepareControllersForLaunch().split(",");
-                assertTrue(prepared[0], prepared[0].startsWith("0:" + MoonBridge.LI_CTYPE_PS + ":"));
-                assertEquals(ControllerPacket.TOUCHPAD_FLAG,
-                        Integer.parseUnsignedInt(prepared[0].split(":")[3]) & ControllerPacket.TOUCHPAD_FLAG);
-                assertTrue(prepared[1], prepared[1].startsWith("1:" + MoonBridge.LI_CTYPE_XBOX + ":"));
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerNeedsOnscreenControlsMultipleControllersAndMoreThanL3R3() {
-        PreferenceConfiguration prefs = new PreferenceConfiguration();
-        prefs.onscreenOwnPlayer = prefs.multiController = prefs.onscreenController = true;
-        assertTrue(ControllerHandler.onscreenOwnsPlayerOne(prefs));
-        prefs.onlyL3R3 = true;
-        assertFalse(ControllerHandler.onscreenOwnsPlayerOne(prefs));
-        prefs.onlyL3R3 = false;
-        prefs.multiController = false;
-        assertFalse(ControllerHandler.onscreenOwnsPlayerOne(prefs));
-        prefs.multiController = true;
-        prefs.onscreenController = false;
-        assertFalse(ControllerHandler.onscreenOwnsPlayerOne(prefs));
-        prefs.onscreenController = true;
-        prefs.onscreenOwnPlayer = false;
-        assertFalse(ControllerHandler.onscreenOwnsPlayerOne(prefs));
-    }
-
-    @Test public void withoutTheOptionAPadStillSharesPlayerOneWithTheOnscreenControls() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.onscreenOwnPlayer = false;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                assertTrue(handler.prepareControllersForLaunch().startsWith("0:"));
-                assertEquals(0, contexts(handler).get(2).controllerNumber);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    private static ControllerHandler handheld(Activity activity, Connection connection, PreferenceConfiguration prefs) {
-        return new ControllerHandler(activity, connection, null, prefs) {
-            @Override protected boolean[] findInternalGamepadAndSelect() { return new boolean[] {true, true, true}; }
-        };
-    }
-
-    private static android.view.KeyEvent systemBack(int action) {
-        return new android.view.KeyEvent(1000, 1000, action, android.view.KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0,
-                InputDevice.SOURCE_KEYBOARD);
-    }
-
-    private static void send(ControllerHandler handler, ControllerHandler.GenericControllerContext context) {
-        ReflectionHelpers.callInstanceMethod(handler, "sendControllerInputPacket",
-                ReflectionHelpers.ClassParameter.from(ControllerHandler.GenericControllerContext.class, context));
-    }
-
-    @Test public void onscreenOwnPlayerSendsAHandheldsBackAsGuideAndDeviceLessInputOnItsBuiltInPad() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            addInputDevice(activity.get(), 8, false, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.backAsGuide = true;
-            // Guide at once, not held back for Hold Guide to open the stream menu
-            prefs.guideMenuHoldMs = 0;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = handheld(activity.get(), connection, prefs);
-            try {
-                handler.prepareControllersForLaunch();
-                handler.resendControllerArrivals();
-                ControllerHandler.InputDeviceContext builtIn = contexts(handler).get(8);
-                assertEquals(2, builtIn.controllerNumber);
-
-                connection.events.clear();
-                assertTrue(handler.handleHandheldBackAsGuide(systemBack(android.view.KeyEvent.ACTION_DOWN)));
-                assertEquals(Collections.singletonList("input 2 " + ControllerPacket.SPECIAL_BUTTON_FLAG), connection.events);
-                // A chord with the built-in buttons reaches the PC as one pad.
-                builtIn.inputMap = ControllerPacket.RB_FLAG;
-                send(handler, builtIn);
-                assertEquals("input 2 " + (ControllerPacket.SPECIAL_BUTTON_FLAG | ControllerPacket.RB_FLAG),
-                        connection.events.get(connection.events.size() - 1));
-                builtIn.inputMap = 0;
-                assertTrue(handler.handleHandheldBackAsGuide(systemBack(android.view.KeyEvent.ACTION_UP)));
-                assertEquals("input 2 0", connection.events.get(connection.events.size() - 1));
-                for (String event : connection.events) assertFalse(event, event.startsWith("input 0 "));
-
-                // Events from no device join the built-in pad too, not the on-screen controls.
-                ControllerHandler.InputDeviceContext noDevice = ReflectionHelpers.callInstanceMethod(handler, "getContextForEvent",
-                        ReflectionHelpers.ClassParameter.from(android.view.InputEvent.class, new android.view.KeyEvent(0, 0,
-                                android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_A, 0, 0, 0, 0)));
-                assertNotSame(ReflectionHelpers.getField(handler, "defaultContext"), noDevice);
-                assertEquals(2, noDevice.controllerNumber);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerSendsBackAsGuideOnTheFirstPadNumberWithoutABuiltInPad() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.backAsGuide = true;
-            prefs.guideMenuHoldMs = 0;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = handheld(activity.get(), connection, prefs);
-            try {
-                handler.resendControllerArrivals();
-                connection.events.clear();
-                assertTrue(handler.handleHandheldBackAsGuide(systemBack(android.view.KeyEvent.ACTION_DOWN)));
-                assertEquals(Collections.singletonList("input 1 " + ControllerPacket.SPECIAL_BUTTON_FLAG), connection.events);
-                assertTrue(handler.handleHandheldBackAsGuide(systemBack(android.view.KeyEvent.ACTION_UP)));
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerJoinsStickLessBuiltInButtonsToTheBuiltInPad() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            addInputDevice(activity.get(), 8, false, JOYPAD);
-            // Start, Select and Home on a kernel device of their own, as on some handhelds.
-            addInputDevice(activity.get(), 9, false, InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                assertEquals(3, handler.prepareControllersForLaunch().split(",").length);
-                handler.resendControllerArrivals();
-                assertEquals(7, connection.activeMask);
-                int arrivals = connection.arrivals;
-
-                // What its first button press does (Robolectric's KeyEvent has no device).
-                ControllerHandler.InputDeviceContext buttons = ReflectionHelpers.callInstanceMethod(handler,
-                        "createInputDeviceContextForDevice",
-                        ReflectionHelpers.ClassParameter.from(InputDevice.class, InputDevice.getDevice(9)));
-                contexts(handler).put(9, buttons);
-                buttons.inputMap = ControllerPacket.PLAY_FLAG;
-                send(handler, buttons);
-                assertEquals(contexts(handler).get(8).controllerNumber, buttons.controllerNumber);
-                assertFalse(buttons.reservedControllerNumber);
-                // No controller more on the PC.
-                assertEquals(7, connection.activeMask);
-                assertEquals("input 2 " + ControllerPacket.PLAY_FLAG, connection.events.get(connection.events.size() - 1));
-
-                // Gone again, the built-in pad keeps its number.
-                handler.onInputDeviceRemoved(9);
-                assertEquals(7, connection.activeMask);
-                assertTrue(connection.arrivals >= arrivals);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerGivesStickLessBuiltInButtonsANumberOfTheirOwnWithoutABuiltInPad() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 9, false, InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                handler.resendControllerArrivals();
-                ControllerHandler.InputDeviceContext buttons = ReflectionHelpers.callInstanceMethod(handler,
-                        "createInputDeviceContextForDevice",
-                        ReflectionHelpers.ClassParameter.from(InputDevice.class, InputDevice.getDevice(9)));
-                contexts(handler).put(9, buttons);
-                buttons.inputMap = ControllerPacket.A_FLAG;
-                send(handler, buttons);
-                // Active on the PC, or hosts drop its packets.
-                assertEquals(1, buttons.controllerNumber);
-                assertTrue(buttons.reservedControllerNumber);
-                assertEquals(3, connection.activeMask);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerGivesTheDevicesMotorsAndSensorsToTheFirstPadNotTheOnscreenControls() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            android.hardware.SensorManager sensors = (android.hardware.SensorManager)
-                    activity.get().getSystemService(Context.SENSOR_SERVICE);
-            for (int type : new int[] {android.hardware.Sensor.TYPE_ACCELEROMETER, android.hardware.Sensor.TYPE_GYROSCOPE}) {
-                org.robolectric.Shadows.shadowOf(sensors).addSensor(org.robolectric.shadows.ShadowSensor.newInstance(type));
-            }
-            android.os.Vibrator vibrator = (android.os.Vibrator) activity.get().getSystemService(Context.VIBRATOR_SERVICE);
-            addInputDevice(activity.get(), 2, true, JOYPAD);
-            addInputDevice(activity.get(), 4, true, JOYPAD);
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.gamepadMotionSensors = true;
-            prefs.gamepadMotionSensorsFallbackToDevice = true;
-            prefs.vibrateFallbackToDevice = true;
-            prefs.vibrateOsc = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                handler.prepareControllersForLaunch();
-                ControllerHandler.InputDeviceContext first = contexts(handler).get(2);
-                ControllerHandler.InputDeviceContext second = contexts(handler).get(4);
-                assertEquals(1, first.controllerNumber);
-                assertEquals(2, second.controllerNumber);
-                // Motion: the first pad streams the device's sensors, and its own gyroscope gets the liveness check.
-                assertSame(sensors, first.sensorManager);
-                assertNotSame(sensors, second.sensorManager);
-                assertTrue(handler.checksGyroLiveness((short) 1, null));
-                assertFalse(handler.checksGyroLiveness((short) 0, null));
-                assertFalse(handler.checksGyroLiveness((short) 2, null));
-
-                // Rumble: the second pad without a motor leaves the phone still.
-                handler.handleRumble((short) 2, (short) 0x8000, (short) 0x8000);
-                assertFalse(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
-                // The first pad without a motor vibrates the phone, and its removal stops it.
-                handler.handleRumble((short) 1, (short) 0x8000, (short) 0x8000);
-                assertTrue(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
-                assertTrue(ReflectionHelpers.<Boolean>getField(handler, "deviceVibratorForPlayerOne"));
-                handler.onInputDeviceRemoved(2);
-                assertFalse(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
-                // Controller 1 has no pad: a game's rumble for it is the on-screen controls' own.
-                handler.handleRumble((short) 0, (short) 0x8000, (short) 0x8000);
-                assertTrue(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
-                assertFalse(ReflectionHelpers.<Boolean>getField(handler, "deviceVibratorForPlayerOne"));
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void onscreenOwnPlayerGivesTheDevicesSensorsToAUsbPadOnTheFirstPadNumber() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            android.hardware.SensorManager sensors = (android.hardware.SensorManager)
-                    activity.get().getSystemService(Context.SENSOR_SERVICE);
-            for (int type : new int[] {android.hardware.Sensor.TYPE_ACCELEROMETER, android.hardware.Sensor.TYPE_GYROSCOPE}) {
-                org.robolectric.Shadows.shadowOf(sensors).addSensor(org.robolectric.shadows.ShadowSensor.newInstance(type));
-            }
-            PreferenceConfiguration prefs = onscreenOwnPlayerPrefs(activity.get());
-            prefs.gamepadMotionSensors = true;
-            prefs.gamepadMotionSensorsFallbackToDevice = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                Pad first = new Pad(42, (short) 0);
-                Pad second = new Pad(43, (short) 0);
-                handler.deviceAdded(first);
-                handler.deviceAdded(second);
-                handler.prepareControllersForLaunch();
-                java.util.Map<Integer, ControllerHandler.UsbDeviceContext> usb = ReflectionHelpers.getField(handler, "usbDeviceContexts");
-                assertEquals(1, usb.get(42).controllerNumber);
-                assertEquals(2, usb.get(43).controllerNumber);
-                assertSame(sensors, ReflectionHelpers.getField(usb.get(42), "deviceSensors"));
-                assertNull(ReflectionHelpers.getField(usb.get(43), "deviceSensors"));
             } finally { handler.destroy(); }
         }
     }
@@ -682,50 +326,6 @@ public class ControllerPreparationTest {
         }
     }
 
-    /** Keeps what is posted to the main thread, to run it without idling the looper. */
-    private static class MainThreadPosts extends android.os.Handler {
-        final List<Runnable> posted = new ArrayList<>();
-        MainThreadPosts() { super(android.os.Looper.getMainLooper()); }
-        @Override public boolean sendMessageAtTime(android.os.Message message, long uptimeMillis) {
-            posted.add(message.getCallback()); return true;
-        }
-        void runAll() {
-            List<Runnable> run = new ArrayList<>(posted);
-            posted.clear();
-            for (Runnable runnable : run) if (runnable != null) runnable.run();
-        }
-    }
-
-    private static void addInputDevice(Activity activity, int id, boolean external, int sources) {
-        addInputDevice(activity, id, external, sources, "Controller " + id, 0, 0);
-    }
-
-    private static void addInputDevice(Activity activity, int id, boolean external, int sources,
-                                       String name, int vendor, int product) {
-        InputDevice device = ShadowInputDevice.makeInputDeviceNamed(name);
-        ReflectionHelpers.setField(device, "mVendorId", vendor);
-        ReflectionHelpers.setField(device, "mProductId", product);
-        ReflectionHelpers.setField(device, "mId", id);
-        ReflectionHelpers.setField(device, "mDescriptor", "controller-" + id);
-        ReflectionHelpers.setField(device, "mIsExternal", external);
-        ReflectionHelpers.setField(device, "mSources", sources);
-        ReflectionHelpers.setField(device, "mMotionRanges", new ArrayList<InputDevice.MotionRange>());
-        if ((sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
-            for (int axis : new int[] {MotionEvent.AXIS_X, MotionEvent.AXIS_Y}) {
-                ReflectionHelpers.callInstanceMethod(device, "addMotionRange",
-                        ReflectionHelpers.ClassParameter.from(int.class, axis),
-                        ReflectionHelpers.ClassParameter.from(int.class, InputDevice.SOURCE_JOYSTICK),
-                        ReflectionHelpers.ClassParameter.from(float.class, -1f),
-                        ReflectionHelpers.ClassParameter.from(float.class, 1f),
-                        ReflectionHelpers.ClassParameter.from(float.class, 0f),
-                        ReflectionHelpers.ClassParameter.from(float.class, 0f),
-                        ReflectionHelpers.ClassParameter.from(float.class, 0f));
-            }
-        }
-        org.robolectric.Shadows.shadowOf((InputManager) activity.getSystemService(Context.INPUT_SERVICE))
-                .addInputDevice(device);
-    }
-
     @Test public void preparationDoesNotSelectTheMicrophoneBeforeAudioNegotiation() {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             Connection connection = new Connection(73);
@@ -834,10 +434,6 @@ public class ControllerPreparationTest {
                 handler.destroy();
             }
         }
-    }
-
-    private static ShadowUsbManager usbManager(Activity activity) {
-        return org.robolectric.Shadows.shadowOf((UsbManager) activity.getSystemService(Context.USB_SERVICE));
     }
 
     @Test public void inputWaitsWhileLaunchPreparationAnnouncesAPad() throws Exception {
@@ -1009,212 +605,256 @@ public class ControllerPreparationTest {
         }
     }
 
-    @Test public void theOnScreenTouchpadButtonAsksTheHostForAPlayStationPad() {
+    @Test public void concurrentPrepareInputDeviceAndGetContextForEventShareOneContextAndSlot() throws Exception {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            final int devId = 42;
+            addInputDevice(activity.get(), devId, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
+            Connection connection = new Connection(73);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.multiController = true;
-            prefs.onscreenController = true;
-            // Without the Touchpad button the on-screen pad stays quiet, as before: the host's default pad.
-            Connection quiet = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), quiet, null, prefs);
+            java.util.concurrent.CyclicBarrier bothCreating = new java.util.concurrent.CyclicBarrier(2);
+            AtomicInteger creations = new AtomicInteger();
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs) {
+                @Override protected InputDeviceContext createInputDeviceContextForDevice(InputDevice dev) {
+                    creations.incrementAndGet();
+                    try {
+                        bothCreating.await(2, TimeUnit.SECONDS);
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                    return super.createInputDeviceContextForDevice(dev);
+                }
+            };
             try {
-                assertEquals("", handler.prepareControllersForLaunch());
-                handler.resendControllerArrivals();
-                assertEquals(0, quiet.arrivals);
-            } finally { handler.destroy(); }
-
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                assertEquals("0:" + MoonBridge.LI_CTYPE_PS + ":0:" + ControllerHandler.ONSCREEN_PAD_BUTTONS,
-                        handler.prepareControllersForLaunch());
-                handler.resendControllerArrivals();
-                assertEquals(1, connection.arrivals);
-                assertEquals(0, connection.arrivalSlot);
-                assertEquals(MoonBridge.LI_CTYPE_PS, connection.arrivalType);
-                assertTrue((connection.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG) != 0);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void aPadInPlayerOnesSlotKeepsItsTypeWithTheTouchpadButton() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
-            PreferenceConfiguration prefs = new PreferenceConfiguration();
-            prefs.multiController = true;
-            prefs.onscreenController = true;
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                String[] prepared = handler.prepareControllersForLaunch().split(",");
-                assertEquals(1, prepared.length);
-                assertTrue(prepared[0].startsWith("0:1:"));
-                int before = connection.arrivals;
-                handler.resendControllerArrivals();
-                assertEquals(before + 1, connection.arrivals);
-                assertTrue(connection.arrivalType != MoonBridge.LI_CTYPE_PS);
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void builtInControlsCarryTheTouchpadButtonAsAPlayStationPad() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 8, false, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
-            PreferenceConfiguration prefs = new PreferenceConfiguration();
-            prefs.multiController = true;
-            prefs.onscreenController = true;
-            // Without the Touchpad button the handheld's controls keep their own type.
-            Connection quiet = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), quiet, null, prefs);
-            try {
-                assertTrue(handler.prepareControllersForLaunch().startsWith("0:1:"));
-                assertTrue(quiet.arrivalType != MoonBridge.LI_CTYPE_PS);
-                assertEquals(0, quiet.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG);
-            } finally { handler.destroy(); }
-
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                String prepared = handler.prepareControllersForLaunch();
-                assertTrue(prepared, prepared.startsWith("0:" + MoonBridge.LI_CTYPE_PS + ":"));
-                assertTrue((Integer.parseUnsignedInt(prepared.split(":")[3]) & ControllerPacket.TOUCHPAD_FLAG) != 0);
-                handler.resendControllerArrivals();
-                assertEquals(0, connection.arrivalSlot);
-                assertEquals(MoonBridge.LI_CTYPE_PS, connection.arrivalType);
-                assertTrue((connection.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG) != 0);
-                assertEquals("One pad for player 1, not a second on-screen one", 1, connection.typeBySlot.size());
-            } finally { handler.destroy(); }
-        }
-    }
-
-    @Test public void playerOnesTypeStaysForTheSessionWhenTheOnScreenControlsToggle() {
-        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 8, false, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
-            PreferenceConfiguration prefs = new PreferenceConfiguration();
-            prefs.multiController = true;
-            // Off at launch, turned on from the stream menu later to press Touchpad.
-            prefs.onscreenController = false;
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
-            try {
-                assertTrue(handler.prepareControllersForLaunch().startsWith("0:" + MoonBridge.LI_CTYPE_PS + ":"));
-                for (boolean shown : new boolean[] {true, false}) {
-                    prefs.onscreenController = shown;
-                    handler.resendControllerArrivals();
-                    assertEquals(MoonBridge.LI_CTYPE_PS, connection.arrivalType);
-                    assertTrue((connection.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG) != 0);
+                android.view.KeyEvent event = new android.view.KeyEvent(0, 0, android.view.KeyEvent.ACTION_DOWN,
+                        android.view.KeyEvent.KEYCODE_BUTTON_A, 0, 0, devId, 0, 0, InputDevice.SOURCE_GAMEPAD);
+                org.robolectric.Shadows.shadowOf((android.view.InputEvent) event).setDevice(InputDevice.getDevice(devId));
+                assertEquals(devId, event.getDeviceId());
+                assertNotNull("KeyEvent must resolve the added InputDevice", event.getDevice());
+                ExecutorService pool = Executors.newFixedThreadPool(2);
+                try {
+                    Future<ControllerHandler.InputDeviceContext> prepared = pool.submit(() ->
+                            ReflectionHelpers.callInstanceMethod(handler.slots, "prepareInputDevice",
+                                    ReflectionHelpers.ClassParameter.from(int.class, devId)));
+                    Future<ControllerHandler.InputDeviceContext> fromEvent = pool.submit(() -> {
+                        ControllerHandler.InputDeviceContext ctx = ReflectionHelpers.callInstanceMethod(
+                                handler.gamepad, "getContextForEvent",
+                                ReflectionHelpers.ClassParameter.from(android.view.InputEvent.class, event));
+                        if (ctx != null) handler.assignControllerNumberIfNeeded(ctx);
+                        return ctx;
+                    });
+                    ControllerHandler.InputDeviceContext ctxA = prepared.get(5, TimeUnit.SECONDS);
+                    ControllerHandler.InputDeviceContext ctxB = fromEvent.get(5, TimeUnit.SECONDS);
+                    assertNotNull(ctxA);
+                    assertSame("concurrent prepareInputDevice and getContextForEvent must share one context", ctxA, ctxB);
+                    assertEquals("both threads raced through creation", 2, creations.get());
+                    assertEquals("one gamepad must occupy only slot 0", 0, ctxA.controllerNumber);
+                    assertEquals("only one host slot must be reserved", 1, handler.getActiveControllerMask());
+                    assertEquals("only one controller arrival must be sent", 1, connection.arrivals);
+                } finally {
+                    pool.shutdownNow();
                 }
             } finally { handler.destroy(); }
         }
     }
 
-    @Test public void aHandheldsOwnPadListedAsExternalIsToldApartFromARealXboxPad() {
-        // Retroid Pocket 6: "Xbox Wireless Controller", 0x2022:0x3002, external, on an internal bus.
-        assertTrue(ControllerHandler.looksLikeHandheldControls("Xbox Wireless Controller", 0x2022, true, false));
-        assertFalse("A real Xbox pad", ControllerHandler.looksLikeHandheldControls("Xbox Wireless Controller", 0x045e, true, false));
-        assertFalse("Beside another pad", ControllerHandler.looksLikeHandheldControls("Xbox Wireless Controller", 0x2022, false, false));
-        assertFalse("Attached by USB", ControllerHandler.looksLikeHandheldControls("Xbox Wireless Controller", 0x2022, true, true));
-        assertFalse("Another kind of pad", ControllerHandler.looksLikeHandheldControls("8BitDo Pro 2", 0x2dc8, true, false));
-    }
-
-    @Test public void aHandheldsOwnPadCarriesTheTouchpadButton() {
-        Connection connection = arrivalOfXboxNamedPad(0x2022);
-        assertEquals(MoonBridge.LI_CTYPE_PS, connection.arrivalType);
-        assertTrue((connection.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG) != 0);
-    }
-
-    @Test public void aRealXboxPadKeepsItsTypeBesideTheTouchpadButton() {
-        Connection connection = arrivalOfXboxNamedPad(0x045e);
-        assertEquals(MoonBridge.LI_CTYPE_XBOX, connection.arrivalType);
-        assertEquals(0, connection.arrivalButtons & ControllerPacket.TOUCHPAD_FLAG);
-    }
-
-    /** The only gamepad, listed as external and named like a Retroid Pocket's, with the Touchpad button on. */
-    private static Connection arrivalOfXboxNamedPad(int vendor) {
+    @Test public void sc26ProductionArrivalLaunchPrepAndButtonsHonorConnectAsAndBootMouseEnumeration() {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 7, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD,
-                    "Xbox Wireless Controller", vendor, 0x3002);
+            // Create a mock SC26 USB device (28de:1302) with a vendor HID interface + interrupt IN endpoint.
+            android.hardware.usb.UsbEndpoint epIn = ReflectionHelpers.callConstructor(
+                    android.hardware.usb.UsbEndpoint.class,
+                    ReflectionHelpers.ClassParameter.from(int.class, 0x81),
+                    ReflectionHelpers.ClassParameter.from(int.class, android.hardware.usb.UsbConstants.USB_ENDPOINT_XFER_INT),
+                    ReflectionHelpers.ClassParameter.from(int.class, 64),
+                    ReflectionHelpers.ClassParameter.from(int.class, 1));
+            android.hardware.usb.UsbInterface vendorIf = ReflectionHelpers.callConstructor(
+                    android.hardware.usb.UsbInterface.class,
+                    ReflectionHelpers.ClassParameter.from(int.class, 2),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0),
+                    ReflectionHelpers.ClassParameter.from(String.class, "sc26"),
+                    ReflectionHelpers.ClassParameter.from(int.class, android.hardware.usb.UsbConstants.USB_CLASS_HID),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0));
+            ReflectionHelpers.callInstanceMethod(vendorIf, "setEndpoints",
+                    ReflectionHelpers.ClassParameter.from(android.os.Parcelable[].class, new android.os.Parcelable[]{epIn}));
+            android.hardware.usb.UsbDevice usb = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDevice.class);
+            ReflectionHelpers.setField(usb, "mName", "/dev/bus/usb/001/099");
+            ReflectionHelpers.setField(usb, "mVendorId", com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID);
+            ReflectionHelpers.setField(usb, "mProductId", com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_USB);
+            ReflectionHelpers.setField(usb, "mConfigurations", new android.hardware.usb.UsbConfiguration[0]);
+            ReflectionHelpers.setField(usb, "mInterfaces", new android.hardware.usb.UsbInterface[]{vendorIf});
+
+            // Attach both the USB device AND a kernel boot mouse InputDevice sharing 28de:1302.
+            usbManager(activity.get()).addOrUpdateUsbDevice(usb, true);
+            addInputDevice(activity.get(), 88, true, InputDevice.SOURCE_MOUSE, "Valve Mouse",
+                    com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID,
+                    com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_USB);
+            assertEquals("SC26 must still be counted in gcmap despite kernel boot mouse InputDevice",
+                    1, ControllerDeviceClassifier.getAttachedControllerMask(activity.get()));
+
+            // An idle wireless puck (28de:1304) must NOT inflate gcmap before a controller links.
+            android.hardware.usb.UsbDevice puck = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDevice.class);
+            ReflectionHelpers.setField(puck, "mName", "/dev/bus/usb/001/100");
+            ReflectionHelpers.setField(puck, "mVendorId", com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID);
+            ReflectionHelpers.setField(puck, "mProductId", com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_PUCK);
+            ReflectionHelpers.setField(puck, "mConfigurations", new android.hardware.usb.UsbConfiguration[0]);
+            ReflectionHelpers.setField(puck, "mInterfaces", new android.hardware.usb.UsbInterface[]{vendorIf});
+            usbManager(activity.get()).addOrUpdateUsbDevice(puck, true);
+            assertEquals("Idle wireless puck must not add a phantom slot to gcmap",
+                    1, ControllerDeviceClassifier.getAttachedControllerMask(activity.get()));
+
+            // 1. Default Steam mode: sends 0x5500_0008 before LI_CTYPE_STEAM arrival and keeps 0x4000 & 0x40_0000.
+            byte[] fakeAttrs = new byte[com.limelight.binding.input.driver.SteamController2026Driver.STEAM_ATTRIBUTES_BYTES];
+            fakeAttrs[12] = 0x01; // non-zero valid_mask
+            android.hardware.usb.UsbDeviceConnection usbConn = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDeviceConnection.class);
+            com.limelight.binding.input.driver.SteamController2026Driver steamDriver =
+                    new com.limelight.binding.input.driver.SteamController2026Driver(usb, usbConn, 70, null) {
+                        @Override public byte[] readSteamAttributesPacket(byte controllerNumber) {
+                            byte[] copy = fakeAttrs.clone();
+                            copy[8] = controllerNumber;
+                            return copy;
+                        }
+                    };
+            Connection connSteam = new Connection(73);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.multiController = true;
-            prefs.onscreenController = true;
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
+            ControllerHandler handlerSteam = new ControllerHandler(activity.get(), connSteam, null, prefs);
             try {
-                String prepared = handler.prepareControllersForLaunch();
-                handler.resendControllerArrivals();
-                assertTrue(prepared, prepared.startsWith("0:" + connection.arrivalType + ":"));
-                assertEquals(0, connection.arrivalSlot);
-                return connection;
-            } finally { handler.destroy(); }
+                handlerSteam.connectionStarted = true;
+                handlerSteam.deviceAdded(steamDriver);
+                assertEquals(MoonBridge.LI_CTYPE_STEAM, connSteam.arrivalType);
+                assertEquals(1, connSteam.steamAttributes);
+                assertTrue("0x5500_0008 must precede arrival: " + connSteam.events,
+                        connSteam.events.indexOf("attrs 0") >= 0
+                                && connSteam.events.indexOf("attrs 0") < connSteam.events.indexOf("arrival 0"));
+                assertNotEquals(0, connSteam.arrivalCaps & com.limelight.binding.input.driver.SteamController2026Driver.LI_CCAP_STEAM_ATTRIBUTES);
+                assertNotEquals(0, connSteam.arrivalButtons & com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG);
+                String preparedSteam = handlerSteam.prepareControllersForLaunch();
+                String[] steamParts = preparedSteam.split(":");
+                assertEquals(4, steamParts.length);
+                assertEquals(String.valueOf(MoonBridge.LI_CTYPE_STEAM), steamParts[1]);
+                assertNotEquals(0, Integer.parseInt(steamParts[2]) & com.limelight.binding.input.driver.SteamController2026Driver.LI_CCAP_STEAM_ATTRIBUTES);
+                handlerSteam.reportControllerState(70,
+                        ControllerPacket.A_FLAG | com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG,
+                        0, 0, 0, 0, 0, 0);
+                int sentGrip = ControllerPacket.A_FLAG | com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG;
+                assertTrue("Steam mode must preserve LEFT_GRIP_TOUCH_FLAG: " + connSteam.events,
+                        connSteam.events.contains("input 0 " + sentGrip));
+            } finally {
+                handlerSteam.destroy();
+            }
+
+            // 2. Pinned to PlayStation via ControllerButtonMap.connectAs: strips 0x4000/Steam bits,
+            //    skips 0x5500_0008, and filters 0x40_0000 out of arrival, launch prep, and live buttons.
+            String storageKey = ControllerButtonMap.deviceKey(
+                    com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID,
+                    com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_USB,
+                    usb.getDeviceName());
+            ControllerButtonMap pinnedPs = new ControllerButtonMap();
+            pinnedPs.setConnectAs(MoonBridge.LI_CTYPE_PS);
+            pinnedPs.save(activity.get(), storageKey);
+            Connection connPs = new Connection(73);
+            ControllerHandler handlerPs = new ControllerHandler(activity.get(), connPs, null, prefs);
+            try {
+                handlerPs.connectionStarted = true;
+                handlerPs.deviceAdded(steamDriver);
+                assertEquals(MoonBridge.LI_CTYPE_PS, connPs.arrivalType);
+                assertEquals("Pinned PS arrival must not send 0x5500_0008", 0, connPs.steamAttributes);
+                assertEquals("Pinned PS must strip SC26 0x4000 and Steam caps", 0,
+                        connPs.arrivalCaps & com.limelight.binding.input.driver.SteamController2026Driver.SC26_ONLY_CAPABILITIES);
+                assertEquals("Pinned PS arrival must strip 0x40_0000", 0,
+                        connPs.arrivalButtons & com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG);
+
+                String prepared = handlerPs.prepareControllersForLaunch();
+                String[] parts = prepared.split(":");
+                assertEquals(4, parts.length);
+                assertEquals(String.valueOf(MoonBridge.LI_CTYPE_PS), parts[1]);
+                int prepCaps = Integer.parseInt(parts[2]);
+                int prepButtons = Integer.parseInt(parts[3]);
+                assertEquals(0, prepCaps & com.limelight.binding.input.driver.SteamController2026Driver.SC26_ONLY_CAPABILITIES);
+                assertEquals(0, prepButtons & com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG);
+
+                handlerPs.reportControllerState(70,
+                        ControllerPacket.A_FLAG | com.limelight.binding.input.driver.SteamController2026Driver.LEFT_GRIP_TOUCH_FLAG,
+                        0, 0, 0, 0, 0, 0);
+                assertTrue("Pinned PS live input must filter 0x40_0000: " + connPs.events,
+                        connPs.events.contains("input 0 " + ControllerPacket.A_FLAG));
+            } finally {
+                handlerPs.destroy();
+            }
         }
     }
 
-    @Test public void anExternalPadKeepsItsTypeBesideTheTouchpadButton() {
+    @Test public void linkedPuckDoesNotCutShortWiredSc26HandoverWait() throws Exception {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
-            addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
-            addInputDevice(activity.get(), 4, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
-            addInputDevice(activity.get(), 8, false, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
+            android.hardware.usb.UsbEndpoint epIn = ReflectionHelpers.callConstructor(
+                    android.hardware.usb.UsbEndpoint.class,
+                    ReflectionHelpers.ClassParameter.from(int.class, 0x81),
+                    ReflectionHelpers.ClassParameter.from(int.class, android.hardware.usb.UsbConstants.USB_ENDPOINT_XFER_INT),
+                    ReflectionHelpers.ClassParameter.from(int.class, 64),
+                    ReflectionHelpers.ClassParameter.from(int.class, 1));
+            android.hardware.usb.UsbInterface vendorIf = ReflectionHelpers.callConstructor(
+                    android.hardware.usb.UsbInterface.class,
+                    ReflectionHelpers.ClassParameter.from(int.class, 2),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0),
+                    ReflectionHelpers.ClassParameter.from(String.class, "sc26"),
+                    ReflectionHelpers.ClassParameter.from(int.class, android.hardware.usb.UsbConstants.USB_CLASS_HID),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0),
+                    ReflectionHelpers.ClassParameter.from(int.class, 0));
+            ReflectionHelpers.callInstanceMethod(vendorIf, "setEndpoints",
+                    ReflectionHelpers.ClassParameter.from(android.os.Parcelable[].class, new android.os.Parcelable[]{epIn}));
+
+            android.hardware.usb.UsbDevice wiredUsb = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDevice.class);
+            ReflectionHelpers.setField(wiredUsb, "mName", "/dev/bus/usb/001/110");
+            ReflectionHelpers.setField(wiredUsb, "mVendorId", com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID);
+            ReflectionHelpers.setField(wiredUsb, "mProductId", com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_USB);
+            ReflectionHelpers.setField(wiredUsb, "mConfigurations", new android.hardware.usb.UsbConfiguration[0]);
+            ReflectionHelpers.setField(wiredUsb, "mInterfaces", new android.hardware.usb.UsbInterface[]{vendorIf});
+
+            android.hardware.usb.UsbDevice puckUsb = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDevice.class);
+            ReflectionHelpers.setField(puckUsb, "mName", "/dev/bus/usb/001/111");
+            ReflectionHelpers.setField(puckUsb, "mVendorId", com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID);
+            ReflectionHelpers.setField(puckUsb, "mProductId", com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_PUCK);
+            ReflectionHelpers.setField(puckUsb, "mConfigurations", new android.hardware.usb.UsbConfiguration[0]);
+            ReflectionHelpers.setField(puckUsb, "mInterfaces", new android.hardware.usb.UsbInterface[]{vendorIf});
+
+            // Both the wired 0x1302 and the wireless 0x1304 puck are attached and permitted.
+            usbManager(activity.get()).addOrUpdateUsbDevice(wiredUsb, true);
+            usbManager(activity.get()).addOrUpdateUsbDevice(puckUsb, true);
+
+            android.hardware.usb.UsbDeviceConnection usbConn = org.robolectric.shadow.api.Shadow.newInstanceOf(android.hardware.usb.UsbDeviceConnection.class);
+            com.limelight.binding.input.driver.SteamController2026Driver puckDriver =
+                    new com.limelight.binding.input.driver.SteamController2026Driver(puckUsb, usbConn, 71, null);
+            com.limelight.binding.input.driver.SteamController2026Driver wiredDriver =
+                    new com.limelight.binding.input.driver.SteamController2026Driver(wiredUsb, usbConn, 72, null);
+
+            Connection conn = new Connection(73);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.multiController = true;
-            prefs.onscreenController = true;
-            prefs.showTouchpadButton = true;
-            Connection connection = new Connection(73);
-            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
+            ControllerHandler handler = new ControllerHandler(activity.get(), conn, null, prefs);
+            ExecutorService pool = Executors.newSingleThreadExecutor();
             try {
-                String[] prepared = handler.prepareControllersForLaunch().split(",");
-                assertEquals(2, prepared.length);
-                assertTrue(prepared[0].startsWith("0:1:"));
-                assertTrue(prepared[1].startsWith("1:1:"));
-                handler.resendControllerArrivals();
-                for (byte type : connection.typeBySlot.values()) assertTrue(type != MoonBridge.LI_CTYPE_PS);
-            } finally { handler.destroy(); }
-        }
-    }
+                // Only the linked puck has handed over so far; the wired 0x1302 is still initializing.
+                handler.deviceAdded(puckDriver);
+                Future<String> prepared = pool.submit(handler::prepareControllersForLaunch);
 
-    private static ControllerHandler handler(Activity activity, Connection connection) {
-        PreferenceConfiguration prefs = new PreferenceConfiguration(); prefs.usbDualSenseHaptics = true;
-        return new ControllerHandler(activity, connection, null, prefs);
-    }
-    private static class Connection extends NvConnection {
-        int arrivals, inputs;
-        short activeMask;
-        byte arrivalType;
-        short arrivalCaps;
-        byte arrivalSlot;
-        int arrivalButtons;
-        final java.util.Map<Byte, Byte> typeBySlot = new java.util.HashMap<>();
-        /** Each arrival as "arrival slot" and each input as "input slot buttons", in order. */
-        final List<String> events = new ArrayList<>();
-        Connection(int appId) {
-            super(null, new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
-                    new StreamConfiguration.Builder().setApp(new NvApp("Test", appId, false)).build(), null, null);
+                // Must STILL be waiting for the wired 0x1302 instead of counting the puck toward handedOverSc26.
+                try {
+                    String premature = prepared.get(150, TimeUnit.MILLISECONDS);
+                    fail("prepareControllersForLaunch exited early with only puck handed over: " + premature);
+                } catch (TimeoutException expected) {
+                    // Expected: still waiting for the wired 0x1302.
+                }
+
+                // Hand over the wired 0x1302; prepareControllersForLaunch should now finish with both pads.
+                handler.deviceAdded(wiredDriver);
+                String result = prepared.get(2, TimeUnit.SECONDS);
+                String[] parts = result.split(",");
+                assertEquals("both puck and wired SC26 must be prepared: " + result, 2, parts.length);
+            } finally {
+                pool.shutdownNow();
+                handler.destroy();
+            }
         }
-        @Override public int sendControllerArrivalEvent(byte slot, short mask, byte type, int buttons, short caps) {
-            arrivals++; arrivalType = type; arrivalCaps = caps; arrivalSlot = slot; arrivalButtons = buttons;
-            typeBySlot.put(slot, type); events.add("arrival " + slot); return 0;
-        }
-        @Override public void sendControllerInput(short slot, short mask, int buttons, byte leftTrigger,
-                                                 byte rightTrigger, short leftX, short leftY, short rightX, short rightY) {
-            inputs++; activeMask = mask; events.add("input " + slot + " " + buttons);
-        }
-    }
-    private static class Pad extends AbstractController {
-        int audioBindings, audioPackets, headphonePackets, waveforms;
-        Pad() { this(MoonBridge.LI_CCAP_HAPTICS_PCM); }
-        Pad(short caps) { this(42, caps); }
-        Pad(int id, short caps) { super(id, null, 0x054c, 0x0ce6); capabilities = caps; }
-        @Override public void bindAudio(NvConnection connection, int number) { audioBindings++; }
-        @Override public void controllerAudio(int kind, byte[] payload) { audioPackets++; }
-        @Override public void controllerHaptics(int sequence, byte[] pcm) { waveforms++; }
-        @Override public boolean headphoneAudio(short[] samples, int length, float volume) { headphonePackets++; return true; }
-        @Override public boolean start() { return true; }
-        @Override public void stop() { }
-        @Override public void rumble(short low, short high) { }
-        @Override public void rumbleTriggers(short left, short right) { }
     }
 }

@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">%1$s Hz 屏幕</string>
     <string name="overlay_compact_rtt">RTT %1$s ms</string>
     <string name="overlay_compact_loss">丢包 %1$s%%</string>
+    <string name="overlay_micro">微型</string>
+    <string name="overlay_micro_rtt">%1$sms</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">不透明度</string>
     <string name="overlay_compact_waiting">正在等待视频</string>
-    <string name="link_notice_lowered">主机已将码率降至 %1$s Mbps：网络</string>
+    <string name="link_notice_lowered">电脑已将码率降至 %1$s Mbps：网络</string>
+    <string name="link_notice_keep">电脑已将码率降至 %1$s Mbps。若要保持你的码率，请打开控制中心并开启“保持我的码率”。</string>
+    <string name="link_notice_lowered_only">电脑因网络原因已将码率降至 %1$s Mbps。</string>
+    <string name="stream_keep_bitrate">保持我的码率</string>
+    <string name="stream_keep_bitrate_off">从下一次串流起由电脑决定；本次串流保持其码率。</string>
     <string name="overlay_health_good">串流良好</string>
     <string name="overlay_health_fair">串流不稳定</string>
     <string name="overlay_health_poor">串流较差</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">输入</string>
     <string name="stream_section_display">显示</string>
     <string name="stream_section_quality">画质</string>
-    <string name="stream_section_host">主机</string>
+    <string name="stream_section_host">电脑</string>
     <string name="stream_microphone">麦克风</string>
     <string name="stream_cursor_show">显示鼠标光标</string>
     <string name="stream_cursor_hide">隐藏鼠标光标</string>
-    <string name="stream_keyboard_keys_hide">隐藏额外键盘按键</string>
     <string name="stream_overlay_page">叠加层和诊断</string>
     <string name="stream_picture_in_picture">画中画</string>
     <string name="stream_quit_game">退出游戏</string>
     <string name="stream_quit_game_confirm">要退出电脑上的游戏吗？\n未保存的进度将会丢失。</string>
     <string name="stream_end_session">结束会话</string>
-    <string name="stream_end_session_confirm">要结束电脑上的串流会话吗？
-游戏将继续运行。</string>
+    <string name="stream_end_session_confirm">要结束电脑上的会话吗？\n电脑会恢复自己的屏幕和声音，游戏仍在电脑上运行。</string>
     <string name="stream_close_game">退出游戏</string>
-    <string name="stream_close_game_confirm">要关闭电脑上的游戏吗？
-未保存的进度将会丢失。</string>
+    <string name="stream_close_game_confirm">要退出电脑上的游戏吗？\n未保存的进度将会丢失。</string>
     <string name="stream_choice_selected">已选择</string>
     <string name="stream_choice_not_selected">未选择</string>
     <string name="stream_web_ui_leaves">打开浏览器会离开串流；游戏会继续在电脑上运行。</string>
-    <string name="stream_menu_hint">如需打开串流菜单，请%1$s。</string>
+    <string name="stream_menu_hint">如需打开控制中心，请%1$s。</string>
     <string name="stream_menu_hint_swipe">从屏幕边缘向内滑动返回</string>
     <string name="stream_menu_hint_buttons">从底部向上滑动并点按“返回”</string>
     <string name="stream_menu_hint_back">按“返回”</string>
-    <string name="stream_menu_hint_controller">在手柄上同时按 Start + Back + LB + RB</string>
+    <string name="stream_menu_hint_controller">在手柄上同时按 %1$s</string>
     <string name="stream_menu_hint_keyboard">按 %1$s</string>
     <string name="stream_menu_hint_or">%1$s或%2$s</string>
     <string name="stream_menu_hint_list">%1$s、%2$s</string>
@@ -50,12 +55,12 @@
     <string name="stream_menu_shortcuts">快捷键</string>
     <string name="stream_menu_start_menu">开始菜单</string>
     <string name="stream_shortcut_pick_keys">请选择 1–8 个键。</string>
-    <string name="stream_menu_model_failed">无法显示串流菜单：%1$s</string>
+    <string name="stream_menu_model_failed">无法显示控制中心：%1$s</string>
     <string name="stream_menu_button_show">显示菜单按钮</string>
     <string name="stream_menu_button_hide">隐藏菜单按钮</string>
-    <string name="stream_menu_settings">串流菜单</string>
+    <string name="stream_menu_settings">控制中心</string>
     <string name="title_floating_menu_button">悬浮菜单按钮</string>
-    <string name="summary_floating_menu_button">串流画面上打开菜单的圆形按钮</string>
+    <string name="summary_floating_menu_button">显示一个可拖动的屏幕按钮，轻点一次即可打开控制中心。</string>
     <string name="stream_tile_keyboard">键盘</string>
     <string name="stream_tile_pc_keyboard">PC 键盘</string>
     <string name="stream_tile_mouse">鼠标</string>
@@ -72,6 +77,8 @@
     <string name="stream_tile_pc_commands">PC 命令</string>
     <string name="stream_tile_diagnostics">诊断</string>
     <string name="stream_tile_session_graphics">会话与图形</string>
+    <string name="stream_tile_suspend_game">暂停游戏</string>
+    <string name="stream_tile_resume_game">继续游戏</string>
     <string name="stream_tile_more">更多</string>
     <string name="stream_tile_return">返回串流</string>
     <string name="stream_tile_add_shortcut">添加快捷键</string>
@@ -82,4 +89,7 @@
     <string name="stream_shortcut_key_unsupported">%1$s 不能用于快捷键：点按将其移除。</string>
     <string name="stream_shortcut_no_keyboard">快捷键未发送：此设备无权向电脑发送键盘输入。</string>
     <string name="stream_shortcut_not_sent">快捷键未发送：串流当前不接受输入。</string>
+    <string name="stream_diagnostics">串流与设备诊断</string>
+    <string name="diagnostics_copy">复制诊断信息</string>
+    <string name="diagnostics_copied">已复制诊断信息</string>
 </resources>

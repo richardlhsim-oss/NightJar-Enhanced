@@ -2,30 +2,23 @@ package com.limelight.computers;
 
 import com.limelight.nativeapi.NativeApiClient;
 import com.limelight.nativeapi.NativeApiException;
-import com.limelight.nativeapi.NativePcPower;
+import com.limelight.nvstream.jni.NightjarHostsJni;
+import com.limelight.nvstream.jni.NightjarPolicyJni;
 
-import java.util.Objects;
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Update the PC's host, as desktop Nightjar's follow_update does: ask the host to install its pending update (POST
- * /update/install), then every {@link #POLL_MS} GET /update how the install goes and whether the PC answers on the new
- * version (pc_power.rs's update_arrived), for up to {@link #WAIT_MS}. The updater's failure, or a PC back on the old
- * version with nothing under way, ends the wait; time spent waiting for another device's stream does not count
- * against {@link #WAIT_MS}, only against {@link #MAX_WAIT_MS}. Host calls and the wait run on {@code worker}; every
- * outcome reaches {@link Ui} on {@code main}.
+ * Update the PC's host via {@link NightjarHostsJni#hostFlowUpdateRun}: POST /update/install,
+ * then poll GET /update up to {@link #WAIT_MS} active wait ({@link #MAX_WAIT_MS} overall).
  */
 final class HostUpdateFlow {
-    /** How long an update may take before Nightjar stops waiting for the PC to come back. */
-    static final long WAIT_MS = 15 * 60_000;
-    /**
-     * The whole wait, the time another device's stream holds the install included: long enough for a film or a long
-     * game session on the TV to end and the update to go in, short enough that a forgotten wait does not poll the PC
-     * for ever.
-     */
-    static final long MAX_WAIT_MS = 3 * 60 * 60_000;
-    static final long POLL_MS = 5_000;
+    static final long WAIT_MS = 15L * 60_000L;
+    static final long MAX_WAIT_MS = 3L * 60L * 60_000L;
+    static final long POLL_MS = 5_000L;
 
     interface Sleeper {
         void sleep(long ms) throws InterruptedException;
@@ -78,10 +71,8 @@ final class HostUpdateFlow {
     void start() {
         worker.execute(() -> {
             NativeApiClient api;
-            String target;
             try {
                 api = client.open();
-                target = api.installHostUpdate().offered();
             } catch (NativeApiException e) {
                 main.execute(() -> {
                     if (PcPowerFlow.isRefusal(e)) {
@@ -92,66 +83,67 @@ final class HostUpdateFlow {
                 });
                 return;
             }
-            if (target == null) {
-                // No 15-minute wait for a version that isn't coming.
-                main.execute(ui::nothingToInstall);
-                return;
-            }
-            main.execute(() -> ui.started(target));
-            follow(api, target);
+            NightjarHostsJni.hostFlowUpdateRun(
+                    api::requestRaw,
+                    ms -> {
+                        if (cancelled.get()) {
+                            return false;
+                        }
+                        try {
+                            sleeper.sleep(ms);
+                            return !cancelled.get();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return false;
+                        }
+                    },
+                    stepJson -> {
+                        if (cancelled.get()) {
+                            return;
+                        }
+                        try {
+                            JSONObject step = new JSONObject(stepJson);
+                            main.execute(() -> deliverStep(step));
+                        } catch (JSONException ignored) {
+                        }
+                    });
         });
     }
 
-    private void follow(NativeApiClient api, String target) {
-        long polls = WAIT_MS / POLL_MS;
-        long most = MAX_WAIT_MS / POLL_MS;
-        long counted = 0;
-        boolean gone = false;
-        String waiting = null;
-        for (long poll = 0; counted < polls && poll < most; poll++) {
-            try {
-                sleeper.sleep(POLL_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-            if (cancelled.get()) {
-                return;
-            }
-            NativePcPower.Update update;
-            try {
-                update = api.hostUpdate(target);
-            } catch (NativeApiException e) {
-                // Down while it installs.
-                gone = true;
-                counted++;
-                continue;
-            }
-            if (update.arrived) {
-                main.execute(() -> ui.back(target));
-                return;
-            }
-            if (update.failed) {
-                main.execute(() -> ui.updateFailed(update.failure));
-                return;
-            }
-            if (gone && update.gaveUp) {
-                main.execute(() -> ui.cameBackOn(update.currentVersion, update.error));
-                return;
-            }
-            if (!Objects.equals(update.waitingFor, waiting)) {
-                waiting = update.waitingFor;
-                String reason = waiting;
-                if (reason != null) {
-                    main.execute(() -> ui.waiting(reason));
-                }
-            }
-            if (waiting == null) {
-                counted++;
-            }
+    private void deliverStep(JSONObject step) {
+        if (cancelled.get()) {
+            return;
         }
-        if (!cancelled.get()) {
-            main.execute(() -> ui.timedOut(target));
+        switch (step.optString("outcome")) {
+            case "started":
+                ui.started(step.optString("version", ""));
+                break;
+            case "waiting":
+                ui.waiting(step.optString("reason", ""));
+                break;
+            case "back":
+                ui.back(step.optString("version", ""));
+                break;
+            case "timed_out":
+                ui.timedOut(step.optString("version", ""));
+                break;
+            case "nothing_to_install":
+                ui.nothingToInstall();
+                break;
+            case "update_failed":
+                ui.updateFailed(step.isNull("error") ? null : step.optString("error", null));
+                break;
+            case "came_back_on":
+                ui.cameBackOn(
+                        step.optString("current_version", ""),
+                        step.isNull("error") ? null : step.optString("error", null));
+                break;
+            case "refused":
+                ui.refused(step.optString("message", ""));
+                break;
+            default:
+                ui.failed(SleepFlow.exceptionFromJson(step.optJSONObject("error")));
+                break;
         }
     }
 

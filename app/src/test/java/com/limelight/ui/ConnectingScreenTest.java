@@ -51,7 +51,7 @@ public class ConnectingScreenTest {
         assertEquals("Living-room PC", text(dialog, R.id.conn_pc));
         assertEquals("Connecting", text(dialog, R.id.conn_word));
         assertEquals("Starting connection", text(dialog, R.id.conn_line));
-        assertTrue("the orbit moves while it connects", screen.isOrbitMoving());
+        assertTrue("the ring turns while it connects", screen.isRingTurning());
 
         screen.setStage("Starting");
         ShadowLooper.idleMainLooper();
@@ -61,7 +61,7 @@ public class ConnectingScreenTest {
         screen.dismiss();
         ShadowLooper.idleMainLooper();
         assertFalse("the window is removed, not hidden, so the stream has nothing over it", dialog.isShowing());
-        assertFalse(screen.isOrbitMoving());
+        assertFalse(screen.isRingTurning());
         assertEquals(0, cancelled.get());
         controller.pause().stop().destroy();
     }
@@ -155,7 +155,7 @@ public class ConnectingScreenTest {
         assertEquals("the app's real message, unshortened", message, text(dialog, R.id.conn_error_message));
         assertEquals("Racing Game, Living-room PC", text(dialog, R.id.conn_error_what));
         assertEquals(View.GONE, dialog.findViewById(R.id.conn_cancel).getVisibility());
-        assertFalse("nothing is under way", screen.isOrbitMoving());
+        assertFalse("nothing is under way", screen.isRingTurning());
         assertEquals(dialog.getContext().getString(R.string.pair_try_again), text(dialog, R.id.conn_retry));
         assertEquals("Test the network", text(dialog, R.id.conn_test));
 
@@ -259,5 +259,79 @@ public class ConnectingScreenTest {
         ShadowLooper.idleMainLooper();
         assertEquals(1, back.get());
         controller.pause().stop().destroy();
+    }
+
+    private static void setTouchMode(boolean inTouchMode) throws Exception {
+        java.lang.reflect.Method method = org.robolectric.shadows.ShadowWindowManagerGlobal.class.getDeclaredMethod("setInTouchMode", boolean.class);
+        method.setAccessible(true);
+        method.invoke(null, inTouchMode);
+    }
+
+    @Test
+    public void firstButtonAPressInTouchModeActivatesShowPcScreenAndGuideOpensMenu() throws Exception {
+        setTouchMode(true);
+        try {
+            InputSource.remember(InputSource.NONE);
+            ActivityController<Stream> controller = Robolectric.buildActivity(Stream.class).setup();
+            AtomicInteger cancelled = new AtomicInteger();
+            AtomicInteger shown = new AtomicInteger();
+            AtomicInteger menu = new AtomicInteger();
+            ConnectingScreen screen = ConnectingScreen.show(controller.get(), "Racing Game", "PC", "Starting", null, cancelled::incrementAndGet);
+            screen.showCurtain("Starting", null, null, shown::incrementAndGet);
+            screen.setOnMenuListener(menu::incrementAndGet);
+            android.app.Dialog dialog = screen.dialog();
+            ShadowLooper.idleMainLooper();
+            assertNull("touch launch leaves focus unset until controller presses A", dialog.getCurrentFocus());
+
+            dialog.dispatchKeyEvent(new android.view.KeyEvent(0, 0, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_A, 0, 0, 1, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+            dialog.dispatchKeyEvent(new android.view.KeyEvent(0, 10, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BUTTON_A, 0, 0, 1, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+            ShadowLooper.idleMainLooper();
+            assertEquals("first A press in touch mode activates Show PC screen", 1, shown.get());
+
+            dialog.dispatchKeyEvent(new android.view.KeyEvent(0, 20, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_MODE, 0, 0, 1, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+            dialog.dispatchKeyEvent(new android.view.KeyEvent(0, 30, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BUTTON_MODE, 0, 0, 1, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+            ShadowLooper.idleMainLooper();
+            assertEquals("Guide opens Control Center over Launch Curtain", 1, menu.get());
+            controller.pause().stop().destroy();
+        } finally {
+            setTouchMode(false);
+        }
+    }
+
+    /** nightjar#7: Cancel button's focus ring/halo must not be clipped by its parent containers in portrait or TV landscape. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port-xxhdpi")
+    public void cancelButtonContainersDisableClippingInPortrait() {
+        assertCancelAncestorsUnclipped();
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void cancelButtonContainersDisableClippingOnTvLandscape() {
+        assertCancelAncestorsUnclipped();
+    }
+
+    private void assertCancelAncestorsUnclipped() {
+        ActivityController<Stream> controller = Robolectric.buildActivity(Stream.class).setup();
+        try {
+            ConnectingScreen screen = ConnectingScreen.show(controller.get(), "Racing Game", "PC", "Connecting", null, () -> { });
+            android.app.Dialog dialog = screen.dialog();
+            ShadowLooper.idleMainLooper();
+            View cancel = dialog.findViewById(R.id.conn_cancel);
+            View host = dialog.findViewById(R.id.conn_host);
+            assertNotNull(cancel);
+            assertNotNull(host);
+            android.view.ViewParent parent = cancel.getParent();
+            while (parent instanceof android.view.ViewGroup) {
+                android.view.ViewGroup group = (android.view.ViewGroup) parent;
+                assertFalse(group.getClass().getSimpleName() + " must not clip children", group.getClipChildren());
+                assertFalse(group.getClass().getSimpleName() + " must not clip to padding", group.getClipToPadding());
+                if (group == host) break;
+                parent = group.getParent();
+            }
+            screen.dismiss();
+        } finally {
+            controller.pause().stop().destroy();
+        }
     }
 }

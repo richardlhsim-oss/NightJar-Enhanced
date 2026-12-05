@@ -3,54 +3,14 @@
 //! no peer list or addresses. Gate on `Feature::NetworkPath`.
 
 use super::{Error, Feature, HostApiError, HostCapabilities, HostClient};
-use serde_json::Value;
 use std::time::Duration;
 
-/// The largest reply read.
-pub const MAX_NETWORK_PATH_BYTES: usize = 512;
-/// The whole request, connect included, as Android's call timeout.
-const CALL_TIMEOUT: Duration = Duration::from_secs(4);
+pub use nightjar_policy::http::{NetworkPath, MAX_NETWORK_PATH_BYTES};
 
-/// How this client reaches the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NetworkPath {
-    Direct,
-    /// Through a relay server (Tailscale DERP and the like).
-    Relay,
-    /// Through another peer of the overlay network.
-    PeerRelay,
-    /// A category this client does not know yet.
-    Unknown,
-}
+const CALL_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn invalid() -> HostApiError {
     HostApiError::Host(Error::Malformed("Invalid route response".into()))
-}
-
-impl NetworkPath {
-    /// A reply body. A version other than 1 is [`HostApiError::UnsupportedVersion`].
-    pub fn parse(json: &str) -> Result<Self, HostApiError> {
-        if json.len() > MAX_NETWORK_PATH_BYTES {
-            return Err(invalid());
-        }
-        let root: Value = serde_json::from_str(json).map_err(|_| invalid())?;
-        let root = root.as_object().ok_or_else(invalid)?;
-        // Any number equal to 1, as org.json compares it; "1" as a string is not a version.
-        let version = root
-            .get("version")
-            .and_then(Value::as_f64)
-            .ok_or_else(invalid)?;
-        if version != 1.0 {
-            return Err(HostApiError::UnsupportedVersion);
-        }
-        // org.json reads any present value as a string: only the known names map to a route.
-        Ok(match root.get("kind").ok_or_else(invalid)?.as_str() {
-            Some("direct") => NetworkPath::Direct,
-            Some("relay") => NetworkPath::Relay,
-            Some("peer_relay") => NetworkPath::PeerRelay,
-            _ => NetworkPath::Unknown,
-        })
-    }
 }
 
 impl HostClient {
@@ -125,7 +85,7 @@ mod tests {
         let client = HostClient::new("127.0.0.1", 1, identity)
             .unwrap()
             .with_https_port(1);
-        client.pin(Some(client.identity().certificate_der().to_vec()));
+        client.pin(Some(client.identity().unwrap().certificate_der().to_vec()));
         let without = ServerInfo::parse(
             &RUBYLIGHT.replace("<NetworkPathVersion>1</NetworkPathVersion>", ""),
             47989,

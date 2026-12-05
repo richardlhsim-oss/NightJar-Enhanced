@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">手柄按键</string>
-    <string name="controller_mapping_summary">为每种手柄型号重新映射按键</string>
+    <string name="controller_mapping_title">按键重映射</string>
+    <string name="controller_mapping_summary">重新映射按键和摇杆，或在游戏显示错误的按键图标时更改上报给电脑的手柄类型。</string>
     <string name="controller_mapping_intro">点按“映射按键”，然后按下要重新映射的手柄按键。\n更改将在下次串流时生效。</string>
     <string name="controller_mapping_waiting">请连接手柄，然后点按“映射按键”。</string>
     <string name="controller_mapping_unnamed">手柄</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">连接为</string>
     <string name="controller_connect_as_automatic">自动</string>
     <string name="controller_connect_as_xbox_summary">Xbox（无体感和触摸板）</string>
-    <string name="pc_tap_to_pair">%1$s\n点按即可配对</string>
+    <string name="controller_button_scan">额外按键 %1$s</string>
 </resources>

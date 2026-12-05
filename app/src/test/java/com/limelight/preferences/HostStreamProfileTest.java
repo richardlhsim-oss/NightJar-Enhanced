@@ -24,6 +24,31 @@ public class HostStreamProfileTest {
         assertEquals(Integer.valueOf(70), upscaled.upscalingSharpness);
     }
 
+    /** A layer's Variable refresh rate is a single switch; legacy real_vrr keys are ignored cleanly. */
+    @Test
+    public void aLayersVariableRefreshRateIsASingleBooleanAndIgnoresLegacyRealVrr() {
+        HostStreamProfile own = new HostStreamProfile();
+        own.vrr = true;
+        assertEquals("v2;vrr=true", own.serialize());
+        HostStreamProfile read = HostStreamProfile.deserialize(own.serialize());
+        assertEquals(Boolean.TRUE, read.vrr);
+        assertEquals("one value", 1, read.count());
+
+        own.vrr = false;
+        assertEquals("v2;vrr=false", own.serialize());
+        own.vrr = null;
+        assertTrue(own.isEmpty());
+
+        // Legacy serialized profiles carrying real_vrr deserialize cleanly.
+        HostStreamProfile legacyFastest = HostStreamProfile.deserialize("v2;vrr=true;real_vrr=false");
+        assertEquals(Boolean.TRUE, legacyFastest.vrr);
+        HostStreamProfile merged = new HostStreamProfile();
+        merged.take(HostStreamProfile.Field.VRR, legacyFastest);
+        assertEquals(Boolean.TRUE, merged.vrr);
+
+        assertTrue(HostStreamProfile.deserialize("v2;real_vrr=false").isEmpty());
+    }
+
     @Test
     public void invalidUpscalingProfilesAreRejected() {
         String prefix = "1280,720,6000,10000,100,AUTO,false,false,false,false,";
@@ -55,6 +80,10 @@ public class HostStreamProfileTest {
         HostStreamProfile.deserialize("v2;upscaling=SGSR1:30").applyTo(config);
         assertEquals(UpscalingPolicy.Mode.SGSR1, config.upscalingMode);
         assertEquals(30, config.upscalingSharpness);
+        // The removed Temporal choice reads as SGSR.
+        HostStreamProfile.deserialize("v2;upscaling=SGSR2:40").applyTo(config);
+        assertEquals(UpscalingPolicy.Mode.SGSR1, config.upscalingMode);
+        assertEquals(40, config.upscalingSharpness);
     }
 
     @Test
@@ -98,7 +127,6 @@ public class HostStreamProfileTest {
         HostStreamProfile restored = HostStreamProfile.deserialize(profile.serialize());
         assertEquals(profile.serialize(), restored.serialize());
         PreferenceConfiguration config = new PreferenceConfiguration();
-        config.useTextureView = true;
         config.vrr = true;
         config.resolutionFollowsScreen = true;
         restored.applyTo(config);
@@ -117,16 +145,13 @@ public class HostStreamProfileTest {
         assertFalse(config.vrr);
         assertEquals(UpscalingPolicy.Mode.SGSR1, config.upscalingMode);
         assertEquals(30, config.upscalingSharpness);
-        assertFalse(config.useTextureView);
     }
 
     @Test
     public void ownSwitchesCanTurnGlobalOnesOff() {
         PreferenceConfiguration config = new PreferenceConfiguration();
-        config.useTextureView = true;
         config.virtualDisplay = config.enableHdr = config.fullRange = config.enableYuv444 = config.vrr = true;
         HostStreamProfile.deserialize("v2;virtual=false;hdr=false;full_range=false;yuv444=false;vrr=false").applyTo(config);
-        assertTrue(config.useTextureView);
         assertFalse(config.virtualDisplay);
         assertFalse(config.enableHdr);
         assertFalse(config.fullRange);
@@ -184,9 +209,10 @@ public class HostStreamProfileTest {
         assertEquals(10500, HostStreamProfile.parseBitrateMbps("10,5"));
         assertEquals(500, HostStreamProfile.parseBitrateMbps(" 0.5 "));
         assertEquals(1600000, HostStreamProfile.parseBitrateMbps("1600"));
+        assertEquals(8000000, HostStreamProfile.parseBitrateMbps("8000"));
         assertEquals("10", HostStreamProfile.formatBitrateMbps(10000));
         assertEquals("12.345", HostStreamProfile.formatBitrateMbps(12345));
-        for (String value : new String[] {"0.4", "2000.001", "1.0005", "NaN", ""}) {
+        for (String value : new String[] {"0.4", "8000.001", "1.0005", "NaN", ""}) {
             assertThrows(value, IllegalArgumentException.class, () -> HostStreamProfile.parseBitrateMbps(value));
         }
     }
@@ -205,10 +231,12 @@ public class HostStreamProfileTest {
                 "0,720,6000,10000,100,AUTO,false,false,false,false",
                 "1280,16385,6000,10000,100,AUTO,false,false,false,false",
                 "1280,720,6000,499,100,AUTO,false,false,false,false",
-                "1280,720,6000,2000001,100,AUTO,false,false,false,false",
+                "1280,720,6000,8000001,100,AUTO,false,false,false,false",
+                "v2;bitrate=8000001",
                 "1280,720,6000,10000,201,AUTO,false,false,false,false"}) {
             assertThrows(IllegalArgumentException.class, () -> HostStreamProfile.deserialize(value));
         }
+        assertEquals(Integer.valueOf(8000000), HostStreamProfile.deserialize("v2;bitrate=8000000").bitrate);
     }
 
     @Test
@@ -285,10 +313,27 @@ public class HostStreamProfileTest {
     }
 
     @Test
+    public void aPcsImageEnhancementChoicesRoundTripAndOverrideTheAppSetting() {
+        HostStreamProfile profile = HostStreamProfile.deserialize("v2;rtx_hdr=true;rtx_video=false");
+        assertEquals(Boolean.TRUE, profile.rtxHdr);
+        assertEquals(Boolean.FALSE, profile.rtxVideo);
+        assertEquals("v2;rtx_hdr=true;rtx_video=false", profile.serialize());
+        PreferenceConfiguration config = new PreferenceConfiguration();
+        assertNull(config.rtxHdr);
+        assertNull(config.rtxVideo);
+        profile.applyTo(config);
+        assertEquals(Boolean.TRUE, config.rtxHdr);
+        assertEquals(Boolean.FALSE, config.rtxVideo);
+        // Unset, they follow the PC's app setting.
+        assertTrue(HostStreamProfile.deserialize("v2").isEmpty());
+        assertFalse(HostStreamProfile.deserialize("v2;rtx_video=true").isEmpty());
+    }
+
+    @Test
     public void everyFieldCanBeCopiedAloneAndFallsThroughWhenUnset() {
         HostStreamProfile full = HostStreamProfile.deserialize("v2;res=1920x1080;refresh=6000;bitrate=20000;" +
                 "scale=150;dpi=175;codec=FORCE_AV1;virtual=true;hdr=true;full_range=true;yuv444=true;vrr=false;" +
-                "upscaling=FSR1;sharpness=60;pacing=balanced");
+                "upscaling=FSR1;sharpness=60;pacing=balanced;rtx_hdr=true;rtx_video=false;hdr_format=hdr10;host_audio=true");
         assertEquals(HostStreamProfile.Field.values().length, full.count());
         HostStreamProfile copy = new HostStreamProfile();
         for (HostStreamProfile.Field field : HostStreamProfile.Field.values()) {
@@ -302,5 +347,68 @@ public class HostStreamProfileTest {
             copy.take(field, new HostStreamProfile());
         }
         assertTrue(copy.isEmpty());
+    }
+
+    @Test
+    public void lenientDeserializeKeepsValidFieldsAndSkipsUnknownOrCorruptTokens() {
+        HostStreamProfile profile = HostStreamProfile.deserializeLenient(
+                "v2;bitrate=30000;res=99999x1;hdr=maybe;fps=bad;unknown_key=value;yuv444=true");
+        assertEquals(Integer.valueOf(30000), profile.bitrate);
+        assertEquals(Boolean.TRUE, profile.yuv444);
+        assertNull(profile.hdr);
+        assertNull(profile.width);
+    }
+
+    @Test
+    public void clearVideoCrashFieldsClearsHdrChromaAndScaleWhileKeepingAudioOrBitrate() {
+        HostStreamProfile profile = HostStreamProfile.deserialize(
+                "v2;bitrate=40000;hdr=true;yuv444=true;full_range=true;codec=FORCE_AV1;scale=125;"
+                        + "vrr=true;real_vrr=true;upscaling=FSR1;sharpness=70;pacing=balanced;"
+                        + "host_times=true;newest=false;virtual=true;host_audio=true");
+        assertTrue(profile.clearVideoCrashFields());
+        assertNull(profile.hdr);
+        assertNull(profile.yuv444);
+        assertNull(profile.fullRange);
+        assertNull(profile.codec);
+        assertNull(profile.vrr);
+        assertNull(profile.upscalingMode);
+        assertNull(profile.upscalingSharpness);
+        assertNull(profile.pacing);
+        assertEquals(Integer.valueOf(40000), profile.bitrate);
+        assertEquals(Integer.valueOf(125), profile.renderScale);
+        assertEquals(Boolean.TRUE, profile.virtualDisplay);
+        assertEquals(Boolean.TRUE, profile.playHostAudio);
+        assertFalse(profile.clearVideoCrashFields());
+    }
+
+    @Test
+    public void playHostAudioOverridesRoundTripAndFollowLayers() {
+        HostStreamProfile own = new HostStreamProfile();
+        own.playHostAudio = true;
+        assertFalse(own.isEmpty());
+        assertTrue(own.has(HostStreamProfile.Field.PLAY_HOST_AUDIO));
+        assertEquals(1, own.count());
+        assertEquals("v2;host_audio=true", own.serialize());
+
+        HostStreamProfile restored = HostStreamProfile.deserialize(own.serialize());
+        assertEquals(Boolean.TRUE, restored.playHostAudio);
+        PreferenceConfiguration config = new PreferenceConfiguration();
+        config.playHostAudio = false;
+        restored.applyTo(config);
+        assertTrue(config.playHostAudio);
+
+        HostStreamProfile off = HostStreamProfile.deserialize("v2;host_audio=false");
+        off.applyTo(config);
+        assertFalse(config.playHostAudio);
+
+        HostStreamProfile merged = new HostStreamProfile();
+        merged.take(HostStreamProfile.Field.PLAY_HOST_AUDIO, restored);
+        assertEquals(Boolean.TRUE, merged.playHostAudio);
+
+        PreferenceConfiguration global = new PreferenceConfiguration();
+        global.playHostAudio = true;
+        restored.keepOnlyDifferencesFrom(global);
+        assertNull(restored.playHostAudio);
+        assertTrue(restored.isEmpty());
     }
 }

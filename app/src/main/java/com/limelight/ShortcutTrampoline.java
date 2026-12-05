@@ -12,10 +12,13 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 
+import androidx.appcompat.app.AlertDialog;
+
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.computers.HostCapabilityCache;
+import com.limelight.console.HomeSettings;
 import com.limelight.console.HostWaker;
 import com.limelight.pin.PinGate;
 import com.limelight.pin.PinLockActivity;
@@ -30,8 +33,11 @@ import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.FrontendEntry;
 import com.limelight.utils.LaunchSource;
+import com.limelight.ui.NavigationDialogBuilder;
 import com.limelight.utils.ServerHelper;
+import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
+import com.limelight.utils.TvChannelHelper;
 import com.limelight.utils.UiHelper;
 
 import org.xmlpull.v1.XmlPullParserException;
@@ -51,6 +57,7 @@ public class ShortcutTrampoline extends Activity {
     // A shortcut's or frontend's start, and the app that sent it: the stream logs it.
     private String launchSource = LaunchSource.SHORTCUT;
     private NvApp app;
+    private String appArtKey;
     private ArrayList<Intent> intentStack = new ArrayList<>();
 
     private ComputerDetails computer;
@@ -60,11 +67,14 @@ public class ShortcutTrampoline extends Activity {
     // The wait ran out or no packet went out: the PC is not woken again.
     private volatile boolean wakeEnded;
     private SpinnerDialog blockingLoadSpinner;
+    /** What a shortcut whose PC or game is gone says, while it shows. */
+    private AlertDialog outdated;
 
     private volatile ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean managerServiceBound;
     private Thread serviceWaitThread;
     private volatile boolean stopped;
+    private boolean handled;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -93,10 +103,7 @@ public class ShortcutTrampoline extends Activity {
                             if (stopped || isFinishing() || isDestroyed()) {
                                 return;
                             }
-                            Dialog.displayDialog(ShortcutTrampoline.this,
-                                    getResources().getString(R.string.conn_error_title),
-                                    getResources().getString(R.string.scut_pc_not_found),
-                                    true);
+                            pcGone();
                             if (blockingLoadSpinner != null) {
                                 blockingLoadSpinner.dismiss();
                                 blockingLoadSpinner = null;
@@ -209,15 +216,28 @@ public class ShortcutTrampoline extends Activity {
             blockingLoadSpinner.dismiss();
             blockingLoadSpinner = null;
         }
+        if (handled) {
+            return;
+        }
         if (stopped || managerBinder == null || isFinishing() || isDestroyed()) {
             finish();
             return;
         }
+        handled = true;
         Dialog.displayDialog(this, getString(R.string.conn_error_title), message, true);
         managerBinder.stopPolling();
         unbindService(serviceConnection);
         managerServiceBound = false;
         managerBinder = null;
+    }
+
+    private Intent createGameStartIntent(ComputerDetails details) {
+        Intent startIntent = ServerHelper.createStartIntent(ShortcutTrampoline.this, app, details,
+                managerBinder, launchSource);
+        if (appArtKey != null && !appArtKey.isEmpty()) {
+            startIntent.putExtra(Game.EXTRA_APP_ART_KEY, appArtKey);
+        }
+        return startIntent;
     }
 
     /** Launches, or says why not, once the PC answered or the wait for it is over; then lets go of the manager. */
@@ -231,12 +251,17 @@ public class ShortcutTrampoline extends Activity {
             blockingLoadSpinner = null;
         }
 
+        if (handled) {
+            return;
+        }
+
         // If the managerBinder was destroyed before this callback,
         // just finish the activity.
         if (stopped || managerBinder == null || isFinishing() || isDestroyed()) {
             finish();
             return;
         }
+        handled = true;
 
         if (details.state == ComputerDetails.State.ONLINE && details.pairState == PairingManager.PairState.PAIRED) {
 
@@ -245,8 +270,7 @@ public class ShortcutTrampoline extends Activity {
                 if (details.runningGameId == 0 || app.getControl() != NvApp.Control.NONE ||
                         details.caps.has(HostCapabilities.Feature.HOST_CONFIRMS_REPLACEMENT) ||
                         app.matchesRunningApp(details.runningGameId, details.runningGameUuid)) {
-                    intentStack.add(ServerHelper.createStartIntent(ShortcutTrampoline.this, app, details, managerBinder,
-                            launchSource));
+                    intentStack.add(createGameStartIntent(details));
 
                     // Close this activity
                     finish();
@@ -256,8 +280,7 @@ public class ShortcutTrampoline extends Activity {
                 } else {
                     // Create the start intent immediately, so we can safely unbind the managerBinder
                     // below before we return.
-                    final Intent startIntent = ServerHelper.createStartIntent(ShortcutTrampoline.this, app, details,
-                            managerBinder, launchSource);
+                    final Intent startIntent = createGameStartIntent(details);
 
                     UiHelper.displayQuitConfirmationDialog(ShortcutTrampoline.this, new Runnable() {
                         @Override
@@ -314,11 +337,8 @@ public class ShortcutTrampoline extends Activity {
                     getResources().getString(R.string.error_pc_offline),
                     true);
         } else if (details.pairState != PairingManager.PairState.PAIRED) {
-            // Computer not paired - display an error dialog
-            Dialog.displayDialog(ShortcutTrampoline.this,
-                    getResources().getString(R.string.conn_error_title),
-                    getResources().getString(R.string.scut_not_paired),
-                    true);
+            // Computer not paired: pairing again from the list of PCs makes the shortcut work again
+            showOutdated(getString(R.string.scut_pc_unpaired), R.string.console_empty_open_hosts, pcList());
         }
 
         // We don't want any more callbacks from now on, so go ahead
@@ -331,13 +351,67 @@ public class ShortcutTrampoline extends Activity {
         }
     }
 
+    /** The PC is not saved any more: the app's own shortcuts to it are disabled, as removing the PC does. */
+    private void pcGone() {
+        if (uuidString != null && !uuidString.isEmpty()) {
+            ComputerDetails gone = new ComputerDetails();
+            gone.uuid = uuidString;
+            try {
+                new ShortcutHelper(this).disableComputerShortcut(gone, getString(R.string.scut_deleted_pc));
+            } catch (RuntimeException e) {
+                // A convenience: the system's shortcut service failing must not hide what happened.
+                LimeLog.warning("Could not disable the shortcuts of a removed PC: " + e);
+            }
+        }
+        showOutdated(getString(R.string.scut_pc_gone), R.string.console_empty_open_hosts, pcList());
+    }
+
+    /** The game is not among the PC's games this device knows: the PC's library shows what it has now. */
+    private void gameGone() {
+        Intent games = new Intent(this, AppView.class)
+                .putExtra(AppView.UUID_EXTRA, uuidString)
+                .putExtra(AppView.NAME_EXTRA, getIntent().getStringExtra(AppView.NAME_EXTRA));
+        showOutdated(getString(R.string.scut_game_gone), R.string.library_open, new Intent[]{pcList()[0], games});
+    }
+
+    /** The shortcut names no PC or game in a form this app reads. */
+    private void showUnreadable() {
+        showOutdated(getString(R.string.scut_unreadable), R.string.console_empty_open_hosts, pcList());
+    }
+
+    /** The list of PCs as the task's root, as a shortcut that opens a PC's games puts it under them. */
+    private Intent[] pcList() {
+        Intent pcs = HomeSettings.pcList(this);
+        pcs.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_NEW_TASK);
+        return new Intent[]{pcs};
+    }
+
+    /**
+     * A shortcut or frontend entry that no longer leads anywhere: says what is gone and offers the next step this
+     * app can take, then closes.
+     */
+    private void showOutdated(String message, int action, Intent[] next) {
+        if (blockingLoadSpinner != null) {
+            blockingLoadSpinner.dismiss();
+            blockingLoadSpinner = null;
+        }
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        // The button's start runs before the dismissal that closes this screen.
+        outdated = new NavigationDialogBuilder(this)
+                .setTitle(R.string.scut_outdated_title)
+                .setMessage(message)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(action, (dialog, which) -> startActivities(next))
+                .setOnDismissListener(dialog -> finish())
+                .show();
+    }
+
     protected boolean validateInput(String uuidString, String appIdString, String nameString) {
         // Validate PC UUID/Name
         if (uuidString == null && nameString == null) {
-            Dialog.displayDialog(ShortcutTrampoline.this,
-                    getResources().getString(R.string.conn_error_title),
-                    getResources().getString(R.string.scut_invalid_uuid),
-                    true);
+            showUnreadable();
             return false;
         }
 
@@ -345,19 +419,13 @@ public class ShortcutTrampoline extends Activity {
             try {
                 UUID.fromString(uuidString);
             } catch (IllegalArgumentException ex) {
-                Dialog.displayDialog(ShortcutTrampoline.this,
-                        getResources().getString(R.string.conn_error_title),
-                        getResources().getString(R.string.scut_invalid_uuid),
-                        true);
+                showUnreadable();
                 return false;
             }
         } else {
             // UUID is null, so fallback to Name
             if (nameString == null || nameString.isEmpty()) {
-                Dialog.displayDialog(ShortcutTrampoline.this,
-                        getResources().getString(R.string.conn_error_title),
-                        getResources().getString(R.string.scut_invalid_uuid),
-                        true);
+                showUnreadable();
                 return false;
             }
         }
@@ -367,10 +435,7 @@ public class ShortcutTrampoline extends Activity {
             try {
                 Integer.parseInt(appIdString);
             } catch (NumberFormatException ex) {
-                Dialog.displayDialog(ShortcutTrampoline.this,
-                        getResources().getString(R.string.conn_error_title),
-                        getResources().getString(R.string.scut_invalid_app_id),
-                        true);
+                showUnreadable();
                 return false;
             }
         }
@@ -386,8 +451,7 @@ public class ShortcutTrampoline extends Activity {
 
         // Beacon, ES-DE, Daijisho and other frontends hand us a game entry file instead of extras
         boolean frontend = Intent.ACTION_VIEW.equals(getIntent().getAction()) && getIntent().getData() != null;
-        Uri referrer = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP_MR1 ?
-                getReferrer() : null;
+        Uri referrer = getReferrer();
         launchSource = LaunchSource.external(frontend, referrer != null ? referrer.getHost() : null);
         if (frontend) {
             Intent entryIntent = readFrontendEntry(getIntent().getData());
@@ -411,6 +475,9 @@ public class ShortcutTrampoline extends Activity {
             return;
         }
 
+        int fallbackAppId = (appIdString != null && !appIdString.isEmpty()) ? Integer.parseInt(appIdString) : 0;
+        String incomingArtKey = getIntent().getStringExtra(Game.EXTRA_APP_ART_KEY);
+
         if (uuidString == null || uuidString.isEmpty()) {
             // Use nameString to find the corresponding UUID
             ComputerDetails _computer;
@@ -422,10 +489,7 @@ public class ShortcutTrampoline extends Activity {
             }
 
             if (_computer == null) {
-                Dialog.displayDialog(ShortcutTrampoline.this,
-                        getResources().getString(R.string.conn_error_title),
-                        getResources().getString(R.string.scut_pc_not_found),
-                        true);
+                pcGone();
                 return;
             }
 
@@ -465,10 +529,7 @@ public class ShortcutTrampoline extends Activity {
                 String rawAppList = CacheHelper.readInputStreamToString(CacheHelper.openCacheFileForInput(getCacheDir(), "applist", uuidString));
 
                 if (rawAppList.isEmpty()) {
-                    Dialog.displayDialog(ShortcutTrampoline.this,
-                            getResources().getString(R.string.conn_error_title),
-                            getResources().getString(R.string.scut_invalid_app_id),
-                            true);
+                    gameGone();
                     return;
                 }
                 List<NvApp> applist = NvHTTP.getAppListByReader(new StringReader(rawAppList),
@@ -481,10 +542,7 @@ public class ShortcutTrampoline extends Activity {
                     }
                 }
                 if (app == null || app.getAppId() < 0) {
-                    Dialog.displayDialog(ShortcutTrampoline.this,
-                            getResources().getString(R.string.conn_error_title),
-                            getResources().getString(R.string.scut_invalid_app_id),
-                            true);
+                    gameGone();
                     return;
                 }
                 app.setHdrSupported(getIntent().getBooleanExtra(Game.EXTRA_APP_HDR, app.isHdrSupported()));
@@ -493,11 +551,16 @@ public class ShortcutTrampoline extends Activity {
                         .putExtra(Game.EXTRA_APP_UUID, app.getAppUuid())
                         .putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported()));
             } catch (IOException | XmlPullParserException e) {
-                Dialog.displayDialog(ShortcutTrampoline.this,
-                        getResources().getString(R.string.conn_error_title),
-                        getResources().getString(R.string.scut_invalid_app_id),
-                        true);
+                // No readable list of the PC's games: its library loads it again.
+                gameGone();
                 return;
+            }
+        }
+
+        if (app != null) {
+            appArtKey = TvChannelHelper.resolveShortcutArtKey(this, uuidString, app, fallbackAppId, incomingArtKey);
+            if (appArtKey != null && !appArtKey.isEmpty()) {
+                setIntent(new Intent(getIntent()).putExtra(Game.EXTRA_APP_ART_KEY, appArtKey));
             }
         }
 
@@ -526,7 +589,7 @@ public class ShortcutTrampoline extends Activity {
         } catch (IOException | SecurityException e) {
             LimeLog.warning("Unreadable frontend entry: " + e.getMessage());
             Dialog.displayDialog(this,
-                    getResources().getString(R.string.conn_error_title),
+                    getString(R.string.scut_outdated_title),
                     getString(R.string.scut_invalid_entry, getString(R.string.app_name)),
                     true);
             return null;
@@ -585,6 +648,10 @@ public class ShortcutTrampoline extends Activity {
         }
 
         Dialog.closeDialogs(ShortcutTrampoline.this);
+        if (outdated != null) {
+            outdated.dismiss();
+            outdated = null;
+        }
 
         if (managerBinder != null) {
             managerBinder.stopPolling();

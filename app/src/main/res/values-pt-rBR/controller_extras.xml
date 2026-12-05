@@ -1,23 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Controller and keyboard options -->
-    <string name="title_checkbox_disable_rumble">Desativar vibração</string>
-    <string name="summary_checkbox_disable_rumble">Interrompe toda vibração que um jogo pede: vibração do controle e dos gatilhos, háptico do DualSense via USB e a vibração deste dispositivo no lugar do controle.</string>
-    <string name="title_checkbox_mouse_emulation_fixed_step">Movimento do mouse em passos fixos</string>
-    <string name="summary_checkbox_mouse_emulation_fixed_step">No modo mouse do controle, segure X enquanto move o analógico para mover o ponteiro um número fixo de pixels por vez. Pressione Y para dobrar o passo, de 1 até 128 pixels e depois de volta a 1.</string>
+    <string name="title_checkbox_mouse_emulation_fixed_step">Mouse por passos no controle</string>
+    <string name="summary_checkbox_mouse_emulation_fixed_step">No modo mouse do controle, segure X para mover o cursor em passos fixos de pixels em alvos pequenos. Aperte Y para alternar o passo (1-128 px).</string>
     <string name="stream_mouse_step">Passo do mouse: %1$d px</string>
     <string name="title_checkbox_capture_system_keys">Enviar teclas do sistema</string>
-    <string name="summary_checkbox_capture_system_keys">Esc, Alt+Tab, a tecla Windows e similares vão para o PC enquanto a entrada está capturada, assim como a tecla Voltar que muitos teclados para Android têm no lugar do Esc. O Android só libera Alt+Tab e a tecla Windows a partir do Android 16 QPR2 (dezembro de 2025) e em muitos aparelhos Samsung; nos demais, ele as mantém. Início, liga/desliga e volume ficam sempre com o Android. Abra o menu do stream com seu atalho ou o gesto ou botão Voltar do Android. Vale no próximo stream.</string>
     <string name="title_checkbox_back_as_meta">Voltar do teclado envia a tecla Windows</string>
-    <string name="summary_checkbox_back_as_meta">A tecla Voltar de um teclado físico envia a tecla Windows (Command no Mac). Abra o menu da transmissão com seu atalho, o gesto ou botão Voltar do Android ou a combinação de botões do controle.</string>
-    <string name="title_checkbox_right_alt_as_meta">Alt direito como Command</string>
-    <string name="summary_checkbox_right_alt_as_meta">O Alt direito envia a tecla Windows, que o Mac usa como Command, então Alt direito+C copia. O Alt esquerdo não muda. Deixe desativado se você digita caracteres com AltGr.</string>
-    <string name="title_checkbox_keyboard_follows_text_fields">Teclado acompanha campos de texto</string>
-    <string name="summary_checkbox_keyboard_follows_text_fields">O teclado na tela abre quando um campo de texto do stream recebe o foco, ajustado a ele: números para um campo numérico, sem sugestões para uma senha. Ele fecha de novo quando o campo perde o foco. Com um teclado físico conectado, você continua digitando nele.</string>
+    <string name="summary_checkbox_back_as_meta">Mapeia a tecla Voltar de um teclado físico para a tecla Windows em vez de Esc. O gesto Voltar do Android e o atalho da Central de controle continuam funcionando.</string>
+    <string name="title_checkbox_right_alt_as_meta">Alt direito como tecla Windows</string>
+    <string name="summary_checkbox_right_alt_as_meta">Mapeia Alt direito para a tecla Windows/Command. Deixe desativado se precisar de AltGr para digitar caracteres especiais.</string>
+    <string name="title_checkbox_keyboard_follows_text_fields">Abrir teclado automaticamente em campos de texto</string>
+    <string name="summary_checkbox_keyboard_follows_text_fields">Abre automaticamente o teclado virtual quando um campo de texto recebe foco no PC e o fecha depois. Requer suporte do PC.</string>
 
     <!-- Controller test page -->
     <string name="controller_test_title">Teste do controle</string>
-    <string name="controller_test_summary">Verifique botões, analógicos, gatilhos, vibração, luzes e movimento</string>
+    <string name="controller_test_summary">Teste em tempo real botões, analógicos, gatilhos, vibração, luzes e sensores de movimento.</string>
     <string name="controller_test_open">Testar controle</string>
     <string name="controller_test_hint">Pressione botões e mova os analógicos. O direcional e o A também navegam por esta página; segure B ou Back por um segundo para sair.</string>
     <string name="controller_test_waiting">Conecte um controle e pressione qualquer botão.</string>
@@ -55,6 +52,8 @@
 
     <!-- USB Switch Pro driver -->
     <string name="title_usb_switch_pro">Driver USB do Switch Pro</string>
-    <string name="summary_usb_switch_pro">Lê diretamente um Nintendo Switch Pro Controller conectado por cabo, com sensores de movimento, vibração, Home e Capture.</string>
+    <string name="summary_usb_switch_pro">Usa o driver USB do Nightjar para giroscópio, vibração e botões Home e Capture no Switch Pro com fio. Bluetooth usa a entrada padrão do Android.</string>
     <string name="usb_switch_pro_denied">Sem acesso USB; o Switch Pro Controller continua usando a entrada do Android.\nReconecte o cabo para tentar novamente.</string>
+    <string name="title_seekbar_mouse_emulation_sensitivity">Sensibilidade do mouse do controle</string>
+    <string name="summary_seekbar_mouse_emulation_sensitivity">Velocidade do cursor no modo mouse do controle. Valores menores facilitam a mira fina.</string>
 </resources>

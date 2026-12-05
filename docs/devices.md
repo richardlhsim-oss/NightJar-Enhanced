@@ -1,6 +1,6 @@
 # Device results
 
-[Documentation](index.md)
+[Nightjar docs](index.md) › [Reference](index.md#reference)
 
 Decode time varies widely between Android chipsets. Snapdragon devices are well measured; MediaTek Dimensity, Samsung Exynos, Google Tensor and the Amlogic, MediaTek and Pentonic chips in TV boxes and TVs much less so. This page describes how to measure a device with Nightjar's built-in tools, how to read the results and how to submit them. Per-chip decoder changes are made only on the basis of these measurements.
 
@@ -14,6 +14,8 @@ Neither tool needs a PC.
 2. **Latency benchmark.** Open **Settings → Advanced → Latency benchmark** and tap **Start 10-second test**. Touch the screen, move a mouse or press controller buttons during the test so that it also collects input samples. Close other apps and keep the device plugged in; power saving changes the timing.
 3. Tap **Share results** on the same screen. Nightjar shows the exact text it would share and offers **Copy**, **Share** (Android's share sheet) and **Open report form**, which copies the text and opens the public GitHub form for device results.
 
+On Nightjar Desktop, **Copy results** on the same page puts the text on the clipboard. A session with no clipboard (a tty, with no desktop) writes it to `device-results.json` in Nightjar's config folder instead, `~/.config/nightjar` on Linux, and shows the path.
+
 Run the latency test before **Share results**; otherwise the text contains only the decoder benchmark. If the decoder benchmark has not run yet, stream once, return to the home screen, wait a minute and open the latency benchmark again.
 
 ## Read the results
@@ -23,10 +25,11 @@ The text is JSON with these parts:
 | Field | Meaning |
 | --- | --- |
 | `format`, `version` | Always `nightjar-device-results`, and the format version (currently 1). |
-| `app` | Nightjar version and build number that produced the text. |
-| `device` | Manufacturer, model and codename, SoC maker and model (Android 12 and later), hardware and board names, Android version and API level, and the GPU name. |
+| `app` | Nightjar version and build number that produced the text (`build` is `null` on desktop builds). |
+| `device` | Manufacturer, model and codename, SoC maker and model (Android 12 and later), hardware and board names, Android version and API level (`null` on desktop), GPU name, and desktop `os` and `arch`. |
 | `decoderBenchmark.measured` | `false` when this app version has not measured this device yet. |
 | `decoderBenchmark.clip` | Size and frame rate of the test clip, for example `1920x1080@60`. |
+| `backend` | Desktop decode backend (`VAAPI`, `D3D11VA`, `VideoToolbox`, `Vulkan`, `NVDEC`, `V4L2 M2M`, or `software`). Omitted on Android. |
 | `medianDecodeMs` | Median time from queuing one frame to getting it back from the decoder, in milliseconds. Lower is better. A 120 FPS frame lasts 8.3 ms, so decode times near that leave no headroom. |
 | `featureLowLatency` | Whether the decoder advertises Android's standard low-latency mode; `null` if not recorded. |
 | `vendorLowLatencyKeys` | The vendor low-latency keys the decoder declares. They describe capabilities: with vendor or HEVC low-latency flags turned off, a stream leaves them unset. An empty list means the decoder declares none; `null` means unknown (Android 11 or older, or recorded by an older version). |
@@ -37,7 +40,7 @@ The text is JSON with these parts:
 | `inputDispatchAgeMs` | Age of touch, mouse and controller events when the app receives them. `null` if you gave no input during the test. |
 | `timerWakeupDelayMs` | How late a 100 ms timer wakes up. High values point to aggressive power saving. |
 
-Each latency metric has `samples`, `mean`, `p95` and `p99` in milliseconds (`p95` is the value the slowest 5% exceed). The latency test measures this device only, without the network, the host or the panel's own delay. For a full stream, use **Measure input latency** and **Why did my stream stutter?** in the stream menu (see [video and latency](video-and-latency.md#device-controls-bitrate-and-diagnostics) and [stream health](stream-health.md)).
+Each latency metric has `samples`, `mean`, `p95` and `p99` in milliseconds (`p95` is the value the slowest 5% exceed). The latency test measures this device only, without the network, the host or the panel's own delay. For a full stream, use **Measure input latency** and **Why did my stream stutter?** in the Control Center (see [video and latency](video-and-latency.md#lower-bitrate-when-the-network-is-busy) and [stream health](stream-health.md)).
 
 ## What is left out
 
@@ -65,7 +68,7 @@ Measured values are median decode times in milliseconds from the decoder benchma
 
 <!-- device-results:start -->
 <!-- Generated from site/data/device-results.json by scripts/device-docs.mjs. Edit the data, not this table. -->
-| Device | SoC | Android | H.264 | HEVC | AV1 | Vendor keys declared | Notes |
+| Device | SoC / GPU | Android / OS | H.264 | HEVC | AV1 | Vendor keys / Backend | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Samsung Galaxy S25 Ultra | Snapdragon 8 Elite (SM8750) | 16 | 0.60 | 0.55 | 0.39 | picture order, output fence | Nightjar 0.7.13, 120 Hz. [#11](https://github.com/RamazanKara/nightjar/issues/11) |
 | OnePlus 13 | Snapdragon 8 Elite (SM8750) | 16 | 0.88 | 0.73 | 1.58 | picture order, output fence | Nightjar 0.7.6, 120 Hz. [#6](https://github.com/RamazanKara/nightjar/issues/6) |
@@ -99,7 +102,7 @@ If HEVC video stutters or freezes, set **Settings → Advanced → Low-latency d
 
 | Value | Effect |
 | --- | --- |
-| **Auto** (default) | Uses the flags on every HEVC decoder except the newer Amlogic decoders (`c2.amlogic`) outside Fire TV, which configure normally and then show about one frame per second. Older `omx.amlogic` decoders and every Fire TV keep the flags. |
+| **Auto** (default) | Uses the flags on every HEVC decoder except the newer Amlogic decoders (`c2.amlogic`) outside Fire TV, which configure normally and then show about one frame per second. Also disables HEVC reference-frame invalidation there and notifies once on stream start. Older `omx.amlogic` decoders and every Fire TV keep the flags. |
 | **On** | Uses the flags on every HEVC decoder, for firmware that has fixed the problem. |
 | **Off** | Omits Android's and the vendors' optional low-latency flags for HEVC, in streams and in the decoder benchmark, and disables HEVC reference-frame invalidation. |
 
@@ -113,12 +116,12 @@ Two third-party reports describe the same problem. The [Moonlight HEVC fix](http
 
 Nightjar sets Android's standard low-latency flag and every vendor low-latency key a decoder declares (Qualcomm, Exynos and Tensor, Kirin, Amlogic, MediaTek Codec2 and NVIDIA keys), plus the MediaTek and Amazon `vdec-lowlatency` option on their older OMX decoders, subject to the [HEVC setting](#hevc-low-latency-compatibility) and the other decoder settings. With **Decoder performance hints** on (the default), Snapdragon decoders (except on Adreno 620 devices), NVIDIA Tegra and MediaTek decoders get the maximum operating rate, and other decoders the realtime priority hint. The decoder benchmark applies the same settings.
 
-**Settings → Advanced → More options → Chipset tuning**, off by default, adds two options on the first configure attempt only: `vdec-lowlatency` on MediaTek `c2.mtk` decoders, and on Exynos decoders the operating rate the decoder declares for the stream size, together with the realtime priority hint. The ideas below need measurements before any further tuning ships:
+**Settings → Advanced → Compatibility → Chipset tuning**, off by default, adds two options on the first configure attempt only: `vdec-lowlatency` on MediaTek `c2.mtk` decoders, and on Exynos decoders the operating rate the decoder declares for the stream size, together with the realtime priority hint. The ideas below need measurements before any further tuning ships:
 
 | Chip family | What to measure | How to tell |
 | --- | --- | --- |
-| MediaTek Dimensity (Codec2 decoders) | Decode time with and without **Chipset tuning**; whether the CPU boost key changes decode time on a cool and on a warm device. | `medianDecodeMs` with and without, several runs each. |
-| Samsung Exynos and Google Tensor | Whether **Chipset tuning**'s declared operating rate behaves better than the realtime priority hint alone. A maximum operating rate has crashed decoders on other chips, so it stays opt-in. | `medianDecodeMs`, plus the Debug overlay decode timing during a 120 FPS stream. |
+| MediaTek Dimensity (Codec2 decoders) | Decode time with and without **Chipset tuning**; whether the CPU boost key changes decode time on a cool and on a warm device. | Decode time from a stream's statistics with and without, several runs each; the decoder benchmark (`medianDecodeMs`) always runs without it. |
+| Samsung Exynos and Google Tensor | Whether **Chipset tuning**'s declared operating rate behaves better than the realtime priority hint alone on Exynos; Tensor's `c2.google` decoders get their declared rate without it. A maximum operating rate has crashed decoders on other chips, so it stays opt-in. | The Debug overlay decode timing during a 120 FPS stream, with and without; the decoder benchmark runs without it. |
 | Amlogic TV boxes | Whether the HEVC reference-frame and low-latency workarounds that apply to Fire TV also suit Google TV and Xiaomi boxes. | `medianDecodeMs` for HEVC and AV1; whether the stream shows frames at all. |
 | MediaTek Pentonic TVs | Whether a different frame pacing mode stops the compositor from dropping frames. This is a display problem, not a decoder one. | `frameIntervalMs` in the latency test and estimated display drops in the Debug overlay. |
 | Android TV audio | Audio delay on Android TV 14, which these tools do not measure. | A camera or an audio-video sync test against the host. |

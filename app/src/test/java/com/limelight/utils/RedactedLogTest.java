@@ -29,9 +29,24 @@ public class RedactedLogTest {
         String diagnostic = new com.limelight.binding.video.DisplayRefreshDiagnostics().update(
                 36, 0, 2, false, true, false, 0, 0, 120f);
         log.add("INFO", diagnostic);
+        log.add("INFO", "Refresh drop recovery: re-applying pinned display mode for 144.0 Hz");
         for (int i = 0; i < 500; i++) log.add("INFO", "frame 12345 queued");
-        assertEquals("INFO " + diagnostic, log.snapshot());
+        assertEquals("INFO " + diagnostic + "\nINFO Refresh drop recovery: re-applying pinned display mode for 144.0 Hz", log.snapshot());
         assertTrue(log.snapshot().contains("arrSupported=false, selected=max Hz"));
+    }
+
+    @Test
+    public void compositorKeepaliveAndDolbyVisionDiagnosticsSurviveReportFiltering() {
+        RedactedLog log = new RedactedLog();
+        log.add("INFO", "Compositor keepalive started: view_black (100 ms)");
+        log.add("INFO", "CompositorWatch: steady upstream with post-handoff judder (bad=25%); sending 500ms compositor pulse");
+        log.add("INFO", "Dolby Vision decoder c2.dolby.vision.decoder lacks profile 10");
+        for (int i = 0; i < 500; i++) log.add("INFO", "frame 12345 queued");
+        String snapshot = log.snapshot();
+        assertTrue(snapshot.contains("Compositor keepalive started: view_black (100 ms)"));
+        assertTrue(snapshot.contains("CompositorWatch: steady upstream with post-handoff judder"));
+        assertTrue(snapshot.contains("Dolby Vision decoder c2.dolby.vision.decoder lacks profile 10"));
+        assertEquals(3, snapshot.split("\n").length);
     }
 
     @Test
@@ -128,5 +143,29 @@ public class RedactedLogTest {
         log.add("PIN 1234", "Stream disconnected");
         assertTrue(log.snapshot().endsWith("INFO Stream disconnected"));
         assertFalse(log.snapshot().contains("1234"));
+    }
+
+    @Test
+    public void secretPatternsAreRedactedCaseInsensitively() {
+        assertEquals("PASSWORD=[omitted] Token=[omitted] Secret=[omitted]",
+                RedactedLog.redact("PASSWORD=hunter2 Token=abcdef12 Secret=xyz999"));
+        assertFalse(RedactedLog.redact("PassPhrase secretvalue").contains("secretvalue"));
+    }
+
+    @Test
+    public void usbForwardingDiagnosticsPreserveUrbDetailsAndRedactSecrets() {
+        RedactedLog log = new RedactedLog();
+        log.add("INFO", "USB: forwarding /dev/bus/usb/002/003 automatically");
+        assertTrue(log.snapshot().contains("INFO USB: forwarding /dev/bus/usb/002/003 automatically"));
+
+        String raw = "usb usbfs open: vid=0x28de pid=0x1304 cfg=1 speed=2 ifaces=[0,1,2,3,4,5,6] detached=[2,3,4,5,6]\n"
+                + "usb usbfs reap failed: ep=0x80 bmReq=0x81 bReq=0x06 wVal=0x2200 wIdx=0x0002 wLen=256 status=-32\n"
+                + "USB: token=supersecret failed";
+        String section = ProblemReport.formatUsbDiagnosticsSection(raw);
+        assertTrue(section, section.startsWith("Last USB forwarding diagnostics:\n"));
+        assertTrue(section, section.contains("vid=0x28de pid=0x1304 cfg=1 speed=2 ifaces=[0,1,2,3,4,5,6] detached=[2,3,4,5,6]"));
+        assertTrue(section, section.contains("ep=0x80 bmReq=0x81 bReq=0x06 wVal=0x2200 wIdx=0x0002 wLen=256 status=-32"));
+        assertFalse(section, section.contains("supersecret"));
+        assertEquals("", ProblemReport.formatUsbDiagnosticsSection(""));
     }
 }

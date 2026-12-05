@@ -16,7 +16,7 @@
     <string name="console_badge_running">Çalışıyor</string>
     <string name="console_badge_suspended">Duraklatıldı</string>
     <string name="console_card_on_host">%1$s üzerinde</string>
-    <string name="console_card_on_hosts">%1$d ana bilgisayarda</string>
+    <string name="console_card_on_hosts">%1$d bilgisayarda</string>
     <string name="console_host_games">Oyunlar: %1$d</string>
     <string name="console_host_saved_games">Çevrimdışı. Kayıtlı oyunlar: %1$d</string>
     <string name="console_host_offline">Çevrimdışı</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">%1$s çalışıyor. Bu oyunu başlatmak onu kapatır.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Ana ayarlar</string>
-    <string name="console_home_setting_title">Ana sayfada aç</string>
-    <string name="console_home_setting_summary">Devam edilecek oyunlar ve kitaplıkla açılır. Kapalıyken bilgisayar listesiyle açılır.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Son oynananlar</string>
     <string name="console_row_other">Diğer uygulamalar</string>
@@ -68,4 +66,6 @@
     <string name="pc_status_online">Çevrimiçi</string>
     <string name="pc_status_not_paired">Eşlenmedi</string>
     <string name="pc_action_wake">Uyandır</string>
+    <string name="console_filter_only_pc">Yalnızca bu bilgisayarın oyunlarını göster</string>
+    <string name="console_filter_all_pcs">Tüm bilgisayarların oyunlarını göster</string>
 </resources>

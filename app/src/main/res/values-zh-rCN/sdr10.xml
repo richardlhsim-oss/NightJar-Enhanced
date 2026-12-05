@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_enable_sdr10">10 位色彩 (SDR)</string>
-    <string name="summary_enable_sdr10">以 10 位 HEVC 或 AV1 传输 SDR，以减少色带。需要此设备具有 Main10 解码器，且电脑的显示器必须处于 SDR 模式。</string>
+    <string name="title_enable_sdr10">10 位 SDR 色彩</string>
+    <string name="summary_enable_sdr10">以 10 位色深串流 SDR 视频，减少天空和渐变处的色彩断层。需要 HEVC 或 AV1 及电脑支持。</string>
     <string name="startup_sdr10_not_accepted">此电脑不接受 10 位，因此串流为 8 位。</string>
     <string name="stream_sdr10_host_hdr">电脑正在发送 HDR。请将其显示器切换为 SDR 以使用 10 位 SDR。</string>
     <string name="stream_sdr10_unavailable">未使用 10 位 SDR，因此串流为 8 位：%1$s</string>

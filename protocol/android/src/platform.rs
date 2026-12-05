@@ -44,7 +44,7 @@ pub enum Level {
 pub fn log(level: Level, message: &str) {
     use std::ffi::CString;
     use std::os::raw::{c_char, c_int};
-    extern "C" {
+    unsafe extern "C" {
         fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
     }
     let text = CString::new(message.replace('\0', " ")).unwrap_or_default();
@@ -55,6 +55,26 @@ pub fn log(level: Level, message: &str) {
 pub fn log(level: Level, message: &str) {
     let _ = level as i32;
     eprintln!("nightjar-core: {message}");
+}
+
+/// An Android system property (`adb shell setprop`), empty when unset; always empty off Android.
+#[cfg(target_os = "android")]
+pub fn system_property(name: &std::ffi::CStr) -> String {
+    use std::os::raw::{c_char, c_int};
+    unsafe extern "C" {
+        fn __system_property_get(name: *const c_char, value: *mut c_char) -> c_int;
+    }
+    // PROP_VALUE_MAX, the terminator included.
+    let mut value = [0u8; 92];
+    let length = unsafe { __system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
+    let length = (length.max(0) as usize).min(value.len() - 1);
+    String::from_utf8_lossy(&value[..length]).into_owned()
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn system_property(name: &std::ffi::CStr) -> String {
+    let _ = name;
+    String::new()
 }
 
 pub fn info(message: &str) {

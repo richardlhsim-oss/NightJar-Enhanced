@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_lower_bitrate">Adaptive bitrate</string>
+    <string name="lower_bitrate_pc">PC default</string>
+    <string name="lower_bitrate_lost">Aggressive</string>
+    <string name="lower_bitrate_keep">Off (fixed bitrate)</string>
+    <string name="summary_lower_bitrate">Off (fixed bitrate) can freeze on weak networks. PC default lowers bitrate on packet loss; Aggressive lowers it earlier to prevent stutter.</string>
+    <string name="title_back_button">Back button</string>
+    <string name="back_button_back">Back</string>
+    <string name="back_button_menu">Control Center</string>
+    <string name="back_button_guide">Guide</string>
+    <string name="summary_back_button">Choose what the Back/Select button does: send Back to the PC, open Control Center, or send Guide (Home/PS).</string>
+    <string name="settings_choice_off">Off</string>
+    <string name="system_keys_always">Always</string>
+    <string name="system_keys_full_screen">In full screen</string>
+    <string name="summary_system_keys">Send system shortcuts like Alt+Tab and Windows key to the PC where Android allows. In full screen only captures them when full screen.</string>
+    <string name="roaming_not_metered">Except mobile data</string>
+    <string name="roaming_any_network">Any network</string>
+    <string name="summary_roaming">Keeps streams alive when switching networks instead of dropping. Any network also roams onto mobile data; requires PC support.</string>
+</resources>

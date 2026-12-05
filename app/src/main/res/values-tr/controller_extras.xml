@@ -1,23 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Controller and keyboard options -->
-    <string name="title_checkbox_disable_rumble">Titreşimi kapat</string>
-    <string name="summary_checkbox_disable_rumble">Bir oyunun istediği tüm titreşimi durdurur: kumanda ve tetik titreşimi, USB DualSense dokunsal geri bildirimi ve kumandanın yerine bu cihazın titreşmesi.</string>
-    <string name="title_checkbox_mouse_emulation_fixed_step">Sabit adımlı fare hareketi</string>
-    <string name="summary_checkbox_mouse_emulation_fixed_step">Kumandayla fare modunda, imleci her seferinde sabit sayıda piksel hareket ettirmek için çubuğu hareket ettirirken X’e basılı tutun. Adımı iki katına çıkarmak için Y’ye basın; 1’den 128 piksele kadar çıkar, sonra yeniden 1 olur.</string>
+    <string name="title_checkbox_mouse_emulation_fixed_step">Adımlı kumanda faresi</string>
+    <string name="summary_checkbox_mouse_emulation_fixed_step">Kumanda fare modunda küçük arayüz hedefleri için imleci sabit piksel adımlarıyla kaydırmak üzere X\'i basılı tutun. Adım boyutunu (1-128 px) değiştirmek için Y\'ye basın.</string>
     <string name="stream_mouse_step">Fare adımı: %1$d px</string>
     <string name="title_checkbox_capture_system_keys">Sistem tuşlarını gönder</string>
-    <string name="summary_checkbox_capture_system_keys">Giriş yakalanırken Esc, Alt+Tab, Windows tuşu ve benzerleri PC’ye gider; birçok Android klavyesinde Esc yerine bulunan Geri tuşu da Esc olarak gider. Android, Alt+Tab ve Windows tuşunu yalnızca Android 16 QPR2 (Aralık 2025) ve sonrasında ve birçok Samsung cihazında uygulamaya bırakır; diğerlerinde kendisi kullanır. Ana ekran, güç ve ses tuşları her zaman Android’de kalır. Yayın menüsünü kendi kısayolu ya da Android’in Geri hareketi veya düğmesiyle açın. Sonraki yayında uygulanır.</string>
     <string name="title_checkbox_back_as_meta">Klavyedeki Geri tuşu Windows tuşu gönderir</string>
-    <string name="summary_checkbox_back_as_meta">Fiziksel klavyedeki Geri tuşu Windows tuşunu (Mac’te Command) gönderir. Yayın menüsünü kendi kısayolu, Android’in Geri hareketi veya düğmesi ya da kumanda tuş kombinasyonuyla açın.</string>
-    <string name="title_checkbox_right_alt_as_meta">Sağ Alt Command olarak</string>
-    <string name="summary_checkbox_right_alt_as_meta">Sağ Alt, Mac’in Command olarak kullandığı Windows tuşunu gönderir; böylece Sağ Alt+C kopyalar. Sol Alt değişmez. AltGr ile karakter yazıyorsanız kapalı bırakın.</string>
-    <string name="title_checkbox_keyboard_follows_text_fields">Klavye metin alanlarını takip eder</string>
-    <string name="summary_checkbox_keyboard_follows_text_fields">Akıştaki bir metin alanı odaklandığında ekran klavyesi o alana uygun olarak açılır: sayı alanı için rakamlar, parola için öneri yok. Alan odağı kaybettiğinde yeniden kapanır. Bağlı bir fiziksel klavye varsa onunla yazmaya devam edilir.</string>
+    <string name="summary_checkbox_back_as_meta">Fiziksel klavyedeki Back tuşunu Esc yerine Windows tuşuna eşler. Android\'in Geri hareketi ve Kontrol Merkezi kısayolu çalışmaya devam eder.</string>
+    <string name="title_checkbox_right_alt_as_meta">Sağ Alt Windows tuşu olarak</string>
+    <string name="summary_checkbox_right_alt_as_meta">Sağ Alt tuşunu Windows/Command tuşuna eşler. Özel karakter yazmak için AltGr gerekiyorsa kapalı bırakın.</string>
+    <string name="title_checkbox_keyboard_follows_text_fields">Metin alanlarında klavyeyi otomatik aç</string>
+    <string name="summary_checkbox_keyboard_follows_text_fields">Bilgisayarda bir metin kutusuna odaklanıldığında ekran klavyesini otomatik açar ve sonrasında kapatır. Bilgisayar desteği gerekir.</string>
 
     <!-- Controller test page -->
     <string name="controller_test_title">Kumanda testi</string>
-    <string name="controller_test_summary">Düğmeleri, çubukları, tetikleri, titreşimi, ışıkları ve hareketi kontrol edin</string>
+    <string name="controller_test_summary">Canlı düğme basışlarını, çubuk hareketlerini, tetikleri, titreşimi, ışıkları ve hareket sensörlerini test edin.</string>
     <string name="controller_test_open">Kumandayı test et</string>
     <string name="controller_test_hint">Düğmelere basın ve çubukları hareket ettirin. Yön tuşları ve A ile de bu sayfada gezinebilirsiniz; çıkmak için B veya Back’e bir saniye basılı tutun.</string>
     <string name="controller_test_waiting">Bir kumanda bağlayın ve herhangi bir düğmeye basın.</string>
@@ -55,6 +52,8 @@
 
     <!-- USB Switch Pro driver -->
     <string name="title_usb_switch_pro">USB Switch Pro sürücüsü</string>
-    <string name="summary_usb_switch_pro">Kabloyla bağlı Nintendo Switch Pro Controller’ı doğrudan okur; hareket sensörleri, titreşim, Home ve Capture desteklenir.</string>
+    <string name="summary_usb_switch_pro">Kablolu Switch Pro jiroskop, titreşim, Home ve Yakalama düğmeleri için Nightjar\'ın USB sürücüsünü kullanır. Bluetooth standart Android girişini kullanır.</string>
     <string name="usb_switch_pro_denied">USB erişimi yok; Switch Pro Controller Android girişini kullanmaya devam ediyor.\nTekrar denemek için kabloyu yeniden takın.</string>
+    <string name="title_seekbar_mouse_emulation_sensitivity">Oyun kolu fare hassasiyeti</string>
+    <string name="summary_seekbar_mouse_emulation_sensitivity">Kumanda fare modunda imleç hızı. Düşük değerler ince nişan almayı kolaylaştırır.</string>
 </resources>

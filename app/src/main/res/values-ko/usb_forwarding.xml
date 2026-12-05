@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">USB 장치 전달</string>
-    <string name="summary_usb_forwarding">스트림 메뉴에 USB 장치를 추가합니다. 이 기기에 연결한 드로잉 태블릿이나 보안 키 같은 장치를 PC에서 사용할 수 있습니다. USB 전달을 제공하는 PC가 필요합니다.</string>
+    <string name="title_usb_forwarding">USB 전달</string>
+    <string name="summary_usb_forwarding">연결된 USB 장치(드로잉 태블릿, 보안 키 등)를 제어 센터에서 PC로 전달합니다. PC 지원이 필요합니다.</string>
     <string name="stream_usb_devices">USB 장치</string>
     <string name="usb_forwarding_pick_title">USB 장치 전달</string>
+    <string name="usb_forwarding_auto_button">자동</string>
+    <string name="usb_forwarding_auto_title">연결될 때마다 전달</string>
     <string name="usb_forwarding_none">전달할 USB 장치가 없습니다. 허브와 이 앱이 직접 제어하는 컨트롤러는 표시되지 않습니다.</string>
     <string name="usb_forwarding_detach">%1$s 분리</string>
     <string name="usb_forwarding_asking">PC에 %1$s 연결을 요청하는 중…</string>

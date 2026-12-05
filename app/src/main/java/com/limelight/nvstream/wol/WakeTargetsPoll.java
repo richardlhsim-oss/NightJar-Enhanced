@@ -2,28 +2,28 @@ package com.limelight.nvstream.wol;
 
 import com.limelight.LimeLog;
 import com.limelight.nativeapi.NativeApiClient;
+import com.limelight.nativeapi.KnownCapabilities;
 import com.limelight.nativeapi.NativeApiException;
 import com.limelight.nativeapi.NativeCapabilities;
 import com.limelight.nativeapi.NativePcPower;
 import com.limelight.nativeapi.NativeWake;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostCapabilities;
+import com.limelight.nvstream.jni.HandleReaper;
+import com.limelight.nvstream.jni.NightjarDiscoveryJni;
 
-import java.util.HashMap;
-import java.util.Map;
+import org.json.JSONException;
+
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.LongSupplier;
 
 /**
- * Keeps the wake targets of the PCs the computer manager polls, so a PC woken from the PC list or a shortcut reaches
- * every adapter its {@code /wake} lists, not only the PCs the console or a stream already asked. A PC is asked when a
- * poll first finds it online and again every {@link #INTERVAL_MS} while it stays so. Its adapters change with hardware,
- * but this device's permissions change in the console at any moment, and the same ask is what brings them to the menus
- * ({@link com.limelight.nativeapi.KnownCapabilities}). A host offering its update to this device has that read on the
- * same ask.
+ * Keeps the wake targets of the PCs the computer manager polls, delegating reservation and
+ * 30-second cooldown state to Rust {@code WakeTargetsPollState} via {@link NightjarDiscoveryJni}. With the same ask it
+ * keeps the PC's away wake keys ({@link WakeRelayKeys}) while it offers them.
  */
-public final class WakeTargetsPoll {
+public final class WakeTargetsPoll implements AutoCloseable {
     static final long INTERVAL_MS = 30_000;
 
     public interface Clients {
@@ -31,28 +31,35 @@ public final class WakeTargetsPoll {
         NativeApiClient open(ComputerDetails computer);
     }
 
+    private final long handle = NightjarDiscoveryJni.wakePollCreate();
+    private final HandleReaper.Token handleToken =
+            HandleReaper.register(this, handle, NightjarDiscoveryJni::wakePollDestroy);
     private final WakeTargets targets;
+    /** Null: away wake keys are not kept. */
+    private final WakeRelayKeys relayKeys;
     private final Clients clients;
     private final Executor requests;
     private final LongSupplier clock;
-    /** The last ask of each PC that answers; a PC that went away is asked again once it answers. */
-    private final Map<String, Ask> asks = new HashMap<>();
-
-    /** One ask of one PC: what it reads is kept only while it is still the PC's last ask. */
-    private static final class Ask {
-        final long at;
-
-        Ask(long at) {
-            this.at = at;
-        }
-    }
+    private final Object storeLock = new Object();
 
     /** {@code requests} runs the HTTPS requests, so a poll never waits on them. */
     public WakeTargetsPoll(WakeTargets targets, Clients clients, Executor requests, LongSupplier clock) {
+        this(targets, null, clients, requests, clock);
+    }
+
+    /** Also keeps each PC's away wake keys in {@code relayKeys} while it offers them, and drops them after. */
+    public WakeTargetsPoll(WakeTargets targets, WakeRelayKeys relayKeys, Clients clients, Executor requests,
+                           LongSupplier clock) {
         this.targets = targets;
+        this.relayKeys = relayKeys;
         this.clients = clients;
         this.requests = requests;
         this.clock = clock;
+    }
+
+    @Override
+    public void close() {
+        handleToken.close();
     }
 
     /** After each poll of the PC, on the polling thread; an ask that is due goes to the request executor. */
@@ -61,64 +68,49 @@ public final class WakeTargetsPoll {
         if (uuid == null) {
             return;
         }
-        long now = clock.getAsLong();
-        Ask ask;
-        synchronized (asks) {
-            if (computer.state != ComputerDetails.State.ONLINE) {
-                asks.remove(uuid);
-                return;
-            }
-            Ask last = asks.get(uuid);
-            if (!computer.caps.has(HostCapabilities.Feature.NATIVE_API) || (last != null && now - last.at < INTERVAL_MS)) {
-                return;
-            }
-            // Reserved before the request, so a second caller (a PC being added while it is polled) sends none.
-            ask = new Ask(now);
-            asks.put(uuid, ask);
+        long token = NightjarDiscoveryJni.wakePollReserve(
+                handle,
+                uuid,
+                computer.state == ComputerDetails.State.ONLINE,
+                computer.caps.has(HostCapabilities.Feature.NATIVE_API),
+                clock.getAsLong());
+        if (token == 0) {
+            return;
         }
-        // The poll goes on updating the PC it polls.
         ComputerDetails asked = new ComputerDetails(computer);
         try {
-            requests.execute(() -> ask(uuid, asked, ask));
+            requests.execute(() -> ask(uuid, asked, token));
         } catch (RejectedExecutionException e) {
-            // The service is going away.
-            drop(uuid, ask);
+            NightjarDiscoveryJni.wakePollDrop(handle, uuid, token);
         }
     }
 
     /** A removed PC is asked nothing more, and an ask still in flight for it keeps nothing. */
     public void forget(String uuid) {
-        synchronized (asks) {
-            asks.remove(uuid);
+        if (uuid != null) {
+            NightjarDiscoveryJni.wakePollForget(handle, uuid);
         }
     }
 
     /** The service is going away: an ask still queued or in flight stores nothing. */
     public void shutdown() {
-        synchronized (asks) {
-            asks.clear();
-        }
+        NightjarDiscoveryJni.wakePollShutdown(handle);
     }
 
-    private void ask(String uuid, ComputerDetails computer, Ask ask) {
-        synchronized (asks) {
-            // A PC removed (or a service gone) while this ask waited in the queue is asked nothing.
-            if (asks.get(uuid) != ask) {
-                return;
-            }
+    private void ask(String uuid, ComputerDetails computer, long token) {
+        if (!NightjarDiscoveryJni.wakePollIsActive(handle, uuid, token)) {
+            return;
         }
         NativeApiClient client = clients.open(computer);
         if (client == null) {
-            // A PC not paired yet is asked on the first poll after it is.
-            drop(uuid, ask);
+            NightjarDiscoveryJni.wakePollDrop(handle, uuid, token);
             return;
         }
         try {
             NativeCapabilities capabilities = client.capabilities();
             NativeWake wake = capabilities.has(NativeCapabilities.WAKE) ? client.wake() : null;
-            synchronized (asks) {
-                // Stored under the lock, so a PC removed (or a service gone) meanwhile keeps nothing of this ask.
-                if (asks.get(uuid) != ask) {
+            synchronized (storeLock) {
+                if (!NightjarDiscoveryJni.wakePollIsActive(handle, uuid, token)) {
                     return;
                 }
                 if (wake == null) {
@@ -127,27 +119,58 @@ public final class WakeTargetsPoll {
                     targets.store(uuid, wake);
                 }
             }
+            if (relayKeys != null) {
+                readRelayKeys(uuid, computer, client, token);
+            }
             if (capabilities.has(NativePcPower.FEATURE_UPDATE) && capabilities.hostControl) {
                 readUpdate(uuid, client);
             }
         } catch (NativeApiException e) {
-            // A failed read keeps what is stored: those adapters still belong to the PC.
             LimeLog.info("Wake targets of " + uuid + " not read: " + e.getMessage());
         }
     }
 
-    /** The host's pending update for the PC menu (the client keeps it in KnownUpdates); its own failure. */
+    /**
+     * Keeps the PC's away wake keys while it offers them (serverinfo and the capabilities just read), and drops them
+     * once it does not. A failed read keeps what is kept: the relays still take those keys until they change.
+     */
+    private void readRelayKeys(String uuid, ComputerDetails computer, NativeApiClient client, long token) {
+        boolean offered = offersWakeRelay(computer.caps, KnownCapabilities.of(uuid));
+        String bundle = null;
+        try {
+            bundle = offered ? client.wakeRelayBundle() : null;
+        } catch (NativeApiException e) {
+            LimeLog.info("Wake relay keys of " + uuid + " not read: " + e.getMessage());
+            return;
+        }
+        synchronized (storeLock) {
+            if (!NightjarDiscoveryJni.wakePollIsActive(handle, uuid, token)) {
+                return;
+            }
+            if (offered) {
+                relayKeys.store(uuid, bundle);
+            } else {
+                relayKeys.forget(uuid);
+            }
+        }
+    }
+
+    static boolean offersWakeRelay(HostCapabilities caps, String nativeCapabilities) {
+        if (caps == null || nativeCapabilities == null) {
+            return false;
+        }
+        try {
+            return caps.withNativeCapabilities(nativeCapabilities).has(HostCapabilities.Feature.AWAY_WAKE_RELAY);
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
     private static void readUpdate(String uuid, NativeApiClient client) {
         try {
             client.hostUpdate();
         } catch (NativeApiException e) {
             LimeLog.info("Host update of " + uuid + " not read: " + e.getMessage());
-        }
-    }
-
-    private void drop(String uuid, Ask ask) {
-        synchronized (asks) {
-            asks.remove(uuid, ask);
         }
     }
 }

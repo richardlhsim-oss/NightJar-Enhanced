@@ -1,231 +1,14 @@
+// FramePacer core pacing, vsync selection, present-ahead commitment and partial deadlines.
+
 #include "frame_pacer.h"
+#include "frame_pacer_internal.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace vkr {
 
-namespace {
-
-    // A timestamp this far outside the running timeline means the stream restarted
-    constexpr int64_t kMaxPtsBackstepNs = 100'000'000;
-    constexpr int64_t kMaxPtsGapNs = 5'000'000'000;
-
-    // Phase locking (see updatePhase)
-    constexpr int64_t kMinPhaseSpanNs = 2'000'000'000;
-    constexpr double kMaxDriftPerFrame = 0.02;
-    constexpr double kLockArc = 0.7;         // Spread of frames around the fitted line, in slots
-    constexpr double kUnlockArc = 1.0;       // Past a full slot, frames would collide
-    constexpr double kPhaseMargin = 0.1;     // Clearance from the vsyncs where frames change
-    constexpr double kScheduleWidth = 0.04;  // Allowance for the fit moving
-    constexpr double kLateDecayPerFrame = 0.0005;
-    constexpr int64_t kPlacementSettleNs = 5'000'000'000;
-    // Settled, with a frame every few vsyncs: how long every frame must have been due this long
-    // before the vsync ahead of its own for the slots to move there (see updatePhase())
-    constexpr int64_t kSoonerHoldNs = 3'000'000'000;
-    constexpr int64_t kSoonerRoomDivisor = 4;  // A quarter vsync
-    // ...and how long the host drifting slow must take to carry them back
-    constexpr double kSoonerKeepNs = 60e9;
-    // While frames are scheduled on the fitted line with the buffer measured against it (Balanced
-    // and Smooth, see updatePhase()), the buffer gives delay back over about 17 s (1024 frames at
-    // 60 fps): stretches of late host timestamps come back, and a buffer that forgot them between
-    // stretches left the frames at the start of each one late
-    constexpr int64_t kLineDecayDivisor = 1024;
-    constexpr size_t kSlotDeltaWindow = 63;
-
-    // Vsyncs the period is measured over
-    constexpr size_t kVsyncWindow = 480;
-    constexpr size_t kMinVsyncsForPeriod = 60;
-
-    double wrapCycles(double x) {
-        x -= std::floor(x);
-        return x >= 1.0 ? 0.0 : x;
-    }
-}
-
-// Presets chosen by replaying recorded sessions over Wi-Fi at 72 and 144 fps
-// (tools/pacer-trace.sh). Compared with covering 95% of transit times, Balanced roughly halved
-// the frames that arrived too late for their vsync for 3-4 ms more delay, and Smooth left about
-// a sixth of them for 10-12 ms more. LowLatency covers 98%: at a frame a vsync that roughly
-// halved the uneven frames for 0.5-2 ms more delay.
-//
-// LowestLatency covers 90%, for when delay matters more than evenness. Replayed through
-// PyroWave sessions on a Pixel 10 Pro (whose GPU decode time varies by several ms), it scheduled
-// frames 10 ms sooner than LowLatency at 60 fps on 120 Hz (11 ms against 21) and 4.6 ms sooner at
-// 120 fps, for about 1.5-2.5% of frames held a vsync long or short. Covering 95% saved about a
-// quarter less; 80% doubled the uneven frames again for 3 ms more.
-//
-// Balanced looks at the last 3 s rather than 10, and gives delay back over about a second
-// (64 frames) rather than eight: with 10 s, a burst of late frames held the buffer up for
-// most of a minute. Replayed through four 60 fps Pixel 10 Pro sessions at 60 and 120 Hz, as
-// many frames arrived after their schedule (0.8-1.0%), the median buffer was 1-2 ms lower, and
-// the 90th percentile 7-20 ms lower where bursts had held it up. Covering 98% instead saved
-// 2-3 ms more but doubled the late frames.
-//
-// With a frame every two vsyncs or more, LowLatency covers 95% instead: over 13 steady
-// 72 fps on 144 Hz sessions, that took 1.3 ms off the delay for 0.3 more uneven frames a minute
-// (36 a minute). At a frame a vsync it cost 40% more uneven frames, so 98% stays there.
-constexpr double kLowLatencySlowSlotCoverage = 0.95;
-
-HostTimeline::HostTimeline(JitterBuffer jitterBuffer) : jitterBuffer_(jitterBuffer) {
-    applyPreset();
-}
-
-void HostTimeline::setJitterBuffer(JitterBuffer jitterBuffer) {
-    jitterBuffer_ = jitterBuffer;
-    applyPreset();
-}
-
-void HostTimeline::applyPreset() {
-    switch (jitterBuffer_) {
-        case JitterBuffer::LowLatency:
-            baseWindowNs_ = 2'000'000'000;
-            baseCoverage_ = 0.98;
-            baseDecayDivisor_ = 32;
-            break;
-        case JitterBuffer::LowestLatency:
-        case JitterBuffer::Instant:
-            baseWindowNs_ = 2'000'000'000;
-            baseCoverage_ = 0.90;
-            baseDecayDivisor_ = 32;
-            break;
-        case JitterBuffer::Smooth:
-            baseWindowNs_ = 30'000'000'000;
-            baseCoverage_ = 0.999;
-            baseDecayDivisor_ = 4096;
-            break;
-        case JitterBuffer::Balanced:
-        default:
-            baseWindowNs_ = 3'000'000'000;
-            baseCoverage_ = 0.99;
-            baseDecayDivisor_ = 64;
-            break;
-    }
-    windowNs_ = std::max(baseWindowNs_, minWindowNs_);
-    decayDivisor_ = std::max(baseDecayDivisor_, minDecayDivisor_);
-    setSlotVsyncs(slotVsyncs_);
-}
-
-void HostTimeline::setSlotVsyncs(int64_t slotVsyncs) {
-    slotVsyncs_ = slotVsyncs;
-    if (jitterBuffer_ == JitterBuffer::LowLatency && slotVsyncs >= 2) {
-        coverage_ = std::min(baseCoverage_, kLowLatencySlowSlotCoverage);
-    }
-    else {
-        coverage_ = baseCoverage_;
-    }
-}
-
-void HostTimeline::reset() {
-    window_.clear();
-    minQueue_.clear();
-    offsetNs_ = 0;
-    lastPtsNs_ = 0;
-    started_ = false;
-}
-
-void HostTimeline::restartWindow(int64_t minWindowNs, int64_t minDecayDivisor) {
-    window_.clear();
-    minQueue_.clear();
-    minWindowNs_ = minWindowNs;
-    minDecayDivisor_ = minDecayDivisor;
-    windowNs_ = std::max(baseWindowNs_, minWindowNs);
-    decayDivisor_ = std::max(baseDecayDivisor_, minDecayDivisor);
-}
-
-void HostTimeline::shift(int64_t deltaNs) {
-    offsetNs_ += deltaNs;
-    for (Sample& s : window_) {
-        s.transitNs += deltaNs;
-    }
-    for (Sample& s : minQueue_) {
-        s.transitNs += deltaNs;
-    }
-}
-
-bool HostTimeline::checkContinuity(int64_t hostPtsNs) {
-    bool continuous = true;
-    if (started_ && (hostPtsNs < lastPtsNs_ - kMaxPtsBackstepNs || hostPtsNs > lastPtsNs_ + kMaxPtsGapNs)) {
-        reset();
-        continuous = false;
-    }
-    lastPtsNs_ = hostPtsNs;
-    return continuous;
-}
-
-int64_t HostTimeline::minTransitNs() const {
-    return minQueue_.empty() ? 0 : minQueue_.front().transitNs;
-}
-
-void HostTimeline::addSample(int64_t scheduledPtsNs, int64_t arrivalNs) {
-    if (!started_) {
-        started_ = true;
-        startNs_ = arrivalNs;
-        warmedUp_ = false;
-    }
-    const bool warmingUp = arrivalNs - startNs_ < kWarmupNs;
-    const Sample sample {arrivalNs, arrivalNs - scheduledPtsNs};
-
-    // The warm-up's frames (the first keyframe is large, and the decoder is starting) say little
-    // about the stream once it settles. Kept in the window, they held the buffer near its cap
-    // for seconds: 50 ms at the start of a 60 fps stream, taking five seconds to come down.
-    if (!warmingUp && !warmedUp_) {
-        window_.clear();
-        minQueue_.clear();
-    }
-
-    window_.push_back(sample);
-    while (!minQueue_.empty() && minQueue_.back().transitNs >= sample.transitNs) {
-        minQueue_.pop_back();
-    }
-    minQueue_.push_back(sample);
-
-    while (window_.front().arrivalNs < arrivalNs - windowNs_) {
-        const Sample& old = window_.front();
-        if (minQueue_.front().arrivalNs == old.arrivalNs && minQueue_.front().transitNs == old.transitNs) {
-            minQueue_.pop_front();
-        }
-        window_.pop_front();
-    }
-
-    // Through the warm-up, no buffer: frames are scheduled by the quickest transit seen, and any
-    // that arrive later are shown as they arrive. The buffer then starts from the settled stream,
-    // growing at once if frames arrive later and coming down slowly.
-    if (warmingUp) {
-        offsetNs_ = minTransitNs();
-        return;
-    }
-    warmedUp_ = true;
-
-    // Until there are enough samples for a percentile, cover all of them. After that, leave out
-    // at least the two slowest: with few samples, the percentile is otherwise just the slowest
-    // frame, which may be a one-off.
-    scratch_.clear();
-    for (const Sample& s : window_) {
-        scratch_.push_back(s.transitNs);
-    }
-    const double n = static_cast<double>(scratch_.size());
-    size_t index = scratch_.size() - 1;
-    if (scratch_.size() >= 8) {
-        const double coverage = std::min(coverage_, 1.0 - 2.0 / n);
-        index = static_cast<size_t>(std::ceil(coverage * (n - 1)));
-    }
-    std::nth_element(scratch_.begin(), scratch_.begin() + index, scratch_.end());
-    const int64_t target = scratch_[index];
-
-    // Take more delay right away when frames start arriving later, and give it back slowly
-    // so one quiet stretch doesn't leave us exposed to the next burst of jitter
-    if (target > offsetNs_) {
-        offsetNs_ = target;
-    }
-    else {
-        offsetNs_ -= (offsetNs_ - target) / decayDivisor_;
-    }
-
-    if (maxBufferNs_ > 0) {
-        offsetNs_ = std::min(offsetNs_, minTransitNs() + maxBufferNs_);
-    }
-}
+using namespace pacer_detail;
 
 FramePacer::FramePacer(PacingMode mode, int streamFps, int64_t vsyncPeriodNs, JitterBuffer jitterBuffer)
     : mode_(mode),
@@ -271,6 +54,10 @@ void FramePacer::trackVsync(int64_t vsyncNs) {
         // Count the vsyncs since the last callback, including any whose callbacks we missed
         vsyncIndex_ += std::max<int64_t>(1, (vsyncNs - lastVsyncNs_ + periodNs_ / 2) / periodNs_);
     }
+    // A callback that missed vsyncs or came well off the period starts a refit now
+    const int64_t sinceLastNs = vsyncNs - lastVsyncNs_;
+    const bool offPlace = lastVsyncNs_ != 0 && periodNs_ > 0 &&
+                          std::llabs(sinceLastNs - periodNs_) * 4 > periodNs_;
     lastVsyncNs_ = vsyncNs;
 
     vsyncs_.push_back({vsyncIndex_, vsyncNs});
@@ -280,6 +67,10 @@ void FramePacer::trackVsync(int64_t vsyncNs) {
     if (vsyncs_.size() < kMinVsyncsForPeriod) {
         return;
     }
+    if (!offPlace && ++vsyncsSinceFit_ < kRefitEveryVsyncs) {
+        return;
+    }
+    vsyncsSinceFit_ = 0;
 
     // Least squares fit of vsync time against vsync index
     const VsyncSample& first = vsyncs_.front();
@@ -301,6 +92,22 @@ void FramePacer::trackVsync(int64_t vsyncNs) {
     if (std::llabs(measured - periodNs_) * 10 < periodNs_) {
         periodNs_ = measured;
     }
+}
+
+int FramePacer::heldVsyncs() const {
+    // FramePacingPolicy.refreshesPerFrame's rule: a whole multiple to within half a hertz per multiple,
+    // and nothing held where the screen refreshes when a frame comes or VRR is chosen
+    if (adaptiveRefresh_ || periodNs_ <= 0 || streamIntervalNs_ <= 0) {
+        return 1;
+    }
+    const double refreshHz = 1e9 / static_cast<double>(periodNs_);
+    const double fps = 1e9 / static_cast<double>(streamIntervalNs_);
+    for (int k = 1; k <= kMaxHeldVsyncs; k++) {
+        if (std::fabs(refreshHz - fps * k) <= 0.5 * k) {
+            return k;
+        }
+    }
+    return 1;
 }
 
 size_t FramePacer::maxQueued() const {
@@ -330,16 +137,6 @@ void FramePacer::setJitterBuffer(JitterBuffer jitterBuffer) {
     resetPhase();
 }
 
-void FramePacer::resetPhase() {
-    phaseSamples_.clear();
-    frameIndex_ = 0;
-    shiftNs_ = 0;
-    slotParity_ = 0;
-    phaseLocked_ = false;
-    driftPerFrame_ = 0;
-    lateNs_ = 0;
-    soonerSinceNs_ = 0;
-}
 
 void FramePacer::onFrameArrived(FrameTiming& frame) {
     if (mode_ != PacingMode::HostTimed) {
@@ -362,483 +159,6 @@ void FramePacer::onFrameArrived(FrameTiming& frame) {
 // scheduledPtsNs plus the buffer. Measured against the line itself while scheduled after it, the
 // time between them was counted twice.
 // Changing what the buffer measures against starts its window over, since the two don't mix.
-void FramePacer::scheduleFrom(FrameTiming& frame, int64_t measuredPtsNs, bool onLine, int64_t scheduledPtsNs) {
-    if (onLine != transitOnLine_) {
-        transitOnLine_ = onLine;
-        timeline_.restartWindow(0, onLine ? kLineDecayDivisor : 0);
-    }
-    timeline_.setMaxBufferNs(bufferCapNs());
-    timeline_.addSample(measuredPtsNs, frame.arrivalNs);
-    frame.targetNs = scheduledPtsNs + timeline_.offsetNs();
-}
-
-// How many vsyncs each frame should stay on screen, from the spacing of host timestamps.
-// This is the game's frame rate, which can be below the stream's: a game capped at 71.82 fps
-// is two vsyncs a frame on a 143.64 Hz panel, whatever the stream is set to.
-void FramePacer::updateSlot(const FrameTiming& frame) {
-    if (lastPtsNs_ != 0) {
-        const int64_t delta = frame.hostPtsNs - lastPtsNs_;
-        if (delta > 0 && delta < 1'000'000'000) {
-            ptsDeltas_.push_back(delta);
-            if (ptsDeltas_.size() > kSlotDeltaWindow) {
-                ptsDeltas_.pop_front();
-            }
-        }
-    }
-    lastPtsNs_ = frame.hostPtsNs;
-
-    int64_t slot = 1;
-    if (ptsDeltas_.size() >= 8) {
-        // The mean spacing, since a fixed refresh host display shows frames at uneven
-        // spacings around it (a 71.82 fps game on a 165 Hz display alternates two and three
-        // refreshes). Gaps from a host hitch are left out.
-        std::vector<int64_t> sorted(ptsDeltas_.begin(), ptsDeltas_.end());
-        std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
-        const int64_t median = sorted[sorted.size() / 2];
-        int64_t sum = 0;
-        int64_t n = 0;
-        for (int64_t delta : ptsDeltas_) {
-            if (delta <= median * 2) {
-                sum += delta;
-                n++;
-            }
-        }
-        const int64_t mean = sum / std::max<int64_t>(n, 1);
-
-        // Only a whole number of vsyncs makes a slot. A frame rate between two of them has no
-        // steady place on the vsync grid.
-        const int64_t vsyncs = (mean + periodNs_ / 2) / periodNs_;
-        if (vsyncs >= 1 && vsyncs <= 8 && std::llabs(mean - vsyncs * periodNs_) * 100 <= periodNs_ * 15) {
-            slot = vsyncs;
-        }
-    }
-
-    if (slot != slotVsyncs_) {
-        slotVsyncs_ = slot;
-        timeline_.setSlotVsyncs(slot);
-        resetPhase();
-    }
-}
-
-// Fits a line to the phase samples from index `from` on: the game's frame interval, which with
-// host and client clocks only parts per million apart is the same on our clock, and how far the
-// samples sit from it. Two estimates, since host timestamps come in two shapes:
-// - a least squares fit, for timestamps scattered around the line (a 71.82 fps game on a 165 Hz
-//   host, alternating two and three refreshes)
-// - the median spacing, for timestamps that march exactly with the host display and step by a
-//   refresh now and then (a 71.82 fps game on a 143.64 Hz host), which would tilt a least squares
-//   line whenever a step is in the window
-// Whichever leaves the frames packed tighter around its line wins. Residuals are measured from
-// the sample at `from`.
-bool FramePacer::fitPhase(size_t from, PhaseFit* out) const {
-    if (from >= phaseSamples_.size()) {
-        return false;
-    }
-    const PhaseSample& first = phaseSamples_[from];
-    double sx = 0, sy = 0, sxx = 0, sxy = 0;
-    std::vector<double> spacings;
-    spacings.reserve(phaseSamples_.size() - from);
-    const PhaseSample* previous = nullptr;
-    for (size_t i = from; i < phaseSamples_.size(); i++) {
-        const PhaseSample& s = phaseSamples_[i];
-        const double x = static_cast<double>(s.frameIndex - first.frameIndex);
-        const double y = static_cast<double>(s.hostPtsNs - first.hostPtsNs);
-        sx += x;
-        sy += y;
-        sxx += x * x;
-        sxy += x * y;
-        if (previous) {
-            spacings.push_back(static_cast<double>(s.hostPtsNs - previous->hostPtsNs) /
-                               static_cast<double>(s.frameIndex - previous->frameIndex));
-        }
-        previous = &s;
-    }
-    const double n = static_cast<double>(phaseSamples_.size() - from);
-    const double denominator = n * sxx - sx * sx;
-    if (denominator <= 0 || spacings.empty()) {
-        return false;
-    }
-    std::nth_element(spacings.begin(), spacings.begin() + spacings.size() / 2, spacings.end());
-    const double candidates[] = {(n * sxy - sx * sy) / denominator, spacings[spacings.size() / 2]};
-
-    out->spread = 1e18;
-    for (double candidate : candidates) {
-        double high = -1e18;
-        double low = 1e18;
-        for (size_t i = from; i < phaseSamples_.size(); i++) {
-            const PhaseSample& s = phaseSamples_[i];
-            const double residual = static_cast<double>(s.hostPtsNs - first.hostPtsNs) -
-                                    candidate * static_cast<double>(s.frameIndex - first.frameIndex);
-            high = std::max(high, residual);
-            low = std::min(low, residual);
-        }
-        if (high - low < out->spread) {
-            out->spread = high - low;
-            out->interval = candidate;
-            out->latest = high;
-        }
-    }
-    return true;
-}
-
-// Frames are due at the first vsync at or after their target time.
-//
-// Host timestamps vary even when the game's own pacing is perfect. With a fixed refresh host
-// display, each frame's timestamp is the refresh at which the host showed it, which is up to a
-// host refresh after the game presented it:
-// - a game capped at 71.82 fps on a 144 Hz host is shown every second refresh, with an extra
-//   refresh every 2.8 seconds, so its timestamps slide by a refresh and jump back
-// - on a 165 Hz host they alternate between two and three refreshes
-// - on a 143.64 Hz host, the cap and the display drift slowly against each other, and while
-//   the game's presents sit near a refresh, frame time jitter lands them one refresh early or
-//   late at random for seconds at a time
-// Following those timestamps on our vsyncs reproduces the host display's judder.
-//
-// When the game runs at a steady rate, host timestamp against frame number is a straight line
-// plus that jitter. We fit the line over several seconds and schedule each frame on it, with the
-// jitter buffer measuring how late frames arrive against the line (scheduleFrom()). Frames then
-// come out evenly, one per slot (the vsyncs each frame stays on screen), and a frame the host
-// showed a refresh late is still in its own slot.
-//
-// The buffer once measured frames against their own timestamps, and the schedule sat on the line
-// as late as the latest frame in the last 16 s: two extremes added, for frames that rarely are
-// both stamped late and slow to arrive. At 60 fps on a 120 Hz Pixel 10 Pro with the Balanced
-// buffer, that crept up to 30-40 ms; 99% of arrivals against the line came to 5-8 ms less. The host's frame rate is rarely exactly a whole fraction of our refresh
-// rate, so the schedule drifts slowly against our vsyncs; we delay it, by less than a slot, to
-// keep it clear of the vsyncs where frames change, and as the drift carries it up to one we move
-// it past, which holds one frame a vsync longer or shorter: the least the rate difference
-// requires.
-//
-// If the timestamps don't fit a line (the game's frame rate varies), frames are shown at their
-// own host timestamps.
-void FramePacer::updatePhase(FrameTiming& frame) {
-    if (lastVsyncNs_ == 0) {
-        scheduleFrom(frame, frame.hostPtsNs, false, frame.hostPtsNs);
-        return;
-    }
-
-    // Instant: no buffer and no schedule. Each frame is due when it arrives, and goes to the
-    // next vsync it can make (frameVsyncNs()). The timeline goes on learning, for switching back.
-    if (timeline_.jitterBuffer() == JitterBuffer::Instant) {
-        phaseSamples_.clear();
-        phaseLocked_ = false;
-        shiftNs_ = 0;
-        slotParity_ = 0;
-        lateNs_ = 0;
-        scheduleFrom(frame, frame.hostPtsNs, false, frame.hostPtsNs);
-        frame.targetNs = frame.arrivalNs;
-
-        // With a frame every few vsyncs, frames keep to the slot after the last one shown
-        // (see frameVsyncNs()). Frames that could all have gone a vsync sooner move the slots
-        // that way: the host drifting fast, or a late frame that moved them later.
-        if (slotVsyncs_ > 1 && lastPresentVsyncNs_ != 0) {
-            const int64_t vsyncBeforeSlot = lastPresentVsyncNs_ + (slotVsyncs_ - 1) * periodNs_;
-            if (frame.arrivalNs + presentGuardNs() <= vsyncBeforeSlot - periodNs_ / 4) {
-                instantEarlyFrames_++;
-            }
-            else {
-                instantEarlyFrames_ = 0;
-            }
-        }
-        return;
-    }
-
-    const int64_t slotPeriod = slotPeriodNs();
-
-    // At a frame a vsync, locking only evens out the host's own timing, which on a Pixel 10 Pro
-    // at 120 fps cost about 3 ms more delay for 15-60% fewer uneven frames (measured when the
-    // schedule covered the latest host timestamp on top of the buffer). Low latency and Lowest latency take the delay off. With a
-    // frame every few vsyncs, both lock: unlocked, frames change on whichever vsync their own
-    // timestamp lands before, and when that sits near a vsync, the slightest jitter shows one a
-    // vsync early or late. At 60 fps on a 120 Hz Pixel 10 Pro, unlocked Lowest latency showed
-    // about one frame in a hundred for one vsync or three instead of two.
-    if (slotVsyncs_ == 1 && (timeline_.jitterBuffer() == JitterBuffer::LowLatency ||
-                             timeline_.jitterBuffer() == JitterBuffer::LowestLatency ||
-                             timeline_.jitterBuffer() == JitterBuffer::Instant)) {
-        phaseSamples_.clear();
-        phaseLocked_ = false;
-        shiftNs_ = 0;
-        slotParity_ = 0;
-        lateNs_ = 0;
-        scheduleFrom(frame, frame.hostPtsNs, false, frame.hostPtsNs);
-        return;
-    }
-
-    if (!phaseSamples_.empty()) {
-        // A gap of about two slots or more means the host didn't send a frame. Gaps of one
-        // and a half slots are a frame shown a host refresh late, which comes paired with a
-        // half-slot gap when the game's presents sit near a host refresh: counting it as two
-        // frames would add a frame for every such pair and wreck the fit.
-        const int64_t delta = frame.hostPtsNs - phaseSamples_.back().hostPtsNs;
-        frameIndex_ += std::max<int64_t>(1, (delta + slotPeriod * 3 / 10) / slotPeriod);
-    }
-    phaseSamples_.push_back({frame.arrivalNs, frameIndex_, frame.hostPtsNs});
-    while (phaseSamples_.front().timeNs < frame.arrivalNs - kPhaseWindowNs) {
-        phaseSamples_.pop_front();
-    }
-
-    auto unlock = [&]() {
-        // Frames go up at their own host timestamps, and a delay would only add latency
-        phaseLocked_ = false;
-        shiftNs_ = 0;
-        slotParity_ = 0;
-        lateNs_ = 0;
-        scheduleFrom(frame, frame.hostPtsNs, false, frame.hostPtsNs);
-    };
-
-    if (frame.arrivalNs - phaseSamples_.front().timeNs < kMinPhaseSpanNs) {
-        unlock();
-        return;
-    }
-
-    PhaseFit fit;
-    if (!fitPhase(0, &fit)) {
-        unlock();
-        return;
-    }
-
-    // Frames that fitted another line linger in the window: the host's desktop before a game
-    // started, whose timestamps sit apart from the game's. Packed loosely around a line that
-    // tries to fit both, frames were scheduled as late as the latest of them against it, up to
-    // 20 ms on an iPlay 70 mini Ultra going from the desktop into a 60 fps game, until they left
-    // the window 16 s later. When the last few seconds fit a line tightly by themselves, the
-    // frames before them are dropped and the schedule starts from that line.
-    bool refitted = false;
-    if (fit.spread > kTrimSpread * static_cast<double>(slotPeriod) &&
-            frame.arrivalNs - phaseSamples_.front().timeNs > kRelockWindowNs + kMinPhaseSpanNs) {
-        size_t recentStart = 0;
-        while (phaseSamples_[recentStart].timeNs < frame.arrivalNs - kRelockWindowNs) {
-            recentStart++;
-        }
-        PhaseFit recent;
-        if (fitPhase(recentStart, &recent) && recent.spread < kTightSpread * static_cast<double>(slotPeriod)) {
-            const PhaseSample& oldFirst = phaseSamples_.front();
-            const PhaseSample& newFirst = phaseSamples_[recentStart];
-            const double moved =
-                    (static_cast<double>(newFirst.hostPtsNs) + recent.interval * static_cast<double>(frameIndex_ - newFirst.frameIndex)) -
-                    (static_cast<double>(oldFirst.hostPtsNs) + fit.interval * static_cast<double>(frameIndex_ - oldFirst.frameIndex));
-
-            // A line that moves later would take the schedule with it, since the buffer was
-            // measured against the old one, and the buffer only comes down slowly: on an iPlay
-            // 70 mini Ultra at 120 fps, a refit after a few seconds of uneven host timestamps
-            // moved the line 4.6 ms later, frames went a vsync later, and stayed there for 25 s
-            // with nothing arriving any later than before. Measured against the new line instead,
-            // the schedule stays put, and the buffer still grows at once if frames need it to.
-            // A line that moves earlier (one from the desktop the game started from) moves the
-            // schedule with it.
-            if (transitOnLine_ && moved > 0) {
-                timeline_.shift(-static_cast<int64_t>(std::llround(moved)));
-            }
-            phaseSamples_.erase(phaseSamples_.begin(), phaseSamples_.begin() + static_cast<std::ptrdiff_t>(recentStart));
-            fit = recent;
-            refitted = true;
-        }
-    }
-    const PhaseSample& first = phaseSamples_.front();
-    const double interval = fit.interval;
-    const double latest = fit.latest;
-    const double spread = fit.spread;
-
-    driftPerFrame_ = (interval - static_cast<double>(slotPeriod)) / static_cast<double>(slotPeriod);
-    if (std::fabs(driftPerFrame_) > kMaxDriftPerFrame ||
-            spread / static_cast<double>(slotPeriod) > (phaseLocked_ ? kUnlockArc : kLockArc)) {
-        unlock();
-        // Start over from the last few seconds, so a burst of uneven frames stops counting
-        // against the fit once it's over rather than after the whole window (seconds of steady
-        // frames left unlocked on a Pixel 10 Pro)
-        while (!phaseSamples_.empty() && phaseSamples_.front().timeNs < frame.arrivalNs - kRelockWindowNs) {
-            phaseSamples_.pop_front();
-        }
-        return;
-    }
-
-    // Schedule this frame on the line. Balanced and Smooth measure the jitter buffer against the
-    // line, which covers frames the host stamped late and frames slow to arrive in one percentile,
-    // and caps both together (bufferCapNs()).
-    // Low and Lowest latency, whose buffers cover less, schedule frames as late as the latest
-    // recent one against the line and measure the buffer against frames' own timestamps: with
-    // their buffer measured against the line, the frames at the start of each stretch of late
-    // host timestamps came out late (up to 18 uneven frames in two minutes where 1 is needed,
-    // and 30-50% more on a Pixel 10 Pro at 120 Hz).
-    //
-    // A frame landing later moves the schedule at once; once late frames stop, it comes back
-    // slowly, since on a fixed refresh host they tend to return (the next time the game's
-    // presents cross a host refresh). The schedule is carried from frame to frame so that
-    // refitting the line doesn't move it.
-    const bool againstLine = timeline_.jitterBuffer() == JitterBuffer::Balanced ||
-                             timeline_.jitterBuffer() == JitterBuffer::Smooth;
-    const double x = static_cast<double>(frameIndex_ - first.frameIndex);
-    const double line = static_cast<double>(first.hostPtsNs) + interval * x;
-    double scheduled = againstLine ? line : line + latest;
-    if (phaseLocked_ && !refitted) {
-        const double carried = scheduledPtsNs_ + interval * static_cast<double>(frameIndex_ - scheduledIndex_);
-        if (scheduled < carried) {
-            scheduled = std::max(scheduled, carried - static_cast<double>(slotPeriod) * kLateDecayPerFrame);
-        }
-    }
-    else if (!phaseLocked_) {
-        lockedSinceNs_ = frame.arrivalNs;
-        soonerSinceNs_ = 0;
-    }
-    if (againstLine) {
-        const int64_t scheduledNs = static_cast<int64_t>(std::llround(scheduled));
-        scheduleFrom(frame, scheduledNs, true, scheduledNs);
-    }
-    else {
-        scheduleFrom(frame, frame.hostPtsNs, false, static_cast<int64_t>(std::llround(scheduled)));
-
-        // The delay after the line counts toward the preset's cap along with the buffer
-        // (kLowestLatencyCapSlots), and gives way first. Frames the host stamped later than the
-        // schedule then come out late, shown as they arrive.
-        const double over = static_cast<double>(timeline_.bufferNs() - bufferCapNs()) + (scheduled - line);
-        if (over > 0) {
-            scheduled -= std::min(over, scheduled - line);
-            frame.targetNs = static_cast<int64_t>(std::llround(scheduled)) + timeline_.offsetNs();
-        }
-    }
-    scheduledPtsNs_ = scheduled;
-    scheduledIndex_ = frameIndex_;
-    lateNs_ = scheduled - line;
-    phaseLocked_ = true;
-
-    // Where the schedule sits within the slot, as a narrow arc that allows for the fit
-    // wobbling as frames enter and leave the window
-    const int64_t slotStartNs = lastVsyncNs_ - (vsyncIndex_ % slotVsyncs_) * periodNs_;
-    const double width = kScheduleWidth;
-    const double start = wrapCycles(static_cast<double>(frame.targetNs - slotStartNs) / slotPeriod - width / 2);
-    const double margin = kPhaseMargin;
-
-    // With the slot starting `parity` vsyncs later, the delay that clears the arc from the
-    // vsyncs where frames change, and how long the last frame in the arc then waits
-    struct Placement {
-        double shift;
-        double delay;
-    };
-    auto place = [&](int64_t parity) {
-        const double s = wrapCycles(start - static_cast<double>(parity) / slotVsyncs_);
-        double shift;
-        if (s >= margin && s + width <= 1.0 - margin) {
-            shift = 0.0;
-        }
-        else if (s < margin) {
-            shift = margin - s;
-        }
-        else {
-            shift = 1.0 + margin - s;
-        }
-        const double end = s + shift + width;
-        return Placement {shift, shift + (std::ceil(end) - end)};
-    };
-
-    // Is the arc, as currently placed, still clear of the vsyncs?
-    const double current = wrapCycles(start - static_cast<double>(slotParity_) / slotVsyncs_ +
-                                      static_cast<double>(shiftNs_) / slotPeriod);
-    const bool clear = current >= margin / 2 && current + width <= 1.0 - margin / 2;
-    const double currentEnd = current + width;
-    const double currentDelay = static_cast<double>(shiftNs_) / slotPeriod + (std::ceil(currentEnd) - currentEnd);
-
-    // Which vsync the newest frame would be shown at under a placement. A new placement may
-    // move frames by at most one vsync, in the direction the host drifts: one frame held a
-    // vsync shorter (host running fast) or longer (host running slow). Otherwise a change
-    // meant to gain a vsync could skip a frame and then hold another one long.
-    auto shownAt = [&](int64_t parity, double shift) {
-        const double x = static_cast<double>(vsyncIndex_) +
-                (static_cast<double>(frame.targetNs - lastVsyncNs_) + shift * slotPeriod) / periodNs_;
-        int64_t n = static_cast<int64_t>(std::ceil(x - 1e-6));
-        while (((n - parity) % slotVsyncs_ + slotVsyncs_) % slotVsyncs_ != 0) {
-            n++;
-        }
-        return n;
-    };
-    const int64_t shownNow = shownAt(slotParity_, static_cast<double>(shiftNs_) / slotPeriod);
-    const int64_t preferredStep = driftPerFrame_ < 0 ? -1 : 1;
-
-    bool found = false;
-    int64_t bestParity = slotParity_;
-    Placement best {0.0, 0.0};
-    int bestRank = 0;
-    for (int64_t parity = 0; parity < slotVsyncs_; parity++) {
-        const Placement p = place(parity);
-        const int64_t step = shownAt(parity, p.shift) - shownNow;
-        // No move at all is best, then one vsync with the drift, then one against it
-        int rank;
-        if (step == 0) {
-            rank = 0;
-        }
-        else if (step == preferredStep) {
-            rank = 1;
-        }
-        else if (std::llabs(step) == 1) {
-            rank = 2;
-        }
-        else {
-            rank = 3 + static_cast<int>(std::llabs(step));
-        }
-        if (!found || rank < bestRank || (rank == bestRank && p.delay < best.delay)) {
-            found = true;
-            best = p;
-            bestParity = parity;
-            bestRank = rank;
-        }
-    }
-
-    // Move when the arc is about to reach a vsync, or when another placement would show
-    // frames at least half a vsync sooner for no more than one frame held a vsync short
-    // Only right after locking: later, each such move would be a visible hitch traded for
-    // under a vsync of latency
-    bool muchSooner = false;
-    if (clear && frame.arrivalNs - lockedSinceNs_ < kPlacementSettleNs) {
-        for (int64_t parity = 0; parity < slotVsyncs_; parity++) {
-            const Placement p = place(parity);
-            const int64_t step = shownAt(parity, p.shift) - shownNow;
-            if (step == -1 && slotVsyncs_ > 1 && p.delay + 0.5 / slotVsyncs_ < currentDelay) {
-                muchSooner = true;
-                best = p;
-                bestParity = parity;
-                break;
-            }
-        }
-    }
-    if (!clear || muchSooner) {
-        slotParity_ = bestParity;
-        shiftNs_ = static_cast<int64_t>(best.shift * slotPeriod);
-        soonerSinceNs_ = 0;
-        return;
-    }
-
-    // Settled, the slots only move when frames come too close to their vsync, which a growing
-    // buffer does by moving them a vsync later. Once it shrinks again, nothing moved them back:
-    // on an iPlay 70 mini Ultra streaming a 72 fps game at 144 Hz, a second of network jitter
-    // grew the buffer from 2.4 to 5.7 ms, frames went a vsync later, and when it came back down
-    // two seconds later they stayed there for the remaining 45 s, 7 ms later than they needed
-    // to be. When every frame for kSoonerHoldNs could have made the vsync before its own, with
-    // room to spare so that the jitter that just passed doesn't move them straight back, the
-    // slots move there: one frame held a vsync short, for a vsync less delay from then on. Not
-    // when the host runs slow enough to carry them back within kSoonerKeepNs, which would only
-    // trade the vsync for a second uneven frame (a host 0.03% slow at 72 fps on 144 Hz, in
-    // frame_pacer_test).
-    const bool keepsSooner = driftPerFrame_ <= 0 ||
-            1.0 / static_cast<double>(slotVsyncs_) / driftPerFrame_ * static_cast<double>(slotPeriod) >= kSoonerKeepNs;
-    if (slotVsyncs_ > 1 && keepsSooner && frame.arrivalNs - lockedSinceNs_ >= kPlacementSettleNs) {
-        const int64_t guard = presentGuardNs();
-        const int64_t shownIndex = shownAt(slotParity_, static_cast<double>(shiftNs_ + guard) / slotPeriod);
-        const int64_t soonerVsyncNs = lastVsyncNs_ + (shownIndex - 1 - vsyncIndex_) * periodNs_;
-        const int64_t room = soonerVsyncNs - (frame.targetNs + shiftNs_ + guard);
-        if (room < periodNs_ / kSoonerRoomDivisor) {
-            soonerSinceNs_ = 0;
-        }
-        else if (soonerSinceNs_ == 0) {
-            soonerSinceNs_ = frame.arrivalNs;
-        }
-        else if (frame.arrivalNs - soonerSinceNs_ >= kSoonerHoldNs) {
-            slotParity_ = (slotParity_ + slotVsyncs_ - 1) % slotVsyncs_;
-            soonerSinceNs_ = 0;
-        }
-    }
-    else {
-        soonerSinceNs_ = 0;
-    }
-}
 
 int FramePacer::onVsync(int64_t vsyncNs, const FrameTiming* frames, size_t count) {
     trackVsync(vsyncNs);
@@ -858,9 +178,77 @@ int FramePacer::onVsync(int64_t vsyncNs, const FrameTiming* frames, size_t count
             break;
 
         case PacingMode::CapFps:
-        case PacingMode::Smoothness:
-            choice = count > 0 ? 0 : -1;
+        case PacingMode::Smoothness: {
+            // Every frame in order, one a vsync. On a refresh 2 to 4 times the stream's rate (60 fps
+            // on 120 Hz) a frame then went up at the next vsync after it came, so jitter left one up
+            // for a vsync and the next for three, and no frame waited to cover it. There frames go up
+            // no more often than the stream's rate, as in Balanced: an early one waits for its turn,
+            // and frames that come in time stay the same number of vsyncs.
+            if (count == 0) {
+                break;
+            }
+            const int held = heldVsyncs();
+            if (held <= 1) {
+                earlySinceNs_ = 0;
+                choice = 0;
+                break;
+            }
+            const int64_t turnNs = streamIntervalNs_ * 8 / 10;
+            const int64_t sinceLastNs = vsyncNs - lastPresentVsyncNs_;
+            if (sinceLastNs < turnNs) {
+                // A host whose clock runs a little ahead of the screen (60.000 fps on 119.88 Hz) brings
+                // each frame a little earlier for its turn than the one before. As MediaCodec's turns do
+                // (FramePacingPolicy.earlyForTurn), once frames have waited more than a vsync at their
+                // turn for kEarlyForNs in a row, the oldest goes up at the vsync before its turn, which
+                // leaves the frame before it up a vsync short, and the turns count from there. That
+                // takes back a vsync every two seconds at most, about 4 ms a second at 120 Hz.
+                const bool earlyTurn = sinceLastNs >= turnNs - periodNs_ && earlySinceNs_ != 0 &&
+                                       vsyncNs - earlySinceNs_ >= kEarlyForNs && frames[0].arrivalNs > 0 &&
+                                       vsyncNs - frames[0].arrivalNs >= kEarlySpareNs;
+                // Nor does a frame wait more than held vsyncs past the first one it is there for, as
+                // MediaCodec's frames wait at most a stream frame past the first refresh they can make
+                // (FramePacingPolicy.heldTargetNs with everyFrame); of several that have, the newest goes
+                // up, as there, rather than each a vsync after the last. A host further ahead than those
+                // moves take back (60.000 fps on 119.1 Hz) brings each frame that old before its turn, and
+                // it goes up then, a vsync early: before, the frames backed up until one gave way, 24 in
+                // two minutes there. The early turns' timer runs on through this, as MediaCodec's does
+                // through its limit: there this fires every 1.1-1.8 s, and clearing the timer kept the
+                // early turns from ever firing, so frames waited 20.7 ms on average instead of 17-18.
+                const int64_t longestNs = held * periodNs_;
+                if (frames[0].arrivalNs > 0 && vsyncNs - frames[0].arrivalNs > longestNs) {
+                    choice = 0;
+                    while (static_cast<size_t>(choice) + 1 < count && frames[choice + 1].arrivalNs > 0 &&
+                           vsyncNs - frames[choice + 1].arrivalNs > longestNs) {
+                        choice++;
+                    }
+                }
+                else if (earlyTurn) {
+                    choice = 0;
+                    earlySinceNs_ = 0;
+                }
+                break;
+            }
+            // At its turn the oldest frame goes up. Only when the one behind it is more than a stream
+            // frame old too does it give way to it: two or more frames have backed up (a burst or a
+            // stall), and the desktop likewise drops a picture more than a frame old once a newer one
+            // is due (present::Pacer::take_due). One frame a turn never caught up: a burst kept its
+            // backlog for good, and 60.000 fps on 119.88 Hz added a frame every 17 s until the queue
+            // overflowed. Skipping any frame more than a stream frame old with a newer one behind it
+            // dropped one every 17 s there instead, and steadily with frames up to 8 ms either side of
+            // their time, which often come that old with the next one there.
+            choice = 0;
+            while (static_cast<size_t>(choice) + 1 < count && frames[choice + 1].arrivalNs > 0 &&
+                   vsyncNs - frames[choice + 1].arrivalNs > streamIntervalNs_) {
+                choice++;
+            }
+            if (frames[choice].arrivalNs <= 0 || vsyncNs - frames[choice].arrivalNs < periodNs_ + kEarlySpareNs) {
+                earlySinceNs_ = 0;
+            }
+            else if (earlySinceNs_ == 0) {
+                earlySinceNs_ = vsyncNs;
+            }
             break;
+        }
 
         case PacingMode::HostTimed: {
             if (count == 0) {
@@ -1055,7 +443,8 @@ bool FramePacer::partialDeadlineOffsetNs(const FrameTiming& frame, int64_t* offs
         return false;
     }
 
-    std::vector<int64_t> costs(readyCosts_.begin(), readyCosts_.end());
+    std::vector<int64_t>& costs = costScratch_;
+    costs.assign(readyCosts_.begin(), readyCosts_.end());
     const auto percentile = costs.begin() + (costs.size() - 1) * kPartialReadyPercentile / 100;
     std::nth_element(costs.begin(), percentile, costs.end());
 
@@ -1082,4 +471,13 @@ bool FramePacer::partialDeadlineOffsetNs(const FrameTiming& frame, int64_t* offs
     return true;
 }
 
+
 }  // namespace vkr
+
+// Host unit tests (client/app/src/test/native/vulkan_frame_pacer_test.cpp) compile by
+// #include'ing frame_pacer.cpp directly as a single translation unit. Android.mk defines
+// VKR_FRAME_PACER_SEPARATE_TUS when compiling the split translation units separately.
+#ifndef VKR_FRAME_PACER_SEPARATE_TUS
+#include "frame_pacer_timeline.cpp"
+#include "frame_pacer_phase.cpp"
+#endif

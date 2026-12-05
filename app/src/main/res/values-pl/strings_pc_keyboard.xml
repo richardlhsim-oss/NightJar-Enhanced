@@ -6,7 +6,8 @@
     <string name="pc_keyboard_layout_us">Angielski (USA)</string>
     <string name="pc_keyboard_layout_de">Niemiecki (QWERTZ)</string>
     <string name="pc_keyboard_layout_title">Układ klawiatury</string>
-    <string name="pc_keyboard_layout_summary">Układ ekranowej klawiatury PC. Klawisze wysyłają pozycje klawiszy, więc to układ klawiatury Windows na komputerze decyduje, jaki znak zostanie wpisany. Ustaw oba na ten sam układ.</string>
+    <string name="pc_keyboard_layout_summary">Oznaczenia klawiszy na ekranowej klawiaturze PC. Dopasuj do układu klawiatury Windows na komputerze, aby wpisywane znaki się zgadzały.</string>
     <string name="pc_keyboard_size_title">Rozmiar klawiatury</string>
     <string name="pc_keyboard_opacity_title">Przezroczystość klawiatury</string>
+    <string name="pc_keyboard_layout_fr">Francuski (AZERTY)</string>
 </resources>

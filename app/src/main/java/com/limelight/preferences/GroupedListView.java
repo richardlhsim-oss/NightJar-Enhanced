@@ -25,6 +25,7 @@ public final class GroupedListView extends ListView {
     private final RectF box = new RectF();
     private final float radius;
     private final float inset;
+    private boolean bottomFade;
 
     GroupedListView(Context context) {
         super(context);
@@ -36,6 +37,20 @@ public final class GroupedListView extends ListView {
         rim.setStrokeWidth(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1, getResources().getDisplayMetrics()));
         rim.setColor(MaterialColors.getColor(this, R.attr.glassGroupRim));
         hairline.setColor(NightSkyView.separator(context));
+        // Scrolled, the rows fade out at the top as they do into the page's foot, not cut off under the title (#61).
+        setVerticalFadingEdgeEnabled(true);
+        setFadingEdgeLength(getResources().getDimensionPixelSize(R.dimen.settings_top_fade));
+    }
+
+    /** Enables the bottom vertical fading edge (used on the TV settings rail so overflow fades cleanly above overscan). */
+    void setBottomFadeEnabled(boolean enabled) {
+        bottomFade = enabled;
+    }
+
+    /** The bottom is the page's: its foot fade on a phone, the screen's edge elsewhere unless enabled on the TV rail. */
+    @Override
+    protected float getBottomFadingEdgeStrength() {
+        return bottomFade ? super.getBottomFadingEdgeStrength() : 0f;
     }
 
     /** The group draws its own hairlines; PreferenceFragment sets the theme's full-width divider after onCreateView. */
@@ -85,8 +100,9 @@ public final class GroupedListView extends ListView {
         View top = getChildAt(from);
         View bottom = getChildAt(to);
         // A group running past the list's edge keeps its corners out of sight.
-        float y0 = top.getTop() - (grouped(first + from - 1) ? radius * 2 : 0);
-        float y1 = bottom.getBottom() + (grouped(first + to + 1) ? radius * 2 : 0);
+        // A row cut at the edge, or dropped there while scrolling, never closes the card on screen.
+        float y0 = grouped(first + from - 1) ? Math.min(top.getTop(), 0) - radius * 2 : top.getTop();
+        float y1 = grouped(first + to + 1) ? Math.max(bottom.getBottom(), getHeight()) + radius * 2 : bottom.getBottom();
         box.set(top.getLeft(), y0, top.getRight(), y1);
         canvas.drawRoundRect(box, radius, radius, fill);
         float half = rim.getStrokeWidth() / 2;

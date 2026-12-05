@@ -9,12 +9,8 @@ import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.TestHosts;
 import com.limelight.preferences.PreferenceConfiguration;
-import com.limelight.ui.RustStreamMenuModel;
 import com.limelight.ui.StreamMenu;
-import com.limelight.ui.StreamMenuModel;
 
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -29,16 +25,6 @@ import static org.junit.Assert.*;
         shadows = PcViewLifecycleTest.NoNativeMoonBridge.class,
         instrumentedPackages = "com.limelight.nvstream.jni")
 public class GameStreamMenuTest {
-    @Before
-    public void answerFromThePolicySources() {
-        StreamMenuModel.use(new RustStreamMenuModel());
-    }
-
-    @After
-    public void forgetTheModel() {
-        StreamMenuModel.use(null);
-    }
-
     private static Game streamingGame(String fixture) {
         return streamingGame(Game.class, fixture);
     }
@@ -90,8 +76,9 @@ public class GameStreamMenuTest {
         StreamMenu menu = ReflectionHelpers.getField(game.menuActions, "streamMenuSheet");
         assertNotNull("Back opens the stream menu", menu);
         assertEquals(StreamMenu.Page.MAIN, menu.page());
+        assertEquals(com.limelight.ui.ControlCenterModel.QUICK, menu.module());
         assertNotNull(menu.row(StreamMenu.Item.QUIT_GAME));
-        assertNotNull(menu.row(StreamMenu.Item.BITRATE));
+        assertNotNull(menu.reveal(StreamMenu.Item.BITRATE));
         menu.sheet().dismiss();
         idle();
         assertNull(ReflectionHelpers.getField(game.menuActions, "streamMenuSheet"));
@@ -148,13 +135,13 @@ public class GameStreamMenuTest {
         StreamMenu menu = open(game);
         PreferenceConfiguration prefs = ReflectionHelpers.getField(game, "prefConfig");
         assertFalse(prefs.enablePerfOverlay);
-        menu.row(StreamMenu.Item.OVERLAY).performClick();
+        menu.reveal(StreamMenu.Item.OVERLAY).performClick();
         assertTrue("The overlay toggles in place", prefs.enablePerfOverlay);
         assertEquals(View.VISIBLE, game.findViewById(R.id.performanceOverlayScroll).getVisibility());
         assertTrue(menu.sheet().isShowing());
         assertTrue(menu.row(StreamMenu.Item.OVERLAY).isChecked());
 
-        menu.row(StreamMenu.Item.CLIPBOARD_RECEIVE).performClick();
+        menu.reveal(StreamMenu.Item.CLIPBOARD_RECEIVE).performClick();
         assertFalse(menu.sheet().isShowing());
         idle();
         assertNull(ReflectionHelpers.getField(game.menuActions, "streamMenuSheet"));
@@ -168,7 +155,7 @@ public class GameStreamMenuTest {
         prefs.enablePerfOverlay = true;
         game.findViewById(R.id.performanceOverlayScroll).setVisibility(View.VISIBLE);
         StreamMenu menu = open(game);
-        menu.row(StreamMenu.Item.OVERLAY_PAGE).performClick();
+        menu.reveal(StreamMenu.Item.OVERLAY_PAGE).performClick();
         menu.row(StreamMenu.Item.OVERLAY_BOTTOM_RIGHT).performClick();
         runMenuAction(game);
         assertEquals("bottom_right", stored.getString("performance_overlay_position", ""));
@@ -176,7 +163,7 @@ public class GameStreamMenuTest {
         assertTrue("A corner leaves the overlay on", prefs.enablePerfOverlay);
 
         menu = open(game);
-        menu.row(StreamMenu.Item.OVERLAY_PAGE).performClick();
+        menu.reveal(StreamMenu.Item.OVERLAY_PAGE).performClick();
         menu.row(StreamMenu.Item.OVERLAY_OFF).performClick();
         runMenuAction(game);
         assertFalse(prefs.enablePerfOverlay);
@@ -192,7 +179,7 @@ public class GameStreamMenuTest {
     public void backInTheOverlayPageReturnsToTheStreamMenu() {
         Game game = streamingGame("rubylight-serverinfo.xml");
         StreamMenu menu = open(game);
-        menu.row(StreamMenu.Item.OVERLAY_PAGE).performClick();
+        menu.reveal(StreamMenu.Item.OVERLAY_PAGE).performClick();
         assertEquals(StreamMenu.Page.OVERLAY, menu.page());
         menu.sheet().onBackPressed();
         assertEquals(StreamMenu.Page.MAIN, menu.page());
@@ -208,7 +195,7 @@ public class GameStreamMenuTest {
     public void aUsbDriverPadStepsBackAndChoosesInTheMenu() {
         Game game = streamingGame("rubylight-serverinfo.xml");
         StreamMenu menu = open(game);
-        menu.row(StreamMenu.Item.OVERLAY_PAGE).performClick();
+        menu.reveal(StreamMenu.Item.OVERLAY_PAGE).performClick();
         game.steerStreamMenu(android.view.KeyEvent.KEYCODE_BUTTON_B);
         assertEquals("B returns from the page", StreamMenu.Page.MAIN, menu.page());
         assertTrue(menu.sheet().isShowing());
@@ -245,10 +232,14 @@ public class GameStreamMenuTest {
     public void gameStreamGetsNoHostSectionAndNoQualitySection() {
         Game game = streamingGame("gamestream-serverinfo.xml");
         StreamMenu menu = open(game);
-        for (StreamMenu.Entry entry : menu.entries()) {
-            assertNotEquals(entry.toString(), StreamMenu.Section.HOST, entry.section);
-            assertNotEquals(entry.toString(), StreamMenu.Section.QUALITY, entry.section);
+        for (String module : menu.modules()) {
+            menu.select(module);
+            for (StreamMenu.Entry entry : menu.entries()) {
+                assertNotEquals(entry.toString(), StreamMenu.Section.HOST, entry.section);
+                assertNotEquals(entry.toString(), StreamMenu.Section.QUALITY, entry.section);
+            }
         }
+        assertFalse("nothing of the PC's to show", menu.modules().contains(com.limelight.ui.ControlCenterModel.PC));
         menu.sheet().dismiss();
     }
 
@@ -310,7 +301,93 @@ public class GameStreamMenuTest {
         assertEquals(1440, options.streamHeight);
     }
 
+    /**
+     * A reconfigure while the menu is open: split screen made a 1600x900 stream 948x970 and the open menu's header
+     * still said 900p. The header names the size, and the rate, the stream has now.
+     */
+    @Test
+    public void theOpenMenusHeaderFollowsAReconfigure() {
+        Game game = streamingGame("rubylight-serverinfo.xml");
+        PreferenceConfiguration prefs = ReflectionHelpers.getField(game, "prefConfig");
+        prefs.width = 1600;
+        prefs.height = 900;
+        ReflectionHelpers.setField(game, "streamWidth", 1600);
+        ReflectionHelpers.setField(game, "streamHeight", 900);
+        ReflectionHelpers.setField(game, "streamFps", 60);
+        StreamMenu menu = open(game);
+        assertTrue(menu.sheet().subtitle().getText().toString(),
+                menu.sheet().subtitle().getText().toString().startsWith("900p · 60 FPS"));
+        // As the window already shows it, so only the size the frames come in changes.
+        prefs.width = 948;
+        prefs.height = 970;
+        game.videoOutput.applyStreamSize(948, 970);
+        assertTrue(menu.sheet().subtitle().getText().toString(),
+                menu.sheet().subtitle().getText().toString().startsWith("948p · 60 FPS"));
+        menu.sheet().dismiss();
+        idle();
+    }
+
     // The chosen item runs once the menu is gone and the stream has focus: give it that focus.
+    /**
+     * Issue 142: the menu takes the system keyboard away while it is open, so its Keyboard tile (Y) read it as closed
+     * and opened it again. The tile closes a keyboard that was open when the menu opened.
+     */
+    @Test
+    public void theKeyboardTileClosesASystemKeyboardThatWasOpenWhenTheMenuOpened() {
+        java.util.List<int[]> keys = new java.util.ArrayList<>();
+        Game game = streamingGame(Game.class, "rubylight-serverinfo.xml", keys);
+        ReflectionHelpers.setField(game, "keyboardTranslator", new com.limelight.binding.input.KeyboardTranslator());
+        ReflectionHelpers.setField(game, "inputCaptureProvider", new com.limelight.binding.input.capture.InputCaptureProvider() { });
+        com.limelight.ui.StreamView stream = game.findViewById(R.id.surfaceView);
+        ReflectionHelpers.setField(game, "streamView", stream);
+        com.limelight.ui.LegacyKeyboardInsets legacy = new com.limelight.ui.LegacyKeyboardInsets(game,
+                game.findViewById(android.R.id.content), (visible, bottom) -> { });
+        ReflectionHelpers.setField(game, "legacyKeyboard", legacy);
+        android.view.inputmethod.InputMethodManager input = (android.view.inputmethod.InputMethodManager)
+                game.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
+        stream.requestFocus();
+        input.showSoftInput(stream, 0);
+        ReflectionHelpers.setField(legacy, "visible", true);
+
+        StreamMenu menu = open(game);
+        // The menu window has the focus: the keyboard is gone until the stream has it again.
+        ReflectionHelpers.setField(legacy, "visible", false);
+        assertTrue("Y runs the Keyboard tile", menu.hotkey(android.view.KeyEvent.KEYCODE_BUTTON_Y));
+        assertFalse(menu.sheet().isShowing());
+        runMenuAction(game);
+        assertFalse("The tile closed the keyboard", org.robolectric.Shadows.shadowOf(input).isSoftInputVisible());
+
+        // With the keyboard closed as the menu opens, the same tile opens it.
+        menu = open(game);
+        assertTrue(menu.hotkey(android.view.KeyEvent.KEYCODE_BUTTON_Y));
+        runMenuAction(game);
+        assertTrue(org.robolectric.Shadows.shadowOf(input).isSoftInputVisible());
+    }
+
+    @Test
+    public void controlStreamQuickSuspendUpdatesOpenMenuAndStatusLine() {
+        Game game = streamingGame("rubylight-serverinfo.xml");
+        StreamMenu menu = open(game);
+        com.limelight.nvstream.jni.MoonBridge.setupBridge(null, null, game, null);
+        try {
+            com.limelight.nvstream.jni.MoonBridge.bridgeClQuickSuspend(0, 2, 0, 2, 1_763_772_200_000L);
+            idle();
+            assertNotNull("open Control Center switches to Resume game", menu.reveal(StreamMenu.Item.RESUME_GAME));
+            assertTrue("paused status stays in stream notes",
+                    game.messages.notes().contains(game.getString(R.string.quick_suspend_paused)));
+
+            com.limelight.nvstream.jni.MoonBridge.bridgeClQuickSuspend(0, 1, 0, 0, 0L);
+            idle();
+            assertNotNull("open Control Center switches back to Suspend game", menu.reveal(StreamMenu.Item.SUSPEND_GAME));
+            assertFalse("paused status clears on resume",
+                    game.messages.notes().contains(game.getString(R.string.quick_suspend_paused)));
+        } finally {
+            com.limelight.nvstream.jni.MoonBridge.cleanupBridge();
+            menu.sheet().dismiss();
+            idle();
+        }
+    }
+
     private static void runMenuAction(Game game) {
         idle();
         WindowFocusActionQueue queue = ReflectionHelpers.getField(game, "windowFocusActions");
@@ -321,10 +398,10 @@ public class GameStreamMenuTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     }
 
-    /** The one way out that ends the game is the panel's red capsule, in the ink that reads on its fill. */
+    /** The one way out that ends the game wears the Obsidian Ruby outlined soft-danger capsule ink. */
     static final class MaterialButtonColors {
         static void assertRedCapsule(com.google.android.material.button.MaterialButton button) {
-            int ink = androidx.core.content.ContextCompat.getColor(button.getContext(), R.color.nj_color_on_danger_fill);
+            int ink = androidx.core.content.ContextCompat.getColor(button.getContext(), R.color.nj_color_danger_text);
             assertEquals(ink, button.getCurrentTextColor());
         }
     }

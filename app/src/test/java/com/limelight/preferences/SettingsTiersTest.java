@@ -106,22 +106,45 @@ public class SettingsTiersTest {
             for (String key : main) {
                 assertTrue(key + " is a row of " + section, sections.get(section).contains(key));
             }
-            assertTrue("the More row ends " + section, sections.get(section).get(sections.get(section).size() - 1)
-                    .equals(StreamSettings.MORE_PREFIX + section));
+            // The main rows come first, in the tier's order (Customize's switches sit among them), then the More row.
+            List<String> rows = sections.get(section);
+            if (section.equals("simple")) {
+                // The simple layer has no More row: all six of its rows are main.
+                assertEquals(section + " shows its main rows", main, rows);
+                continue;
+            }
+            List<String> first = new ArrayList<>(rows.subList(0, rows.indexOf(StreamSettings.MORE_PREFIX + section)));
+            assertEquals(section + " opens on its main rows, then More", main, first);
         }
     }
 
     @Test
-    public void aMainRowNeverDependsOnAFoldedOne() throws Exception {
+    public void noRowDeclaresADependencyBecauseRowsThatDoNotApplyAreHidden() throws Exception {
         Map<String, String> dependencies = new LinkedHashMap<>();
-        Map<String, List<String>> sections = sectionKeys(dependencies);
-        for (Map.Entry<String, List<String>> section : sections.entrySet()) {
-            for (String key : section.getValue()) {
-                String dependency = dependencies.get(key);
-                if (dependency == null || StreamSettings.foldsInSection(context(), section.getKey(), key)) continue;
-                assertFalse(key + " shows while " + dependency + " folds",
-                        StreamSettings.foldsInSection(context(), section.getKey(), dependency));
-            }
+        sectionKeys(dependencies);
+        assertEquals("rows hide through SettingRules instead of greying", new LinkedHashMap<>(), dependencies);
+    }
+
+    /** A row hidden because its switch is off leaves the More count, and comes back in its place when it is on. */
+    @Test
+    public void aHiddenDependentRowLeavesTheMoreCountAndComesBack() {
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = controller.get();
+            android.content.SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context());
+            prefs.edit().putBoolean("checkbox_dual_screen", false).commit();
+            StreamSettings.SettingsFragment fragment = openFolded(screen, "streaming");
+            String off = String.valueOf(fragment.findPreference("more_streaming").getTitle());
+            click(fragment.findPreference("more_streaming"));
+            settle(screen);
+            assertFalse(visible(fragment).contains("list_resolution_screen2"));
+            prefs.edit().putBoolean("checkbox_dual_screen", true).commit();
+            settle(screen);
+            List<String> shown = visible(fragment);
+            assertEquals("back right after its switch", shown.indexOf("checkbox_dual_screen") + 1,
+                    shown.indexOf("list_resolution_screen2"));
+            click(fragment.findPreference("more_streaming"));
+            settle(screen);
+            assertNotEquals("the count follows", off, String.valueOf(fragment.findPreference("more_streaming").getTitle()));
         }
     }
 
@@ -257,7 +280,7 @@ public class SettingsTiersTest {
             assertTrue(StreamSettings.foldsInSection(screen, "streaming", key));
             assertFalse(visible(openFolded(screen, "streaming")).contains(key));
 
-            StreamSettings.SettingsFragment results = search(screen, "Ride out network drops");
+            StreamSettings.SettingsFragment results = search(screen, "Network dropout timeout");
             Preference result = results.getPreferenceScreen().findPreference("search_result_" + key);
             assertNotNull("search finds the folded row", result);
             assertNull("search lists no More row", results.getPreferenceScreen().findPreference("search_result_more_streaming"));
@@ -272,13 +295,13 @@ public class SettingsTiersTest {
 
     @Test
     public void aLinkToAFoldedRowOpensItsSectionUnfolded() {
-        android.content.Intent link = StreamSettings.intent(context(), null, "checkbox_link_probe");
+        android.content.Intent link = StreamSettings.intent(context(), null, "checkbox_show_gyro_diagnostics");
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class, link).setup()) {
             StreamSettings screen = controller.get();
             settle(screen);
             StreamSettings.SettingsFragment section = (StreamSettings.SettingsFragment) shown(screen);
-            assertTrue(visible(section).contains("checkbox_link_probe"));
-            assertTrue(screen.moreOpen.contains("advanced"));
+            assertTrue(visible(section).contains("checkbox_show_gyro_diagnostics"));
+            assertTrue(screen.moreOpen.contains("debug"));
         }
     }
 
@@ -296,70 +319,53 @@ public class SettingsTiersTest {
     }
 
     @Test
-    public void tellThePcSitsInDebugAndTheLinkTestInAdvancedDiagnostics() {
+    public void diagnosticsSitInDebug() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
-            for (String key : new String[] {"checkbox_tell_host_wireless", "checkbox_tell_host_link_speed"}) {
+            for (String key : new String[] {"checkbox_show_gyro_diagnostics",
+                    "latency_benchmark", "export_latency_csv"}) {
                 assertEquals(key, "debug", StreamSettings.sectionOfKey(screen, key));
             }
-            assertEquals("advanced", StreamSettings.sectionOfKey(screen, "checkbox_link_probe"));
-            screen.moreOpen.add("advanced");
-            screen.showSection("advanced");
+            screen.moreOpen.add("debug");
+            screen.showSection("debug");
             settle(screen);
             PreferenceGroup diagnostics = (PreferenceGroup) ((StreamSettings.SettingsFragment) shown(screen))
-                    .getPreferenceScreen().findPreference("category_advanced_diagnostics");
-            assertEquals("checkbox_link_probe", SettingsStructureTest.keys(diagnostics).get(0));
-            assertEquals("Link test before the first bitrate", String.valueOf(diagnostics.findPreference("checkbox_link_probe").getTitle()));
+                    .getPreferenceScreen().findPreference("category_debug_diagnostics");
+            assertEquals("checkbox_show_gyro_diagnostics", SettingsStructureTest.keys(diagnostics).get(0));
+            assertNull(diagnostics.findPreference("checkbox_link_probe"));
             assertEquals("USB Switch Pro driver", screen.getString(R.string.title_usb_switch_pro));
         }
     }
 
     @Test
-    public void automaticBitrateSaysThePcAdaptsWhileItIsOff() {
+    public void lowerBitrateSaysThePcAdaptsWhileItIsOff() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
-            String line = "Off: the PC adapts the bitrate (recommended)";
-            StreamSettings.SettingsFragment video = openFolded(screen, "video");
-            android.preference.SwitchPreference auto =
-                    (android.preference.SwitchPreference) video.findPreference("checkbox_auto_bitrate");
-            assertFalse(auto.isChecked());
-            // The framework shows android:summaryOff only in the bound row; getSummary(), which search results copy,
-            // stayed null.
-            assertEquals(line, String.valueOf(auto.getSummary()));
-            assertEquals(line, rowSummary(video, "checkbox_auto_bitrate"));
-            auto.setChecked(true);
-            assertNull("on, the switch has no short line", auto.getSummary());
-            assertNull(rowSummary(video, "checkbox_auto_bitrate"));
-            auto.setChecked(false);
+            String line = "PC default";
+            StreamSettings.SettingsFragment video = SettingsStructureTest.open(screen, "video");
+            android.preference.ListPreference lower =
+                    (android.preference.ListPreference) video.findPreference(AutoBitrateChoice.SETTINGS_KEY);
+            assertEquals(line, String.valueOf(lower.getEntry()));
 
-            Preference result = search(screen, "Device controls bitrate").getPreferenceScreen()
-                    .findPreference("search_result_checkbox_auto_bitrate");
+            Preference result = search(screen, "Adaptive bitrate").getPreferenceScreen()
+                    .findPreference("search_result_" + AutoBitrateChoice.SETTINGS_KEY);
             assertNotNull(result);
-            assertEquals(line, String.valueOf(result.getSummary()));
         }
     }
 
     @Test
-    public void theTwoBitrateControllersHaveDistinctNamesAndSearchFindsBoth() {
+    public void lowerBitrateIsOneRowForBothControllersAndSearchFindsIt() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
-            StreamSettings.SettingsFragment video = SettingsStructureTest.open(screen, "video");
-            assertEquals("the loss-based switch left Video", -1, StreamSettings.RootFragment.positionOf(
-                    video.getView().findViewById(android.R.id.list), "checkbox_rate_change_bitrate"));
-            Preference loss = SettingsStructureTest.open(screen, "debug").findPreference("checkbox_rate_change_bitrate");
-            assertNotNull(loss);
-            assertEquals("category_debug", loss.getParent().getKey());
-            assertEquals("Loss-based bitrate (Rust engine)", String.valueOf(loss.getTitle()));
-            assertEquals("Off: uses Device controls bitrate. On: this device adjusts from frame loss and network delay.",
-                    String.valueOf(loss.getSummary()));
-
+            assertNull("the loss-based switch left Debug",
+                    SettingsStructureTest.open(screen, "debug").findPreference("checkbox_rate_change_bitrate"));
+            assertArrayEquals(new String[] {"PC default", "Aggressive", "Off (fixed bitrate)"},
+                    screen.getResources().getStringArray(R.array.lower_bitrate_names));
             PreferenceScreen results = search(screen, "bitrate").getPreferenceScreen();
-            Preference device = results.findPreference("search_result_checkbox_auto_bitrate");
-            Preference lossResult = results.findPreference("search_result_checkbox_rate_change_bitrate");
-            assertNotNull(device);
-            assertNotNull("search finds the Debug row", lossResult);
-            assertEquals("Device controls bitrate", String.valueOf(device.getTitle()));
-            assertEquals("Loss-based bitrate (Rust engine)", String.valueOf(lossResult.getTitle()));
+            Preference lower = results.findPreference("search_result_" + AutoBitrateChoice.SETTINGS_KEY);
+            assertNotNull(lower);
+            assertEquals("Adaptive bitrate", String.valueOf(lower.getTitle()));
+            assertNull(results.findPreference("search_result_checkbox_rate_change_bitrate"));
         }
     }
 
@@ -378,7 +384,7 @@ public class SettingsTiersTest {
     public void germanLabelsSayNoExperimentell() {
         Context german = context().createConfigurationContext(configuration("de"));
         assertEquals("Switch Pro per USB", german.getString(R.string.title_usb_switch_pro));
-        for (int id : new int[] {R.string.title_link_probe, R.string.title_client_roaming, R.string.title_usb_forwarding,
+        for (int id : new int[] {R.string.title_client_roaming, R.string.title_usb_forwarding,
                 R.string.files_menu, R.string.settings_category_experimental}) {
             assertFalse(german.getString(id), german.getString(id).contains("xperiment"));
         }

@@ -2,8 +2,17 @@
 <full-backup-content>
     <!-- Don't sync preferences because it often contains device-specific data -->
     <exclude domain="sharedpref" path="."/>
+    <exclude domain="database" path="."/>
     <!-- Restoring pairing credentials would clone the host's per-device identity and permissions. -->
     <exclude domain="file" path="client.crt"/>
     <exclude domain="file" path="client.key"/>
     <exclude domain="file" path="uniqueid"/>
+    <exclude domain="file" path="pin_lock.json"/>
+    <exclude domain="file" path="console-library"/>
+    <exclude domain="file" path="console"/>
+    <exclude domain="file" path="wake_targets.json"/>
+    <exclude domain="file" path="hosts.json"/>
+    <exclude domain="file" path="host_meta.json"/>
+    <exclude domain="file" path="identity.json"/>
+    <exclude domain="file" path="identity.json.bad"/>
 </full-backup-content>

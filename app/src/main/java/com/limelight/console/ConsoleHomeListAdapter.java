@@ -2,7 +2,6 @@ package com.limelight.console;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
-import android.os.Build;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -224,6 +223,57 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     }
 
     /**
+     * The heading of the section {@code position} belongs to, or {@code position} itself for a heading. A TV brings a
+     * card in from its section's start, so the title above it stays on screen (nightjar#7).
+     */
+    int sectionStart(int position) {
+        if (rows.isEmpty()) return position;
+        int at = Math.max(0, Math.min(position, rows.size() - 1));
+        for (int i = at; i >= 0; i--) {
+            if (rows.get(i).type == HEADER) {
+                return i;
+            }
+        }
+        return at;
+    }
+
+    /** A place to bring a card in: the position the list starts at, and its top offset in pixels. */
+    static final class Reveal {
+        final int position;
+        final int offset;
+
+        Reveal(int position, int offset) {
+            this.position = position;
+            this.offset = offset;
+        }
+    }
+
+    /**
+     * Whether a card {@code rowsBelowHeading} rows under its section's heading stays on screen when the list starts at
+     * the heading, in a viewport this tall: the heading takes its own height and every row above the card one card
+     * row's. A height or viewport that is not measured yet answers no, so the card is brought in itself rather than
+     * left past the screen where it cannot take focus.
+     */
+    static boolean titleKeepsCardOnScreen(int rowsBelowHeading, int headingHeight, int rowHeight, int viewport) {
+        if (headingHeight <= 0 || rowHeight <= 0 || viewport <= 0) return false;
+        return headingHeight + (long) rowsBelowHeading * rowHeight <= viewport;
+    }
+
+    /**
+     * Where bringing {@code position} in starts the list: a phone goes to the card itself; a TV to its section's
+     * heading while the card stays on screen under it (nightjar#7), else to the card under an empty heading's height,
+     * where it can take focus. {@code rowsBelowHeading} is the card's row distance from the heading's row.
+     */
+    Reveal reveal(int position, int rowsBelowHeading, int headingHeight, int rowHeight, int viewport,
+            boolean television) {
+        if (!television) return new Reveal(position, 0);
+        if (titleKeepsCardOnScreen(rowsBelowHeading, headingHeight, rowHeight, viewport)) {
+            return new Reveal(sectionStart(position), 0);
+        }
+        return new Reveal(position, headingHeight);
+    }
+
+    /**
      * Where focus starts: the game that runs now (in Continue playing, else anywhere), otherwise the first card.
      * The Favourites row stays first on screen either way.
      */
@@ -284,6 +334,16 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     @Override
     public int getItemViewType(int position) {
         return rows.get(position).type;
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull RecyclerView.ViewHolder holder) {
+        if (holder instanceof CardHolder) {
+            ((CardHolder) holder).markMore(false);
+        } else if (holder instanceof ShelfAdapter.CardHolder) {
+            ((ShelfAdapter.CardHolder) holder).clearMark();
+        }
+        super.onViewRecycled(holder);
     }
 
     @Override
@@ -413,6 +473,8 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             ArtFit.reset(image);
             if (card.appId == 0) {
                 // A game not added has no app id, so no cover the host can send: its title on the cover's surface.
+                image.setTag(null);
+                com.limelight.grid.assets.CachedAppAssetLoader.clearBoundView(image);
                 image.setImageDrawable(null);
                 imageText.setText(card.title);
                 imageText.setVisibility(View.VISIBLE);
@@ -460,6 +522,12 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
                 if (libraryCover && event.getAction() == KeyEvent.ACTION_DOWN && movesFocus(keyCode)) {
                     travel.onMove(event.getRepeatCount(), SystemClock.uptimeMillis());
                 }
+                if (keyCode == KeyEvent.KEYCODE_BUTTON_X || com.limelight.ui.InputSource.isMoreKey(event)) {
+                    // Y, F and X open the game's options, like a long press and like a poster. Left alone, Android
+                    // turns a pad's Y into Space, which presses the card: the game would start (Nightjar #81).
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) listener.onGameMenu(card);
+                    return true;
+                }
                 if (keyCode != KeyEvent.KEYCODE_MENU) {
                     return false;
                 }
@@ -491,8 +559,8 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
                 if (event.getAction() == KeyEvent.ACTION_DOWN && movesFocus(keyCode)) {
                     tv.travel.onMove(event.getRepeatCount(), SystemClock.uptimeMillis());
                 }
-                if (keyCode == KeyEvent.KEYCODE_BUTTON_X || keyCode == KeyEvent.KEYCODE_MENU) {
-                    // X and Menu open the game's options (where it is starred), as on a poster.
+                if (keyCode == KeyEvent.KEYCODE_BUTTON_X || keyCode == KeyEvent.KEYCODE_MENU || com.limelight.ui.InputSource.isMoreKey(event)) {
+                    // Y, F, X and Menu open the game's options (where it is starred), as on a poster.
                     if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) listener.onGameMenu(card);
                     return true;
                 }
@@ -523,13 +591,11 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
                 listener.onHostOptions(card);
                 return true;
             });
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                // A mouse's right button.
-                itemView.setOnContextClickListener(v -> {
-                    listener.onHostOptions(card);
-                    return true;
-                });
-            }
+            // A mouse's right button.
+            itemView.setOnContextClickListener(v -> {
+                listener.onHostOptions(card);
+                return true;
+            });
             // The dots are marked by the D-pad, never a focus stop of their own (a style can make buttons focusable).
             more.setFocusable(false);
             more.setContentDescription(context.getString(R.string.library_more_for, card.name));
@@ -542,8 +608,13 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
         }
 
         private void markMore(boolean marked) {
+            if (moreMarked == marked) {
+                if (more != null) more.setHovered(marked);
+                return;
+            }
             moreMarked = marked;
-            more.setHovered(marked);
+            if (more != null) more.setHovered(marked);
+            if (listener != null) listener.onHostMoreMark(this, marked ? () -> markMore(false) : null);
         }
 
         /**
@@ -553,10 +624,10 @@ final class ConsoleHomeListAdapter extends RecyclerView.Adapter<RecyclerView.Vie
          */
         private boolean onHostKey(HomeModel.HostCard card, int keyCode, KeyEvent event) {
             boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_BUTTON_X
+            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_BUTTON_X || com.limelight.ui.InputSource.isMoreKey(event)
                     || (keyCode == KeyEvent.KEYCODE_F10 && event.isShiftPressed())) {
                 markMore(false);
-                if (!down) {
+                if (!down && !event.isCanceled()) {
                     listener.onHostOptions(card);
                 }
                 return true;

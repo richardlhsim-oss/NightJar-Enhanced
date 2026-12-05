@@ -93,7 +93,13 @@ public class UiModeTest {
         assertEquals(Configuration.UI_MODE_TYPE_NORMAL, type(handheld));
         assertFalse(handheld.getResources().getBoolean(R.bool.settings_two_pane));
         mode("tv");
-        assertTrue(AppTheme.scaled(onTv) == onTv);
+        // A TV that reports the 960x540 dp canvas is left as it is; ViewportScaler normalises any other to it.
+        Configuration canvas = new Configuration(television);
+        canvas.screenWidthDp = 960;
+        canvas.screenHeightDp = 540;
+        canvas.smallestScreenWidthDp = 540;
+        Context onCanvas = context.createConfigurationContext(canvas);
+        assertTrue(AppTheme.scaled(onCanvas) == onCanvas);
     }
 
     @Test
@@ -162,6 +168,32 @@ public class UiModeTest {
             // Regaining focus hides them again after a swipe showed them.
             screen.get().getWindow().getDecorView().setSystemUiVisibility(0);
             assertFalse(barsHidden(screen.get()));
+            screen.get().onWindowFocusChanged(true);
+            assertTrue(barsHidden(screen.get()));
+        }
+    }
+
+    /** A screen recreates itself in the window it had: leaving the forced TV layout gives that window its bars back. */
+    @Test
+    public void leavingTheForcedTvLayoutShowsTheBarsItHid() {
+        mode("tv");
+        try (var screen = Robolectric.buildActivity(MotionTest.Screen.class).setup()) {
+            assertTrue(barsHidden(screen.get()));
+            PreferenceManager.getDefaultSharedPreferences(context).unregisterOnSharedPreferenceChangeListener(
+                    org.robolectric.util.ReflectionHelpers.getField(screen.get(), "appearanceListener"));
+            mode("auto");
+            screen.get().onWindowFocusChanged(true);
+            assertFalse(barsHidden(screen.get()));
+        }
+    }
+
+    /** Bars something else hid are not shown: only the forced TV layout's own. */
+    @Test
+    public void barsThisSettingDidNotHideStayAsTheyAre() {
+        mode("auto");
+        try (var screen = Robolectric.buildActivity(MotionTest.Screen.class).setup()) {
+            int hidden = android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN;
+            screen.get().getWindow().getDecorView().setSystemUiVisibility(hidden);
             screen.get().onWindowFocusChanged(true);
             assertTrue(barsHidden(screen.get()));
         }

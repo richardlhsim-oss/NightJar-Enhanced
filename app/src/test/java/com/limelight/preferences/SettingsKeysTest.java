@@ -6,8 +6,10 @@ import android.content.res.XmlResourceParser;
 import android.preference.PreferenceManager;
 
 import com.limelight.R;
+import com.limelight.binding.video.DisplayFrameRatePolicy;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RuntimeEnvironment;
@@ -16,6 +18,7 @@ import org.xmlpull.v1.XmlPullParser;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,55 +49,141 @@ public class SettingsKeysTest {
             "list_stream_menu_button_y", "list_stream_menu_button_x", "list_stream_menu_button_lb", "list_stream_menu_button_rb",
             "checkbox_show_guide_button", "seekbar_osc_opacity", "reset_osc", "checkbox_enable_perf_overlay",
             "performance_overlay_mode", "list_audio_config", "checkbox_host_audio", "checkbox_enable_mic",
-            "checkbox_enable_audiofx", "checkbox_enable_post_stream_toast", "checkbox_auto_reconnect",
+            "checkbox_enable_audiofx", "checkbox_auto_reconnect",
             "checkbox_enable_pip", "list_languages", "checkbox_small_icon_mode", "help", "latency_benchmark",
-            "report_problem", "about_app", "reset_all", "frame_pacing", "checkbox_codec_low_latency",
-            "checkbox_vendor_low_latency", "checkbox_codec_performance", "checkbox_phone_performance_hints",
-            "checkbox_gpu_max_clocks", "checkbox_drop_late_frames", "checkbox_unbatched_input",
-            "checkbox_network_priority", "checkbox_texture_view", "checkbox_unlock_fps",
+            "report_problem", "about_app", "reset_all", "frame_pacing",
+            "checkbox_phone_performance_hints",
+            "checkbox_fractional_vsync", "checkbox_unlock_fps",
             "checkbox_reduce_refresh_rate", "checkbox_full_range", "checkbox_usb_driver", "checkbox_usb_dualsense",
-            "checkbox_usb_dualsense_haptics", "checkbox_usb_bind_all", "checkbox_enable_sops",
+            "checkbox_usb_dualsense_haptics", "checkbox_usb_bind_all",
             "checkbox_disable_warnings", "export_latency_csv", "checkbox_quick_resume",
             com.limelight.console.HomeSettings.PREF_KEY,
-            // Added later; kept here so it is never renamed either.
-            "list_virtual_display_dpi", "checkbox_mute_audio",
+            "list_virtual_display_dpi", "checkbox_mute_audio", "checkbox_dual_screen", "list_resolution_screen2",
+            "automatic_bitrate", "checkbox_system_keys_fullscreen_only",
     };
     // Rows that open a screen or a dialog and store nothing under their key.
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "gpu_driver", "host_display_location", "keyboard_shortcuts_editor", "stream_hotkeys", "controller_button_mapping",
-            "controller_test", "stream_profiles", "reset_osc", "check_updates_now", "help", "latency_benchmark", "report_problem", "about_app", "reset_all", "export_latency_csv",
-            "pin_lock", // opens its own screen; the PIN lives in the pin_lock prefs file
-            // The merged switch writes the three decoder switches and stores nothing itself.
-            StreamSettings.LOW_LATENCY_DECODING_KEY, StreamSettings.LOW_LATENCY_CUSTOMIZE_KEY,
-            // Each section's More row shows and hides its other rows.
+            "gpu_driver", "keyboard_shortcuts_editor", "stream_hotkeys", "controller_button_mapping",
+            "controller_test", "gyro_mapping_profiles", "stream_profiles", "reset_osc", "check_updates_now", "help", "latency_benchmark", "report_problem", "about_app", "reset_all", "export_latency_csv",
+            "pin_lock",
+            "game_info_steamgriddb", "game_info_igdb_client_id", "game_info_igdb_client_secret",
+            "network_tests",
+            StreamSettings.PACE_CALIBRATION_KEY,
+            StreamSettings.SHARP_COLOR_KEY, StreamSettings.CONTROLLERS_KEY,
+            "simple_screen", "simple_back_to_recommended",
+            StreamSettings.AUTOMATIC_BITRATE_KEY,
+            "back_button",
             "more_video", "more_display", "more_input", "more_audio", "more_streaming", "more_app", "more_advanced",
-            "more_debug"));
+            "more_debug", "more_controller"));
     // Stored settings that a picker or a dialog writes without a row of their own.
     private static final Set<String> WRITTEN_BY_PICKERS = new HashSet<>(Arrays.asList(
-            "checkbox_unlock_fps", // the frame rate picker's button
-            "performance_overlay_mode", // the performance overlay picker
-            com.limelight.ui.AppTheme.OLED_BLACK)); // the theme picker
+            "checkbox_unlock_fps",
+            "performance_overlay_mode",
+            "checkbox_touchscreen_trackpad", "checkbox_stretch_video",
+            "checkbox_yuv444",
+            "checkbox_multi_controller", "checkbox_send_controllers",
+            "checkbox_virtual_display",
+            "checkbox_content_rate_frame_rate",
+            "checkbox_back_opens_menu", "checkbox_back_as_guide",
+            "checkbox_system_keys_fullscreen_only", "checkbox_roaming_metered",
+            MouseModeChoice.PREF,
+            com.limelight.console.HomeSettings.PREF_KEY));
     // Stored settings that are read outside PreferenceConfiguration.
     private static final Set<String> READ_ELSEWHERE = new HashSet<>(Arrays.asList(
-            "performance_overlay_mode", // Game and the overlay
-            "list_stream_menu_button_y", "list_stream_menu_button_x", "list_stream_menu_button_lb", "list_stream_menu_button_rb", // StreamMenu
-            com.limelight.console.OpenPlay.SETTING, // the launch screen, before any stream
-            com.limelight.ui.AppTheme.OLED_BLACK, // AppTheme, including activities opened directly
-            com.limelight.ui.AppTheme.ALWAYS_DARK,
-            com.limelight.ui.AppTheme.HIGH_CONTRAST, // AppTheme and the contrast overlay
-            com.limelight.ui.AppTheme.UI_SCALE, // NightjarActivity.attachBaseContext
-            com.limelight.ui.AppTheme.UI_MODE, // NightjarActivity.attachBaseContext
-            com.limelight.ui.Motion.REDUCE_MOTION, // Motion
-            com.limelight.update.UpdatePrefs.AUTO_CHECK_PREF_STRING, // UpdatePrefs
-            com.limelight.console.HomeSettings.PREF_KEY)); // PcView and the console Home
+            "performance_overlay_mode",
+            // Picture position: StreamSafeAreaController reads it per screen.
+            com.limelight.ui.PicturePosition.PREF,
+            "simple_smoothness", "simple_picture", "simple_hdr",
+            "simple_vrr_opt_in", "simple_vrr_last",
+            "list_stream_menu_button_y", "list_stream_menu_button_x", "list_stream_menu_button_lb", "list_stream_menu_button_rb",
+            com.limelight.console.OpenPlay.SETTING,
+            com.limelight.ui.AppTheme.THEME,
+            com.limelight.ui.AppTheme.HIGH_CONTRAST,
+            com.limelight.binding.input.GyroDiagnosticOverlay.PREF_SHOW_DIAGNOSTICS,
+            com.limelight.ui.AppTheme.UI_SCALE,
+            com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE,
+            com.limelight.ui.AppTheme.UI_MODE,
+            com.limelight.ui.Motion.REDUCE_MOTION,
+            com.limelight.update.UpdatePrefs.AUTO_CHECK_PREF_STRING,
+            SettingRules.SHOW_DEBUG,
+            HostDisplayChoice.MAIN_PREF,
+            com.limelight.console.HomeSettings.PREF_KEY));
+    // Keys of settings that were removed. They must not come back as a setting of another meaning.
+    static final Set<String> RETIRED = new HashSet<>(Arrays.asList(
+            "checkbox_gl_render",
+            "checkbox_auto_bitrate",
+            "adaptive_bitrate", "checkbox_rate_change_bitrate", "keep_bitrate",
+            "checkbox_trackpad_acceleration",
+            "checkbox_disable_rumble", "checkbox_trackpad_acceleration_v2", "checkbox_trackpad_momentum",
+            "checkbox_always_dark", "checkbox_oled_black",
+            "list_osc_style",
+            "checkbox_rust_engine", "rust_engine_default_on",
+            "checkbox_experimental_chipset_tuning",
+            "checkbox_pyrowave_preacquire", "checkbox_link_probe",
+            "experimental_packed_444",
+            "checkbox_receive_coalescing",
+            "checkbox_tell_host_wireless",
+            "checkbox_tell_host_link_speed",
+            "checkbox_unbatched_input",
+            "checkbox_network_priority",
+            "list_decode_queue_frames",
+            "checkbox_enable_sops",
+            "checkbox_enable_post_stream_toast",
+            "checkbox_drop_late_frames",
+            "checkbox_host_frame_times",
+            "checkbox_real_vrr",
+            "checkbox_codec_low_latency",
+            "checkbox_vendor_low_latency",
+            "checkbox_codec_performance",
+            "list_hevc_low_latency_mode",
+            "checkbox_disable_hevc_low_latency",
+            "checkbox_submit_hint",
+            "checkbox_codec_direct",
+            "checkbox_receive_decode_priority",
+            "checkbox_display_queue_recovery",
+            "checkbox_covering_decoder_size",
+            "checkbox_arr_fixed_timing",
+            "checkbox_texture_view",
+            "checkbox_gpu_max_clocks",
+            "checkbox_tv_display_compatibility",
+            "receive_decode_priority_default_on",
+            "submit_hint_default_on",
+            "codec_low_latency_corruption_off"));
 
-    private static SharedPreferences prefs() {
+    static SharedPreferences prefs() {
         return PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
+    }
+
+    static Map<String, String> keysInXml() throws Exception {
+        Map<String, String> keys = new LinkedHashMap<>();
+        try (XmlResourceParser parser = RuntimeEnvironment.getApplication().getResources().getXml(R.xml.preferences)) {
+            for (int event = parser.getEventType(); event != XmlPullParser.END_DOCUMENT; event = parser.next()) {
+                if (event == XmlPullParser.START_TAG && !"PreferenceCategory".equals(parser.getName())) {
+                    String key = parser.getAttributeValue("http://schemas.android.com/apk/res/android", "key");
+                    if (key != null) keys.put(key, parser.getName());
+                }
+            }
+        }
+        return keys;
+    }
+
+    @Before
+    public void aScreenWithArr() {
+        DisplayFrameRatePolicy.vrrOfferedOverride = true;
     }
 
     @After
     public void clear() {
         prefs().edit().clear().commit();
+        DisplayFrameRatePolicy.vrrOfferedOverride = null;
+    }
+
+    @Test public void generatedCatalogRetiredAndRenamedTablesMatchTestContract() {
+        assertEquals(RETIRED, new HashSet<>(Arrays.asList(SettingsCatalogGen.RETIRED_KEYS)));
+        assertEquals(1, SettingsCatalogGen.RENAMED_PREFS.length);
+        assertArrayEquals(new String[] {"checkbox_auto_bitrate", AutoBitrateChoice.RETIRED_BUSY},
+                SettingsCatalogGen.RENAMED_PREFS[0]);
+        assertEquals(com.limelight.ui.VideoScaling.STRETCH_PREF, PreferenceConfiguration.STRETCH_PREF_STRING);
     }
 
     @Test public void theOverlayPositionDefaultsToTopLeftAndAnUnknownValueReadsAsIt() {
@@ -124,23 +213,6 @@ public class SettingsKeysTest {
         }
     }
 
-    private static Map<String, String> keysInXml() throws Exception {
-        Map<String, String> keys = new LinkedHashMap<>();
-        try (XmlResourceParser parser = RuntimeEnvironment.getApplication().getResources().getXml(R.xml.preferences)) {
-            for (int event = parser.getEventType(); event != XmlPullParser.END_DOCUMENT; event = parser.next()) {
-                if (event == XmlPullParser.START_TAG && !"PreferenceCategory".equals(parser.getName())) {
-                    String key = parser.getAttributeValue("http://schemas.android.com/apk/res/android", "key");
-                    if (key != null) keys.put(key, parser.getName());
-                }
-            }
-        }
-        return keys;
-    }
-
-    // Keys of settings that were removed. They must not come back as a setting of another meaning.
-    private static final Set<String> RETIRED = new HashSet<>(Arrays.asList(
-            "checkbox_gl_render")); // "Render through OpenGL", replaced by Render through Vulkan
-
     @Test
     public void everyKeyInPreferencesXmlIsUniqueAndNoRetiredKeyIsBack() throws Exception {
         List<String> all = new ArrayList<>();
@@ -158,63 +230,15 @@ public class SettingsKeysTest {
     }
 
     @Test
-    public void renderThroughOpenGlUsersMoveToVulkanOnce() {
-        SharedPreferences p = prefs();
-        p.edit().putBoolean("checkbox_gl_render", true).commit();
-        assertTrue(PreferenceConfiguration.migrateRetiredGlRender(p, 33));
-        assertFalse(p.contains("checkbox_gl_render"));
-        assertTrue(p.getBoolean("checkbox_vulkan_render", false));
-        assertTrue(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).vulkanRender);
-
-        // Turning Vulkan off afterwards sticks: the old key is gone, so nothing switches it back on.
-        p.edit().putBoolean("checkbox_vulkan_render", false).commit();
-        assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).vulkanRender);
-    }
-
-    @Test
-    public void openGlUsersWithAnUpscalerOrAnOldAndroidDoNotGetVulkan() {
-        SharedPreferences p = prefs();
-        p.edit().putBoolean("checkbox_gl_render", true).putString("upscaling_mode", "fsr1").commit();
-        assertFalse(PreferenceConfiguration.migrateRetiredGlRender(p, 33));
-        assertFalse(p.contains("checkbox_gl_render"));
-        assertFalse(p.contains("checkbox_vulkan_render"));
-
-        p.edit().putBoolean("checkbox_gl_render", true).remove("upscaling_mode").commit();
-        assertFalse(PreferenceConfiguration.migrateRetiredGlRender(p, 28));
-        assertFalse(p.contains("checkbox_gl_render"));
-        assertFalse(p.contains("checkbox_vulkan_render"));
-
-        // Android 10 is the first that can run it, with no upscaler selected
-        p.edit().putBoolean("checkbox_gl_render", true).putString("upscaling_mode", "off").commit();
-        assertTrue(PreferenceConfiguration.migrateRetiredGlRender(p, 29));
-        assertTrue(p.getBoolean("checkbox_vulkan_render", false));
-    }
-
-    @Test
-    public void anExplicitVulkanChoiceBeatsTheOldOpenGlSwitch() {
-        SharedPreferences p = prefs();
-        p.edit().putBoolean("checkbox_gl_render", true).putBoolean("checkbox_vulkan_render", false).commit();
-        assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).vulkanRender);
-        assertFalse(p.contains("checkbox_gl_render"));
-    }
-
-    @Test
-    public void anOffOpenGlSwitchLeavesVulkanUnsetAndIsDropped() {
-        SharedPreferences p = prefs();
-        p.edit().putBoolean("checkbox_gl_render", false).commit();
-        assertFalse(PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication()).vulkanRender);
-        assertFalse(p.contains("checkbox_gl_render"));
-        assertFalse(p.contains("checkbox_vulkan_render"));
-    }
-
-    @Test
     public void accessibilityKeysAreSettingsWithTheirDefaults() throws Exception {
         Map<String, String> keys = keysInXml();
-        for (String key : new String[] {com.limelight.ui.AppTheme.UI_SCALE, com.limelight.ui.AppTheme.UI_MODE, com.limelight.ui.AppTheme.HIGH_CONTRAST,
+        for (String key : new String[] {com.limelight.ui.AppTheme.UI_SCALE, com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE,
+                com.limelight.ui.AppTheme.UI_MODE, com.limelight.ui.AppTheme.HIGH_CONTRAST,
                 com.limelight.ui.Motion.REDUCE_MOTION}) {
             assertTrue("Missing: " + key, keys.containsKey(key));
         }
         assertEquals("list_ui_scale", com.limelight.ui.AppTheme.UI_SCALE);
+        assertEquals("list_control_center_scale", com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE);
         assertEquals("list_ui_mode", com.limelight.ui.AppTheme.UI_MODE);
         assertEquals("checkbox_high_contrast", com.limelight.ui.AppTheme.HIGH_CONTRAST);
         assertEquals("list_reduce_motion", com.limelight.ui.Motion.REDUCE_MOTION);
@@ -253,18 +277,17 @@ public class SettingsKeysTest {
         reads.put("adaptive_quality_min_resolution", new Read("720", "360", c -> c.qualityMinShortEdge));
         reads.put("adaptive_quality_min_fps", new Read("30", "60", c -> c.qualityMinFps));
         reads.put("checkbox_thermal_protection", new Read(false, true, c -> c.thermalProtection));
-        reads.put("checkbox_auto_bitrate", new Read(false, true, c -> c.autoBitrate));
-        reads.put("checkbox_rate_change_bitrate", new Read(false, true, c -> c.rateChangeBitrate));
+        reads.put(AutoBitrateChoice.SETTINGS_KEY, new Read("pc", "keep", c -> c.keepBitrate));
         reads.put("checkbox_enable_hdr", new Read(false, true, c -> c.enableHdr));
         reads.put("checkbox_enable_sdr_10bit", new Read(false, true, c -> c.enableSdr10Bit));
         reads.put("checkbox_vrr", new Read(false, true, c -> c.vrr));
-        reads.put("checkbox_host_frame_times", new Read(false, true, c -> c.hostFrameTimes));
         reads.put("checkbox_content_rate_frame_rate", new Read(false, true, c -> c.contentRateFrameRate));
         reads.put("frame_pacing", new Read("latency", "balanced", c -> c.framePacing));
         reads.put("checkbox_reduce_refresh_rate", new Read(false, true, c -> c.reduceRefreshRate));
         reads.put("upscaling_mode", new Read("off", "fsr1", c -> c.upscalingMode));
         reads.put("upscaling_sharpness", new Read(50, 80, c -> c.upscalingSharpness));
         reads.put("checkbox_stretch_video", new Read(false, true, c -> c.videoScaling));
+        reads.put(com.limelight.ui.VideoScaling.PREF, new Read("fit", "fill", c -> c.videoScaling));
         reads.put("video_alignment", new Read("center", "top", c -> c.videoAlignment));
         reads.put("stream_orientation", new Read("auto", "rotate", c -> c.streamOrientation));
         reads.put("checkbox_yuv444", new Read(false, true, c -> c.enableYuv444));
@@ -273,25 +296,31 @@ public class SettingsKeysTest {
         reads.put("seekbar_virtual_display_scale", new Read(100, 150, c -> c.virtualDisplayScale));
         reads.put("list_virtual_display_dpi", new Read("0", "150", c -> c.virtualDisplayDpi));
         reads.put("checkbox_multi_controller", new Read(true, false, c -> c.multiController));
+        reads.put("checkbox_send_controllers", new Read(true, false, c -> c.sendControllers));
         reads.put("seekbar_deadzone", new Read(7, 12, c -> c.deadzonePercentage));
+        reads.put("seekbar_stick_outer_deadzone", new Read(0, 20, c -> c.stickOuterDeadzonePercentage));
         reads.put("seekbar_trigger_deadzone", new Read(2, 10, c -> c.triggerDeadzonePercentage));
         reads.put("checkbox_flip_face_buttons", new Read(false, true, c -> c.flipFaceButtons));
         reads.put("checkbox_mouse_emulation", new Read(true, false, c -> c.mouseEmulation));
         reads.put("analog_scrolling", new Read("right", "left", c -> c.analogStickForScrolling));
         reads.put("checkbox_mouse_emulation_fixed_step", new Read(false, true, c -> c.mouseEmulationFixedStep));
-        reads.put("checkbox_disable_rumble", new Read(false, true, c -> c.disableRumble));
+        reads.put("seekbar_mouse_emulation_sensitivity", new Read(100, 150, c -> c.mouseEmulationSensitivity));
         reads.put("checkbox_back_as_meta", new Read(false, true, c -> c.backAsMeta));
         reads.put("checkbox_back_opens_menu", new Read(false, true, c -> c.backOpensMenu));
+        reads.put("list_rumble_feel", new Read("standard", "strong", c -> c.disableRumble ? "off" : c.rumbleFeel));
         reads.put("list_gamepad_quit_combo", new Read("off", "lb_rb_a_b", c -> c.gamepadQuitCombo));
+        reads.put("list_gamepad_menu_combo", new Read("start_select_lb_rb", "start_select", c -> c.gamepadMenuCombo));
         reads.put("checkbox_back_as_guide", new Read(false, true, c -> c.backAsGuide));
         reads.put("list_guide_menu_hold", new Read("0", "1500", c -> c.guideMenuHoldMs));
         reads.put("checkbox_capture_system_keys", new Read(true, false, c -> c.captureSystemKeys));
+        reads.put("checkbox_system_keys_fullscreen_only", new Read(false, true, c -> c.systemKeysFullscreenOnly));
         reads.put("checkbox_right_alt_as_meta", new Read(false, true, c -> c.rightAltAsMeta));
         reads.put("checkbox_keyboard_follows_text_fields", new Read(true, false, c -> c.keyboardFollowsTextFields));
         reads.put("checkbox_clipboard_sync", new Read(false, true, c -> c.clipboardSync));
         reads.put("checkbox_gamepad_touchpad_as_mouse", new Read(false, true, c -> c.gamepadTouchpadAsMouse));
         reads.put("checkbox_gamepad_motion_sensors", new Read(true, false, c -> c.gamepadMotionSensors));
         reads.put("checkbox_gamepad_motion_fallback", new Read(false, true, c -> c.gamepadMotionSensorsFallbackToDevice));
+        reads.put("checkbox_report_device_battery", new Read(false, true, c -> c.reportDeviceBattery));
         reads.put("checkbox_vibrate_fallback", new Read(false, true, c -> c.vibrateFallbackToDevice));
         reads.put("seekbar_vibrate_fallback_strength", new Read(100, 150, c -> c.vibrateFallbackToDeviceStrength));
         reads.put("checkbox_usb_driver", new Read(true, false, c -> c.usbDriver));
@@ -301,32 +330,40 @@ public class SettingsKeysTest {
         reads.put("checkbox_usb_switch_pro", new Read(false, true, c -> c.usbSwitchPro));
         reads.put("checkbox_usb_forwarding", new Read(false, true, c -> c.usbForwarding));
         reads.put("checkbox_touchscreen_trackpad", new Read(true, false, c -> c.touchscreenTrackpad));
+        reads.put(com.limelight.binding.input.touch.TouchMode.PREF, new Read("trackpad", "local_cursor", c -> c.touchMode));
         reads.put("seekbar_trackpad_speed", new Read(100, 200, c -> c.trackpadSpeed));
         reads.put("seekbar_local_cursor_speed", new Read(100, 200, c -> c.localCursorSpeed));
-        reads.put("checkbox_trackpad_acceleration", new Read(false, true, c -> c.trackpadAcceleration));
-        reads.put("list_trackpad_acceleration_curve", new Read("medium", "strong", c -> c.trackpadAccelerationCurve));
-        reads.put("checkbox_trackpad_momentum", new Read(false, true, c -> c.trackpadMomentum));
-        reads.put("list_trackpad_momentum_glide", new Read("medium", "long", c -> c.trackpadMomentumGlide));
+        reads.put("list_trackpad_acceleration_curve", new Read("medium", "strong", c -> c.trackpadAcceleration ? c.trackpadAccelerationCurve : "off"));
+        reads.put("list_trackpad_momentum_glide", new Read("off", "long", c -> c.trackpadMomentum ? c.trackpadMomentumGlide : "off"));
         reads.put("list_trackpad_area", new Read("full", "right_half", c -> c.trackpadArea));
         reads.put("list_three_finger_tap", new Read("keyboard", "middle_click", c -> c.threeFingerTap));
         reads.put("list_four_finger_tap", new Read("none", "desktop_controls", c -> c.fourFingerTap));
         reads.put("checkbox_multi_touch_finger_taps", new Read(false, true, c -> c.multiTouchFingerTaps));
+        reads.put("checkbox_finger_tap_on_cancel", new Read(false, true, c -> c.fingerTapOnCancel));
+        reads.put("checkbox_pinch_to_zoom", new Read(false, true, c -> c.pinchToZoom));
         reads.put("list_pc_keyboard_layout", new Read("auto", "de", c -> c.pcKeyboardLayout));
         reads.put("seekbar_pc_keyboard_size", new Read(50, 60, c -> c.pcKeyboardSize));
         reads.put("seekbar_pc_keyboard_opacity", new Read(90, 60, c -> c.pcKeyboardOpacity));
         reads.put("seekbar_mouse_speed", new Read(100, 200, c -> c.mouseSpeed));
+        reads.put("seekbar_trackpad_sensitivity_x", new Read(100, -100, c -> c.trackpadSensitivityX));
+        reads.put("seekbar_trackpad_sensitivity_y", new Read(100, -100, c -> c.trackpadSensitivityY));
+        reads.put("seekbar_trackpad_scroll_speed", new Read(50, 100, c -> c.trackpadScrollSpeed));
+        reads.put("checkbox_trackpad_swap_axis", new Read(false, true, c -> c.trackpadSwapAxis));
+        reads.put("checkbox_native_touchpad", new Read(false, true, c -> c.nativeTouchpad));
         reads.put("checkbox_mouse_nav_buttons", new Read(false, true, c -> c.mouseNavButtons));
+        reads.put("checkbox_local_mouse_cursor", new Read(false, true, c -> c.localMouseCursor));
         reads.put("checkbox_absolute_mouse_mode", new Read(false, true, c -> c.absoluteMouseMode));
+        reads.put(MouseModeChoice.PREF, new Read("captured", "automatic", c -> c.mouseMode));
         reads.put("checkbox_input_only_any_host", new Read(false, true, c -> c.inputOnlyAnyHost));
         reads.put("checkbox_show_onscreen_controls", new Read(false, true, c -> c.onscreenController));
+        reads.put("checkbox_osc_auto_hide", new Read(false, true, c -> c.oscAutoHideOnController));
         reads.put("checkbox_vibrate_osc", new Read(true, false, c -> c.vibrateOsc));
         reads.put("checkbox_only_show_L3R3", new Read(false, true, c -> c.onlyL3R3));
         reads.put("checkbox_onscreen_own_player", new Read(false, true, c -> c.onscreenOwnPlayer));
         reads.put("checkbox_show_guide_button", new Read(true, false, c -> c.showGuideButton));
         reads.put("checkbox_show_touchpad_button", new Read(false, true, c -> c.showTouchpadButton));
+        reads.put("checkbox_osc_steam_controls", new Read(false, true, c -> c.oscSteamControls));
         reads.put("seekbar_osc_opacity", new Read(90, 50, c -> c.oscOpacity));
-        // list_audio_config is checked by everyStoredSettingIsReadByTheStreamConfiguration only: the
-        // MoonBridge audio constants it maps to are not created under the test shadow.
         reads.put("checkbox_host_audio", new Read(false, true, c -> c.playHostAudio));
         reads.put("checkbox_enable_mic", new Read(false, true, c -> c.enableMic));
         reads.put("list_mic_echo_cancel", new Read("auto", "off", c -> c.micEcho));
@@ -334,45 +371,38 @@ public class SettingsKeysTest {
         reads.put("checkbox_mic_auto_gain", new Read(false, true, c -> c.micAutoGain));
         reads.put("seekbar_mic_gain", new Read(100, 150, c -> c.micGainPercent));
         reads.put("checkbox_mic_button", new Read(true, false, c -> c.micButton));
+        reads.put("list_rtx_hdr", new Read("host", "on", c -> c.rtxHdr));
+        reads.put("list_rtx_video", new Read("host", "on", c -> c.rtxVideo));
         reads.put("checkbox_floating_menu_button", new Read(false, true, c -> c.floatingMenuButton));
-        reads.put("list_osc_style", new Read("classic", "modern", c -> c.oscStyle));
         reads.put("list_osc_stick_mode", new Read("floating", "fixed", c -> c.oscFloatingSticks ? "floating" : "fixed"));
         reads.put("seekbar_osc_stick_deadzone", new Read(8, 15, c -> c.oscStickDeadzone));
         reads.put("checkbox_enable_audiofx", new Read(false, true, c -> c.enableAudioFx));
         reads.put("checkbox_audio_passthrough", new Read(false, true, c -> c.audioPassthrough));
         reads.put("checkbox_mute_audio", new Read(false, true, c -> c.muteAudio));
+        reads.put("checkbox_dual_screen", new Read(false, true, c -> c.dualScreen));
+        reads.put("list_resolution_screen2", new Read("native", "1920x1080", c -> c.secondScreenResolution));
         reads.put("checkbox_enable_perf_overlay", new Read(false, true, c -> c.enablePerfOverlay));
         reads.put("performance_overlay_position", new Read("top_left", "bottom_right", c -> c.overlayPosition));
+        reads.put("performance_overlay_opacity", new Read(100, 60, c -> c.overlayOpacity));
+        reads.put("checkbox_compact_overlay_device_info", new Read(false, true, c -> c.compactOverlayDeviceInfo));
         reads.put("checkbox_enable_pip", new Read(false, true, c -> c.enablePip));
         reads.put("checkbox_auto_reconnect", new Read(false, true, c -> c.autoReconnect));
         reads.put("list_network_grace", new Read("0", "30", c -> c.networkGraceSeconds));
-        reads.put("checkbox_tell_host_wireless", new Read(true, false, c -> c.tellHostWireless));
-        reads.put("checkbox_tell_host_link_speed", new Read(true, false, c -> c.tellHostLinkSpeed));
+        reads.put("list_hdr_format", new Read("auto", "hdr10", c -> c.hdrFormat));
         reads.put("list_fec_choice", new Read("host", "20", c -> c.fecChoice));
-        reads.put("checkbox_link_probe", new Read(false, true, c -> c.linkProbe));
         reads.put("checkbox_disable_warnings", new Read(false, true, c -> c.disableWarnings));
         reads.put("list_languages", new Read("default", "de", c -> c.language));
         reads.put("checkbox_small_icon_mode", new Read(false, true, c -> c.smallIconMode));
         reads.put("checkbox_quick_resume", new Read(false, true, c -> c.quickResume));
-        reads.put("checkbox_enable_sops", new Read(true, false, c -> c.enableSops));
-        reads.put("checkbox_codec_low_latency", new Read(true, false, c -> c.codecLowLatency));
-        reads.put("checkbox_vendor_low_latency", new Read(true, false, c -> c.vendorLowLatency));
-        reads.put("list_hevc_low_latency_mode", new Read("auto", "on", c -> c.hevcLowLatencyMode));
         reads.put("checkbox_phone_performance_hints", new Read(true, false, c -> c.phonePerformanceHints));
-        reads.put("checkbox_codec_performance", new Read(true, false, c -> c.codecPerformance));
-        reads.put("checkbox_gpu_max_clocks", new Read(false, true, c -> c.gpuMaxClocks));
-        reads.put("checkbox_drop_late_frames", new Read(true, false, c -> c.dropLateFrames));
-        reads.put("checkbox_texture_view", new Read(false, true, c -> c.useTextureView));
+        reads.put("checkbox_fractional_vsync", new Read(true, false, c -> c.fractionalVsync));
         reads.put("checkbox_vulkan_render", new Read(false, true, c -> c.vulkanRender));
         reads.put("checkbox_unlock_fps", new Read(false, true, c -> c.unlockFps));
-        reads.put("checkbox_unbatched_input", new Read(true, false, c -> c.unbatchedInput));
-        reads.put("checkbox_network_priority", new Read(true, false, c -> c.networkPriority));
         reads.put("checkbox_client_roaming", new Read(true, false, c -> c.clientRoaming));
         reads.put("checkbox_roaming_metered", new Read(false, true, c -> c.roamingMetered));
-        reads.put("checkbox_enable_post_stream_toast", new Read(false, true, c -> c.enableLatencyToast));
-        reads.put("checkbox_rust_engine", new Read(false, true, c -> c.rustEngine));
-        reads.put("experimental_packed_444", new Read(false, true, c -> c.experimentalPacked444));
-        reads.put("checkbox_experimental_chipset_tuning", new Read(false, true, c -> c.experimentalChipsetTuning));
+        reads.put("jumbo_frames", new Read(false, true, c -> c.jumboFrames));
+        reads.put("checkbox_internet_play", new Read(true, false, c -> c.internetPlay));
+        reads.put("checkbox_frame_warp", new Read(false, true, c -> c.frameWarp));
         return reads;
     }
 
@@ -385,7 +415,6 @@ public class SettingsKeysTest {
     @Test
     public void everyStoredSettingIsReadByTheStreamConfiguration() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
-        // The dual-sense haptics switch is read only while the USB driver for it is on.
         prefs().edit().putBoolean("checkbox_usb_dualsense", true).commit();
         Set<String> read = new HashSet<>();
         SharedPreferences backing = prefs();
@@ -393,6 +422,15 @@ public class SettingsKeysTest {
                 getClass().getClassLoader(), new Class<?>[] {SharedPreferences.class}, (proxy, method, args) -> {
                     if (method.getName().startsWith("get") && args != null && args.length > 0 && args[0] instanceof String) {
                         read.add((String) args[0]);
+                    }
+                    if (method.getName().equals("getAll") && (args == null || args.length == 0)) {
+                        Map<String, Object> all = new HashMap<String, Object>(backing.getAll()) {
+                            @Override public Object get(Object key) {
+                                if (key instanceof String) read.add((String) key);
+                                return super.get(key);
+                            }
+                        };
+                        return all;
                     }
                     return method.invoke(backing, args);
                 });
@@ -420,12 +458,10 @@ public class SettingsKeysTest {
         Application app = RuntimeEnvironment.getApplication();
         Map<String, Read> reads = reads();
 
-        // Run the one-time migrations first, then keep the values they would otherwise replace.
         PreferenceConfiguration.readPreferences(app);
         prefs().edit().putBoolean(PreferenceConfiguration.RESOLUTION_FOLLOWS_SCREEN_PREF_STRING, false)
                 .putBoolean(PreferenceConfiguration.BITRATE_USER_SET_PREF_STRING, true)
                 .putBoolean("checkbox_usb_dualsense", true)
-                // The content-rate vote needs the lower refresh rate switch; its own row resets it to off later.
                 .putBoolean("checkbox_reduce_refresh_rate", true).commit();
         for (Map.Entry<String, Read> entry : reads.entrySet()) {
             String key = entry.getKey();
@@ -439,7 +475,6 @@ public class SettingsKeysTest {
             editor.commit();
             Object second = read.field.apply(PreferenceConfiguration.readPreferences(app));
             assertNotEquals(key + " is no longer read", first, second);
-            // Leave the switch the dual-sense haptics row depends on as it was set above.
             if (!"checkbox_usb_dualsense".equals(key)) {
                 editor = prefs().edit();
                 put(editor, key, read.a);
@@ -451,65 +486,23 @@ public class SettingsKeysTest {
     }
 
     @Test
-    public void touchModeKeepsTheOlderSwitchesAndAddsTheNewerModes() {
+    public void trackpadSensitivityDefaultsToNormalKeepsItsSignAndStaysInRange() {
         Application app = RuntimeEnvironment.getApplication();
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(app);
         assertEquals(com.limelight.binding.input.touch.TouchMode.DIRECT, config.touchMode);
         assertFalse(config.touchscreenTrackpad);
+        assertEquals(100, config.trackpadSensitivityX);
+        assertEquals(100, config.trackpadSensitivityY);
 
-        prefs().edit().putBoolean("checkbox_touchscreen_trackpad", false).putBoolean("checkbox_native_touch", true).commit();
-        assertEquals(com.limelight.binding.input.touch.TouchMode.MULTI_TOUCH,
-                PreferenceConfiguration.readPreferences(app).touchMode);
-
-        for (int mode : new int[] {com.limelight.binding.input.touch.TouchMode.LOCAL_CURSOR,
-                com.limelight.binding.input.touch.TouchMode.OFF, com.limelight.binding.input.touch.TouchMode.DIRECT}) {
-            SharedPreferences.Editor editor = prefs().edit();
-            com.limelight.binding.input.touch.TouchMode.save(editor, mode);
-            editor.commit();
-            config = PreferenceConfiguration.readPreferences(app);
-            assertEquals(mode, config.touchMode);
-            // Older versions read the same switches as before.
-            assertEquals(mode != com.limelight.binding.input.touch.TouchMode.DIRECT,
-                    prefs().getBoolean("checkbox_touchscreen_trackpad", true));
-            assertEquals(mode != com.limelight.binding.input.touch.TouchMode.DIRECT, config.touchscreenTrackpad);
-            assertFalse(prefs().getBoolean("checkbox_native_touch", true));
-        }
-    }
-
-    @Test
-    public void videoScalingKeepsTheOlderStretchSwitchAndAddsTheNewerModes() {
-        Application app = RuntimeEnvironment.getApplication();
-        PreferenceConfiguration config = PreferenceConfiguration.readPreferences(app);
-        assertEquals(com.limelight.ui.VideoScaling.FIT, config.videoScaling);
-        assertFalse(config.stretchVideo);
-        assertEquals(com.limelight.ui.VideoScaling.CENTER, config.videoAlignment);
-
-        // An install from before the scaling modes: the switch alone decides.
-        prefs().edit().putBoolean("checkbox_stretch_video", true).commit();
+        prefs().edit().putInt("seekbar_trackpad_sensitivity_x", -100).putInt("seekbar_trackpad_sensitivity_y", 150).commit();
         config = PreferenceConfiguration.readPreferences(app);
-        assertEquals(com.limelight.ui.VideoScaling.STRETCH, config.videoScaling);
-        assertTrue(config.stretchVideo);
+        assertEquals(-100, config.trackpadSensitivityX);
+        assertEquals(150, config.trackpadSensitivityY);
 
-        for (int mode = com.limelight.ui.VideoScaling.FIT; mode <= com.limelight.ui.VideoScaling.NATIVE; mode++) {
-            SharedPreferences.Editor editor = prefs().edit();
-            com.limelight.ui.VideoScaling.save(editor, mode);
-            editor.commit();
-            config = PreferenceConfiguration.readPreferences(app);
-            assertEquals(mode, config.videoScaling);
-            // Older versions read the same switch as before: only Stretch stretches there.
-            boolean stretch = mode == com.limelight.ui.VideoScaling.STRETCH;
-            assertEquals(stretch, prefs().getBoolean("checkbox_stretch_video", !stretch));
-            assertEquals(stretch, config.stretchVideo);
-        }
-
-        // Fill was saved, then an older version turned Stretch on: the older choice wins.
-        SharedPreferences.Editor editor = prefs().edit();
-        com.limelight.ui.VideoScaling.save(editor, com.limelight.ui.VideoScaling.FILL);
-        editor.putBoolean("checkbox_stretch_video", true).commit();
-        assertEquals(com.limelight.ui.VideoScaling.STRETCH, PreferenceConfiguration.readPreferences(app).videoScaling);
-
-        prefs().edit().putString("video_alignment", "top").commit();
-        assertEquals(com.limelight.ui.VideoScaling.TOP, PreferenceConfiguration.readPreferences(app).videoAlignment);
+        prefs().edit().putInt("seekbar_trackpad_sensitivity_x", -900).putInt("seekbar_trackpad_sensitivity_y", 900).commit();
+        config = PreferenceConfiguration.readPreferences(app);
+        assertEquals(-200, config.trackpadSensitivityX);
+        assertEquals(200, config.trackpadSensitivityY);
     }
 
     @Test
@@ -518,39 +511,31 @@ public class SettingsKeysTest {
         assertEquals(com.limelight.ui.StreamOrientation.AUTO, PreferenceConfiguration.readPreferences(app).streamOrientation);
         prefs().edit().putString("stream_orientation", "portrait").commit();
         assertEquals(com.limelight.ui.StreamOrientation.PORTRAIT, PreferenceConfiguration.readPreferences(app).streamOrientation);
-        // A value from a newer version falls back to the long-standing behaviour.
         prefs().edit().putString("stream_orientation", "upside_down").commit();
         assertEquals(com.limelight.ui.StreamOrientation.AUTO, PreferenceConfiguration.readPreferences(app).streamOrientation);
     }
 
     @Test
-    public void lowLatencyDecodingMovesItsThreeSwitchesTogether() {
-        SharedPreferences prefs = prefs();
-        // Run the one-time native-defaults migration first; it turns the latency switches on.
-        PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication());
-        assertEquals(3, PreferenceConfiguration.lowLatencyDecodingCount(prefs));
-        PreferenceConfiguration.setLowLatencyDecoding(prefs, false);
-        PreferenceConfiguration config = PreferenceConfiguration.readPreferences(RuntimeEnvironment.getApplication());
-        assertFalse(config.codecLowLatency);
-        assertFalse(config.vendorLowLatency);
-        assertFalse(config.phonePerformanceHints);
-        // The other latency switches remain independent Advanced controls.
-        assertTrue(config.dropLateFrames && config.unbatchedInput && config.networkPriority && config.codecPerformance);
-        PreferenceConfiguration.setLowLatencyDecoding(prefs, true);
-        assertEquals(3, PreferenceConfiguration.lowLatencyDecodingCount(prefs));
-        for (String key : PreferenceConfiguration.LOW_LATENCY_DECODING_KEYS) {
-            assertTrue(Arrays.asList(StreamPreset.LATENCY_SWITCHES).contains(key));
-        }
+    public void pcKeyboardPickerListsFrenchAfterGerman() {
+        Application app = RuntimeEnvironment.getApplication();
+        assertEquals(Arrays.asList("auto", "us", "de", "fr"),
+                Arrays.asList(app.getResources().getStringArray(R.array.pc_keyboard_layout_values)));
+        String[] names = app.getResources().getStringArray(R.array.pc_keyboard_layout_names);
+        assertEquals(4, names.length);
+        assertEquals(app.getString(R.string.pc_keyboard_layout_us), names[1]);
+        assertEquals(app.getString(R.string.pc_keyboard_layout_de), names[2]);
+        assertEquals(app.getString(R.string.pc_keyboard_layout_fr), names[3]);
     }
+
     @Test
     public void profileStoreKeysKeepTheirNames() {
-        // Named profiles live in their own preferences file; these names are stored on devices.
         assertEquals("StreamProfiles", StreamProfiles.PREFERENCES);
         assertEquals(Arrays.asList("order", "next_id", "name.", "values.", "active", "auto", "rule.mobile",
-                "rule.home_wifi", "rule.wifi", "home_wifi"), Arrays.asList(StreamProfiles.ORDER, StreamProfiles.NEXT_ID,
+                "rule.home_wifi", "rule.wifi", "home_wifi", "screen.", "screen_name."),
+                Arrays.asList(StreamProfiles.ORDER, StreamProfiles.NEXT_ID,
                 StreamProfiles.NAME, StreamProfiles.VALUES, StreamProfiles.ACTIVE, StreamProfiles.AUTO,
                 StreamProfiles.RULE_MOBILE, StreamProfiles.RULE_HOME_WIFI, StreamProfiles.RULE_WIFI,
-                StreamProfiles.HOME_WIFI));
+                StreamProfiles.HOME_WIFI, StreamProfiles.SCREEN, StreamProfiles.SCREEN_NAME));
         assertEquals("list_mobile_bitrate_kbps", PreferenceConfiguration.MOBILE_BITRATE_PREF_STRING);
         assertEquals("pc1/uuid:game", AppStreamSettings.lookupKey("pc1", "game", 3));
         assertEquals("pc1/id:3", AppStreamSettings.lookupKey("pc1", null, 3));

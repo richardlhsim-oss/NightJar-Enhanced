@@ -63,6 +63,20 @@ impl Rig {
         std::mem::take(&mut *self.sent.lock().unwrap())
     }
 
+    /// What was sent up to `last`. A tunnel's thread tells the host after the list shows the
+    /// attachment's end and the device is closed, so a test that saw those must still wait.
+    fn sent_through(&self, last: &UsbMessage) -> Vec<UsbMessage> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut sent = Vec::new();
+        loop {
+            sent.append(&mut self.sent());
+            if sent.contains(last) || Instant::now() >= deadline {
+                return sent;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn phase(&self, request_id: u32) -> Phase {
         self.forwarder
             .list()
@@ -207,7 +221,8 @@ fn the_host_closing_the_tunnel_ends_the_attachment() {
     drop(driver);
     rig.wait_for(id, |phase| !matches!(phase, Phase::Attached));
     wait_closed(&device);
-    assert_eq!(rig.sent(), [UsbMessage::Detach { request_id: id }]);
+    let detach = UsbMessage::Detach { request_id: id };
+    assert_eq!(rig.sent_through(&detach), [detach]);
 }
 
 #[test]
@@ -233,10 +248,8 @@ fn a_tunnel_that_does_not_open_fails_and_tells_the_host() {
     };
     assert!(error.contains("usb_disabled"), "{error}");
     wait_closed(&device);
-    assert_eq!(
-        rig.sent().last(),
-        Some(&UsbMessage::Detach { request_id: id })
-    );
+    let detach = UsbMessage::Detach { request_id: id };
+    assert_eq!(rig.sent_through(&detach).last(), Some(&detach));
 }
 
 #[test]
@@ -329,4 +342,71 @@ fn dropping_the_forwarder_detaches_too() {
     drop(rig.forwarder);
     assert!(driver.closed());
     wait_closed(&device);
+}
+
+#[test]
+fn attach_errors_and_blocking_drop_always_close_the_device() {
+    // Send failure closes the device.
+    let refuse_rig = rig(Some(SendError::Unsupported), false);
+    let dev_send = FakeDevice::new("1-1");
+    assert_eq!(
+        refuse_rig
+            .forwarder
+            .attach(Arc::new(Blocking::new(dev_send.clone())), "Fake"),
+        Err(AttachError::Send(SendError::Unsupported))
+    );
+    assert_eq!(dev_send.closes(), 1);
+
+    // Invalid busid closes the device.
+    let ok_rig = rig(None, false);
+    let dev_invalid = FakeDevice::new("not a valid busid!");
+    assert_eq!(
+        ok_rig
+            .forwarder
+            .attach(Arc::new(Blocking::new(dev_invalid.clone())), "Bad"),
+        Err(AttachError::Invalid)
+    );
+    assert_eq!(dev_invalid.closes(), 1);
+
+    // Duplicate (Busy) closes the rejected device.
+    let active = FakeDevice::new("1-2");
+    let (_id, _driver) = ok_rig.attach(&active);
+    let dup = FakeDevice::new("1-2");
+    assert_eq!(
+        ok_rig
+            .forwarder
+            .attach(Arc::new(Blocking::new(dup.clone())), "Dup"),
+        Err(AttachError::Busy)
+    );
+    assert_eq!(dup.closes(), 1);
+
+    // Ended forwarder closes the rejected device.
+    ok_rig.forwarder.end();
+    let late = FakeDevice::new("1-3");
+    assert_eq!(
+        ok_rig
+            .forwarder
+            .attach(Arc::new(Blocking::new(late.clone())), "Late"),
+        Err(AttachError::Ended)
+    );
+    assert_eq!(late.closes(), 1);
+
+    // Dropping Blocking without explicit close() closes the inner device exactly once.
+    let dropped = FakeDevice::new("1-9");
+    let blocking = Blocking::new(dropped.clone());
+    drop(blocking);
+    assert_eq!(dropped.closes(), 1);
+}
+
+#[test]
+fn detach_waits_for_serving_device_close_before_returning() {
+    let rig = rig(None, false);
+    let dev = FakeDevice::new("2-1");
+    let (id, _driver) = rig.attach(&dev);
+    assert!(rig.forwarder.detach(id));
+    assert_eq!(
+        dev.closes(),
+        1,
+        "detach must wait for the serving thread to finish closing the device"
+    );
 }

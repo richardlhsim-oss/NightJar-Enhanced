@@ -52,10 +52,11 @@ fn say(text: &str) {
 }
 
 /// Start logging to the file. Call once, before anything writes to stderr that matters.
-pub fn start() {
+/// `continuing`: go on in the current file instead of starting a new one ([`LogFile::open_with`]).
+pub fn start(continuing: bool) {
     // First: with fd 2 closed (a service, a launcher) the pipe or the file would take its number.
     sys::prepare();
-    let log = match logfile::logs_dir().and_then(|dir| LogFile::open(&dir, logfile::CAP)) {
+    let log = match logfile::logs_dir().and_then(|dir| LogFile::open_with(&dir, logfile::CAP, continuing)) {
         Ok(log) => log,
         Err(e) => return say(&format!("no log file: {e}")),
     };
@@ -214,6 +215,18 @@ mod sys {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: plain syscalls on descriptors made here.
         unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                if libc::pipe(fds.as_mut_ptr()) != 0 { return Err(io::Error::last_os_error()); }
+                for fd in fds {
+                    if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                        let error = io::Error::last_os_error();
+                        for fd in fds { libc::close(fd); }
+                        return Err(error);
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
             if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -425,7 +438,7 @@ mod sys {
 
     // The C runtime's own stderr (fd 2), which SDL, FFmpeg and other native code write through.
     // `_dup2` onto fd 0-2 also updates the process's standard handle.
-    extern "C" {
+    unsafe extern "C" {
         fn _open_osfhandle(handle: isize, flags: i32) -> i32;
         fn _dup2(from: i32, to: i32) -> i32;
         fn _close(fd: i32) -> i32;

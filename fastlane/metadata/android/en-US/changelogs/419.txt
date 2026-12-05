@@ -1,0 +1,3 @@
+• On-screen PC keyboard adds French AZERTY legends, auto-picked on French systems.
+• Screens stuck below the stream's frame rate now prompt with the Stream Doctor's reason and OEM unlock steps on high-refresh phones.
+• Variable refresh rate keeps the chosen higher rate on TVs whose current mode is 60 Hz, and reports if the screen did not switch.

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="gpu_driver_title">骁龙 GPU 驱动</string>
+    <string name="gpu_driver_title">自定义 GPU 驱动</string>
     <string name="gpu_driver_system">系统 GPU 驱动</string>
-    <string name="gpu_driver_explanation">PyroWave 可以使用包含 meta.json 和 arm64 库的 Adreno 驱动 ZIP。请选择你信任且支持你的 GPU 和 Android 版本的驱动包。更改将在下次串流时生效，且仅影响此应用。如果加载失败，应用会使用系统驱动。使用自定义驱动发生崩溃后，下次启动时会恢复为系统驱动。兼容性和性能仍取决于你的手机和驱动。</string>
-    <string name="gpu_driver_unsupported">自定义驱动需要 Android 10 或更高版本、64 位 arm64 应用以及 Adreno GPU。此设备使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_explanation">为 PyroWave 和 Vulkan 渲染加载自定义 Adreno 或 Mali (MediaTek) Vulkan 驱动 ZIP（含 meta.json 和 arm64 库）。请仅使用可信且匹配你的 GPU 与 Android 版本的驱动包。更改在下次串流时仅对 Nightjar 生效，加载出错或崩溃后会自动回退到系统驱动。</string>
+    <string name="gpu_driver_unsupported">自定义驱动需要 Android 10 或更高版本、64 位 arm64 应用以及 Adreno 或 Mali (MediaTek) GPU。此设备使用系统 GPU 驱动。</string>
     <string name="gpu_driver_system_fallback">自定义驱动失败，现正使用系统 GPU 驱动。</string>
     <string name="gpu_driver_import">导入驱动 ZIP</string>
     <string name="gpu_driver_no_picker">请安装文件选择器以导入驱动 ZIP。</string>
@@ -12,4 +12,12 @@
     <string name="gpu_driver_imported">已导入并选择：%1$s</string>
     <string name="gpu_driver_working">正在检查驱动…</string>
     <string name="gpu_driver_error">驱动操作失败：%1$s</string>
+    <string name="gpu_driver_failed_open">自定义驱动失败：Android 不允许 Nightjar 加载它。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_load">自定义驱动失败：其库文件无法在此手机上加载，通常是因为它需要此 Android 版本缺少的库。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_start">自定义驱动失败：已加载，但未能在此手机上启动 Vulkan。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_no_gpu">自定义驱动失败：已加载，但在此手机上找不到它支持的 GPU。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_not_vulkan">自定义驱动失败：其库文件不是 Android Vulkan 驱动，可能是为其他系统构建的。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_features">自定义驱动失败：可在此 GPU 上运行，但缺少 PyroWave 所需的功能。现正使用系统 GPU 驱动。</string>
+    <string name="gpu_driver_failed_hdr">自定义驱动失败：它没有供 PyroWave 使用的 HDR 输出。现正使用系统 GPU 驱动；SDR 串流仍可使用自定义驱动。</string>
+    <string name="gpu_driver_failed_stream">自定义驱动失败：已通过检查，但未能启动串流。现正使用系统 GPU 驱动。</string>
 </resources>

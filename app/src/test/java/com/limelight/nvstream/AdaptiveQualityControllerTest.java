@@ -200,6 +200,22 @@ public class AdaptiveQualityControllerTest {
         return result;
     }
 
+    /** An automatic reconnect returns to the step the stream before had reached, once, under the same ceiling. */
+    @Test public void aResumedLadderReturnsToItsStepOnce() {
+        AdaptiveQualityController.Target step = hot(controller(AdaptiveQualityController.Mode.MOTION), 15000);
+        AdaptiveQualityController resumed = controller(AdaptiveQualityController.Mode.MOTION);
+        resumed.resumeAt(step.width, step.height, step.fps);
+        AdaptiveQualityController.Target first = resumed.sample(1000, true, false, 0, 2, 0, 0, 0, true);
+        assertNotNull(first);
+        assertTrue(first.matches(step.width, step.height, step.fps));
+        resumed.applied(first, 1000);
+        assertTrue(resumed.ceiling().matches(1920, 1080, 120));
+        assertNull("once", resumed.sample(2000, true, false, 0, 2, 0, 0, 0, true));
+        AdaptiveQualityController top = controller(AdaptiveQualityController.Mode.MOTION);
+        top.resumeAt(1920, 1080, 120);
+        assertNull("the top is no step down", top.sample(1000, true, false, 0, 2, 0, 0, 0, true));
+    }
+
     @Test public void motionLowersResolutionFirstAndDetailLowersFrameRateFirst() {
         AdaptiveQualityController motion = controller(AdaptiveQualityController.Mode.MOTION);
         AdaptiveQualityController.Target m = hot(motion, 15000);
@@ -227,6 +243,26 @@ public class AdaptiveQualityControllerTest {
         for (int i = 0; i < 30; i++) assertNull(quality.sample(15000 + i * 1000L, true, true, 10, 2, 0, 50, 0, true));
         for (int i = 0; i < 7; i++) assertNull(quality.sample(50000 + i * 1000L, true, true, 10, 2, 0, 50, 0, false));
         assertNotNull(quality.sample(57000, true, true, 10, 2, 0, 50, 0, false));
+    }
+
+    @Test public void hostLinkNoticeRoomCoordinatesWithQualityReductionAcrossJni() {
+        assertTrue(com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(0, 0, 0));
+        assertTrue(com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(1, 32_501, 50_000));
+        assertFalse(com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(1, 32_500, 50_000));
+        assertFalse(com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(2, 2_500, 3_000));
+        assertFalse(com.limelight.nvstream.jni.NightjarPolicyJni.qualityTakesBitrate(false, true, false, false, false, true));
+        assertTrue(com.limelight.nvstream.jni.NightjarPolicyJni.qualityTakesBitrate(false, true, false, false, false, false));
+
+        AdaptiveQualityController quality = controller(AdaptiveQualityController.Mode.MOTION);
+        boolean limitedWithRoom = com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(1, 40_000, 50_000);
+        for (int i = 0; i < 15; i++) {
+            assertNull(quality.sample(15000 + i * 1000L, true, true, 10, 2, 0, 50, 0, limitedWithRoom));
+        }
+        boolean limitedExhausted = com.limelight.nvstream.jni.NightjarPolicyJni.qualityHostLinkHasRoom(1, 30_000, 50_000);
+        for (int i = 0; i < 7; i++) {
+            assertNull(quality.sample(30000 + i * 1000L, true, true, 10, 2, 0, 50, 0, limitedExhausted));
+        }
+        assertNotNull(quality.sample(37000, true, true, 10, 2, 0, 50, 0, limitedExhausted));
     }
 
     @Test public void slowDecoderReducesWorkEvenBeforeBitrateHitsItsFloor() {

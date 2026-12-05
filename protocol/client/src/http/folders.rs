@@ -1,161 +1,27 @@
-//! Shared folders under the native API (`/api/native/v1/folders`): the folders the PC shares
-//! with this device, their directories, and files moved in and out of them. Same pinned HTTPS
-//! and client certificate as file transfer, and the same refusals ([`FileError`]); gate the
-//! calls on `Feature::SharedFolders`, and uploads on the folder's [`FolderAccess::Write`].
-//!
-//! A path is the names below the folder joined by `/`, empty for the folder itself. The host
-//! checks every name; this side refuses only what can't be sent (an id the routes can't carry)
-//! and `.part` uploads, which the host would refuse anyway.
-//!
-//! The host serves a file whole, with its exact Content-Length, and ends the connection early if
-//! the file changes; it takes no ranges. [`HostClient::save_folder_file`] therefore writes into
-//! `<name>.part` and renames it only once every byte arrived, deleting it otherwise, so a retry
-//! starts again from the first byte and nothing short or mixed is ever left under the real name.
+//! Shared folders under the native API (`/api/native/v1/folders`): HostClient calls.
+//! Wire DTOs and path helpers live in `nightjar_policy::http`.
 
 use super::files::{
-    decode, download_listed, uploaded, FileError, Local, TransferCancel, Uploaded, MAX_JSON_BYTES,
-    MAX_LIST_BYTES, TRANSFER_TIMEOUT,
+    FileError, Local, MAX_JSON_BYTES, MAX_LIST_BYTES, TRANSFER_TIMEOUT, TransferCancel, Uploaded,
+    decode, download_listed, download_stream_optional, uploaded,
 };
 use super::native_api::PREFIX;
 use super::transfers::{discard_partial, move_partial};
-use super::transport::{self, encode_query, Upload};
+use super::transport::{self, Upload, encode_query};
 use super::{Error, HostClient, READ_TIMEOUT};
+pub use nightjar_policy::http::{
+    EntryKind, FolderAccess, FolderEntries, FolderEntry, MAX_FOLDER_DEPTH, PART_SUFFIX,
+    SharedFolder, check_id, check_path, child_path, collision_name, file_name, has_part_suffix,
+    parent_path,
+};
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-
-/// The suffix of a transfer in progress, on the host and here.
-pub const PART_SUFFIX: &str = ".part";
-/// The most names a folder path has (the host's limit).
-pub const MAX_FOLDER_DEPTH: usize = 64;
-
-/// What a grant allows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FolderAccess {
-    Read,
-    /// Read and write.
-    Write,
-    /// A value from a newer host: treat it as `Read`.
-    #[serde(other)]
-    Unknown,
-}
-
-/// A folder the PC shares with this device.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct SharedFolder {
-    /// The id the routes take; stable across renames.
-    pub id: String,
-    /// What the console calls the folder.
-    pub name: String,
-    pub access: FolderAccess,
-}
-
-impl SharedFolder {
-    /// Whether this device may upload into the folder.
-    pub fn writable(&self) -> bool {
-        self.access == FolderAccess::Write
-    }
-}
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 struct FolderList {
     folders: Vec<SharedFolder>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EntryKind {
-    File,
-    Dir,
-    /// A kind from a newer host: neither opened nor downloaded.
-    #[serde(other)]
-    Unknown,
-}
-
-/// One name in a listed directory.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct FolderEntry {
-    pub name: String,
-    pub kind: EntryKind,
-    /// Bytes; 0 for a directory.
-    pub size: u64,
-    pub modified_unix_ms: u64,
-}
-
-/// A directory of a shared folder: folders first, then files, each by name.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct FolderEntries {
-    /// The listed directory below the folder, `/`-separated; empty for the folder itself.
-    pub path: String,
-    pub entries: Vec<FolderEntry>,
-}
-
-/// `name` below the directory `dir` (empty for the folder itself).
-pub fn child_path(dir: &str, name: &str) -> String {
-    if dir.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{dir}/{name}")
-    }
-}
-
-/// The directory holding `path`; empty for a name in the folder itself.
-pub fn parent_path(path: &str) -> &str {
-    path.rfind('/').map_or("", |slash| &path[..slash])
-}
-
-/// The last name of `path`.
-pub fn file_name(path: &str) -> &str {
-    path.rfind('/').map_or(path, |slash| &path[slash + 1..])
-}
-
-/// Whether `name` ends in [`PART_SUFFIX`], in any case, as the host checks it.
-pub fn has_part_suffix(name: &str) -> bool {
-    name.get(name.len().saturating_sub(PART_SUFFIX.len())..)
-        .is_some_and(|end| end.eq_ignore_ascii_case(PART_SUFFIX))
-}
-
-/// The name a copy takes on its `n`th collision, as the host and Explorer number them:
-/// `name (n).ext`; `n == 0` is the name itself. A leading dot starts a name, not an extension.
-pub fn collision_name(name: &str, n: u32) -> String {
-    if n == 0 {
-        return name.to_owned();
-    }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
-        _ => format!("{name} ({n})"),
-    }
-}
-
-/// A folder id as the host's setting allows it: 1 to 64 ASCII letters, digits, `-` or `_`. It
-/// is a segment of the URL path, so nothing else is sent.
-fn check_id(id: &str) -> Result<(), Error> {
-    let valid = (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if valid {
-        Ok(())
-    } else {
-        Err(Error::InvalidArgument(format!(
-            "not a shared folder id: {id:?}"
-        )))
-    }
-}
-
-/// A path the host could read: at most [`MAX_FOLDER_DEPTH`] names, none of them empty.
-fn check_path(path: &str) -> Result<(), Error> {
-    if path.is_empty() {
-        return Ok(());
-    }
-    let names = path.split('/');
-    if names.clone().count() > MAX_FOLDER_DEPTH || names.clone().any(str::is_empty) {
-        return Err(Error::InvalidArgument(format!(
-            "not a shared folder path: {path:?}"
-        )));
-    }
-    Ok(())
 }
 
 /// Device names Windows opens in any directory, with any extension (`NUL.txt`), as the host
@@ -171,7 +37,11 @@ const RESERVED_NAMES: &[&str] = &[
 /// path or an alternate data stream), `<>"|?*`, control characters, a trailing dot or space
 /// (Windows drops them) or a device name, which would write somewhere other than the directory.
 fn check_local_name(name: &str, windows: bool) -> Result<(), Error> {
-    let refuse = |why: &str| Err(Error::InvalidArgument(format!("not a file name here ({why}): {name:?}")));
+    let refuse = |why: &str| {
+        Err(Error::InvalidArgument(format!(
+            "not a file name here ({why}): {name:?}"
+        )))
+    };
     let mut components = Path::new(name).components();
     let single = matches!(
         (components.next(), components.next()),
@@ -194,7 +64,10 @@ fn check_local_name(name: &str, windows: bool) -> Result<(), Error> {
     }
     // Windows reads `CON.txt` and `CON .txt` as the device too.
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    if RESERVED_NAMES.iter().any(|device| stem.eq_ignore_ascii_case(device)) {
+    if RESERVED_NAMES
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
         return refuse("a device name");
     }
     Ok(())
@@ -301,6 +174,33 @@ impl HostClient {
         )
     }
 
+    /// Streams a folder file into `sink`, allowing `listed == None` (when the caller has no
+    /// directory size or the host streams without a Content-Length).
+    pub fn download_folder_file_stream(
+        &self,
+        id: &str,
+        path: &str,
+        listed: Option<u64>,
+        sink: &mut dyn Write,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        stop: &TransferCancel,
+    ) -> Result<u64, FileError> {
+        if path.is_empty() {
+            return Err(Error::InvalidArgument("A download needs a file path".into()).into());
+        }
+        let (location, target) = self.folders_target(Some(id), "/content", Some(path))?;
+        let request = self.files_request(&target, MAX_JSON_BYTES, TRANSFER_TIMEOUT)?;
+        download_stream_optional(
+            &request,
+            &self.cancel,
+            &location,
+            listed,
+            sink,
+            progress,
+            stop,
+        )
+    }
+
     /// Downloads the file `path` of the folder `id` into the directory `dir`: into
     /// `<name>.part`, renamed to `name`, or `name (n)` when that is taken, once every byte
     /// arrived. A file that takes the name during the download is not replaced: the download
@@ -367,7 +267,14 @@ impl HostClient {
             content_type: "application/octet-stream",
             method: "PUT",
         };
-        match transport::upload(&request, &self.cancel, upload, progress, &stop.0) {
+        let cancel = Arc::new(transport::Cancel::default());
+        let hook = stop.register_hook(Arc::new({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        }))?;
+        let res = transport::upload(&request, &self.cancel, upload, progress, &cancel);
+        stop.unregister_hook(hook);
+        match res {
             Ok(response) => uploaded(response, &location, length),
             Err(error) => Err(file.or(error)),
         }
@@ -384,6 +291,7 @@ mod tests {
             status,
             reason: "Reason".into(),
             content_type: Some("application/json".into()),
+            headers: Vec::new(),
             body: body.as_bytes().to_vec(),
         }
     }
@@ -526,15 +434,43 @@ mod tests {
 
     #[test]
     fn a_download_saves_only_under_a_plain_local_name() {
-        for name in ["a.txt", "日本.sav", ".config", "x (1).zip", "CONSOLE.txt", "COM10", "LPT"] {
+        for name in [
+            "a.txt",
+            "日本.sav",
+            ".config",
+            "x (1).zip",
+            "CONSOLE.txt",
+            "COM10",
+            "LPT",
+        ] {
             assert!(check_local_name(name, true).is_ok(), "{name}");
             assert!(check_local_name(name, false).is_ok(), "{name}");
         }
         // A drive-relative path, a stream, devices, names Windows rewrites or refuses.
         for name in [
-            "C:x", "C:version.dll", "a:b", "a.txt:evil", "CON", "con.txt", "CON .txt", "NUL",
-            "COM1", "lpt9.log", "COM¹", "CONIN$", "CONOUT$", "x.", "x ", "a<b", "a>b", "a\"b",
-            "a|b", "a?b", "a*b", "a\u{1}b", "a\tb",
+            "C:x",
+            "C:version.dll",
+            "a:b",
+            "a.txt:evil",
+            "CON",
+            "con.txt",
+            "CON .txt",
+            "NUL",
+            "COM1",
+            "lpt9.log",
+            "COM¹",
+            "CONIN$",
+            "CONOUT$",
+            "x.",
+            "x ",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a|b",
+            "a?b",
+            "a*b",
+            "a\u{1}b",
+            "a\tb",
         ] {
             assert!(
                 matches!(check_local_name(name, true), Err(Error::InvalidArgument(_))),
@@ -545,7 +481,10 @@ mod tests {
         for name in ["", ".", "..", "a/b", "a\\b", "/etc", "\\\\server\\share"] {
             for windows in [false, true] {
                 assert!(
-                    matches!(check_local_name(name, windows), Err(Error::InvalidArgument(_))),
+                    matches!(
+                        check_local_name(name, windows),
+                        Err(Error::InvalidArgument(_))
+                    ),
                     "{name:?} windows {windows}"
                 );
             }
@@ -569,22 +508,32 @@ mod tests {
 
     #[test]
     fn a_part_file_that_stays_is_named_in_the_error() {
-        let dir = std::env::temp_dir().join(format!("nightjar-folders-part-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("nightjar-folders-part-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let failed = || FileError::Host(Error::Cancelled);
         // Deleted, or already gone: the download's own error.
         let part = dir.join("a.txt.part");
         std::fs::write(&part, b"half").unwrap();
-        assert!(matches!(discard_partial(&part, failed()), FileError::Host(Error::Cancelled)));
+        assert!(matches!(
+            discard_partial(&part, failed()),
+            FileError::Host(Error::Cancelled)
+        ));
         assert!(!part.exists());
-        assert!(matches!(discard_partial(&part, failed()), FileError::Host(Error::Cancelled)));
+        assert!(matches!(
+            discard_partial(&part, failed()),
+            FileError::Host(Error::Cancelled)
+        ));
         // A `.part` that can't be deleted (here a directory) is reported, with the cause.
         std::fs::create_dir(&part).unwrap();
         match discard_partial(&part, failed()) {
             FileError::Local(e) => {
                 let text = e.to_string();
-                assert!(text.contains("a.txt.part") && text.contains("could not be deleted"), "{text}");
+                assert!(
+                    text.contains("a.txt.part") && text.contains("could not be deleted"),
+                    "{text}"
+                );
                 assert!(text.contains(&Error::Cancelled.to_string()), "{text}");
             }
             other => panic!("{other:?}"),

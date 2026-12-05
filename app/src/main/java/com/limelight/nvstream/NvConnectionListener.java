@@ -49,6 +49,10 @@ public interface NvConnectionListener {
     default void controllerAudio(int kind, byte[] payload) {}
     default void controllerHaptics(short controllerNumber, int sequence, byte[] pcm) {}
     default void cursorShape(byte[] message) {}
+    default void cursorPosition(boolean visible, int xNorm, int yNorm, int seq) {}
+    /** Automatic mouse mode's host cursor state (MoonBridge.bridgeClCursorState), on the receive thread. */
+    default void cursorState(int flags, int xNorm, int yNorm, int clipLeft, int clipTop, int clipRight, int clipBottom,
+                             int seq) {}
 
     /**
      * The host's notice that it holds the video bitrate below the requested one because of the
@@ -58,6 +62,25 @@ public interface NvConnectionListener {
 
     /** The host's answer to a 0x553C rate change (MoonBridge.sendRateChange). On the receive thread. */
     default void rateChange(RateChangeResult result) {}
+
+    /**
+     * The host's Stream DVR state (0x554A), as an answer to MoonBridge.sendStreamDvr (same id)
+     * or on its own (id 0): state 0 off, 1 armed, 2 recording, 3 saving, 4 unsupported, 5 error,
+     * with the wire's reason. On the receive thread.
+     */
+    default void dvrState(int requestId, int state, int reason, int bufferedSecs, int capacitySecs,
+                          int recordingSecs, long quotaUsedBytes, long quotaLimitBytes) {}
+
+    /** The host's result for a saved clip or a stopped recording: outcome 0 saved, 1 refused, 2 failed. */
+    default void dvrClip(int requestId, int outcome, int reason, int durationSecs, long fileBytes) {}
+
+    /**
+     * The host's Quick Suspend state (0x554B), answering the initial state query or pushed when
+     * the PC console or another device pauses or resumes the game (id 0): state 0 unavailable,
+     * 1 ready, 2 suspended, 3 resuming, 4 refused, with the wire's reason. On the receive thread.
+     */
+    default void quickSuspend(int requestId, int state, int reason, int suspendedCount,
+                              long suspendedSinceUnixMs) {}
 
     /**
      * The host's text field notice (0x553B): kind 0 lower, 1 raise, 2 update; inputType in wire
@@ -76,6 +99,12 @@ public interface NvConnectionListener {
 
     /** A host copy clipboard sync refused: MoonBridge.CLIPBOARD_REFUSED_*. On the receive thread. */
     default void clipboardSyncRefused(int reason) {}
+
+    /** The launch curtain changed ({@code CurtainBridge.state()}). On any thread. */
+    default void launchCurtainChanged() {}
+
+    /** Couch Party Audio StateSync frame (0x554C). On the control receive thread. */
+    default void partyAudio(byte[] payload) {}
 
     default void setAdaptiveTriggers(short controllerNumber, byte eventFlags, byte typeLeft,
                                      byte typeRight, byte[] left, byte[] right) {}

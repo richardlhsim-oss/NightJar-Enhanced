@@ -6,13 +6,23 @@
 
 use serde_json::Value;
 
-use crate::stats::{known, Stats};
+use crate::stats::{Stats, known};
 use crate::trace::{Args, Subject};
 
 /// Lowest rate the controller steps down to unless the person sets a higher minimum.
 pub const DEFAULT_FLOOR_KBPS: u32 = 2000;
-/// The highest rate the client asks for (`StreamConfiguration.MAX_BITRATE_KBPS`).
+/// The highest rate the client asks for conventional hardware codecs (`StreamConfiguration.MAX_BITRATE_KBPS`).
 pub const MAX_BITRATE_KBPS: u32 = 2_000_000;
+
+/// Maximum bitrate in Kbps for a stream: PyroWave supports up to [`crate::pyrowave::MAX_RUNTIME_KBPS`]
+/// (8 Gbps), while H.264/HEVC/AV1 stay within [`MAX_BITRATE_KBPS`] (2 Gbps, NVENC's `u32` bps limit).
+pub const fn max_bitrate_kbps(pyrowave: bool) -> u32 {
+    if pyrowave {
+        crate::pyrowave::MAX_RUNTIME_KBPS
+    } else {
+        MAX_BITRATE_KBPS
+    }
+}
 
 // A rate with no poor sample for this long counts as stable and is what recovery steps back to.
 const STABLE_MS: u64 = 10_000;
@@ -31,6 +41,20 @@ const RUN_SAMPLES: usize = 3;
 // A queue rising by this much per sample over the run is bitrate-caused growth, never held.
 const QUEUE_RISE_MS_PER_SAMPLE: f32 = 2.0;
 const QUEUE_RISE_MIN_MS: f32 = 3.0;
+
+/// The bitrate a stream of this size and rate starts at when the person chose none: 20 Mbps at
+/// 1080p60 as moonlight-qt's default, linear in pixels, with rates above 60 counting for less.
+pub fn default_kbps(width: u32, height: u32, fps: u32) -> u32 {
+    let pixels = f64::from(width.max(1)) * f64::from(height.max(1));
+    let fps = f64::from(fps.max(1));
+    let rate = if fps <= 60.0 {
+        fps / 60.0
+    } else {
+        (fps / 60.0).sqrt()
+    };
+    let kbps = 20_000.0 * pixels / (1920.0 * 1080.0) * rate;
+    (kbps.round() as u32).clamp(2_000, 150_000)
+}
 
 /// Video codec of the stream; a newer codec needs fewer bits per pixel for a watchable picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +128,7 @@ pub struct AdaptiveBitrateController {
     step_back_target_kbps: Option<u32>,
     step_back_from_kbps: Option<u32>,
     step_back_failures: u32,
+    last_reason: String,
 }
 
 impl AdaptiveBitrateController {
@@ -155,10 +180,18 @@ impl AdaptiveBitrateController {
             step_back_target_kbps: None,
             step_back_from_kbps: None,
             step_back_failures: 0,
+            last_reason: String::new(),
         };
         controller.update_floor();
         controller
     }
+
+    pub fn last_reason(&self) -> &str {
+        &self.last_reason
+    }
+
+    pub fn ceiling_kbps(&self) -> u32 { self.ceiling_kbps }
+    pub fn floor_kbps(&self) -> u32 { self.floor_kbps }
 
     fn update_floor(&mut self) {
         let nominal = built_in_floor_kbps(self.width, self.height, self.fps, self.codec)
@@ -261,11 +294,29 @@ impl AdaptiveBitrateController {
                 } else {
                     floor.max(self.current_kbps * 80 / 100)
                 };
-                if target < self.current_kbps && s.thermal_level < 2 && slow_decoder {
-                    self.decode_before_reduction_ms = s.decode_ms;
-                    self.decode_before_reduction_kbps = self.current_kbps;
+                if target < self.current_kbps {
+                    if s.thermal_level < 2 && slow_decoder {
+                        self.decode_before_reduction_ms = s.decode_ms;
+                        self.decode_before_reduction_kbps = self.current_kbps;
+                    }
+                    self.last_reason = if !poor {
+                        if s.thermal_level >= 2 {
+                            "device heat".to_owned()
+                        } else {
+                            format!("decode {:.1} ms", s.decode_ms.unwrap_or(0.0))
+                        }
+                    } else if s.poor_connection {
+                        "connection warning".to_owned()
+                    } else if recent && s.loss_percent.is_some_and(|l| l >= 3.0) {
+                        format!("{:.1}% frame loss", s.loss_percent.unwrap_or(0.0))
+                    } else if queue_building {
+                        format!("network queue {:.0} ms", s.queue_ms.unwrap_or(0.0))
+                    } else {
+                        format!("jitter {:.0} ms", s.jitter_ms.unwrap_or(0.0))
+                    };
+                    return Some(target);
                 }
-                return (target < self.current_kbps).then_some(target);
+                return None;
             }
             return None;
         }
@@ -274,10 +325,12 @@ impl AdaptiveBitrateController {
         match self.calm_since_ms {
             None => self.calm_since_ms = Some(now_ms),
             Some(calm) if now_ms.saturating_sub(calm) >= STABLE_MS => {
-                // No poor sample for a while at this rate: remember it, and a step back has worked.
+                // No poor sample for a while at this rate: remember it, and an active step back
+                // has worked.
                 self.stable_kbps = self.stable_kbps.max(self.current_kbps);
-                self.step_back_from_kbps = None;
-                self.step_back_failures = 0;
+                if self.step_back_from_kbps.take().is_some() {
+                    self.step_back_failures = 0;
+                }
             }
             Some(_) => {}
         }
@@ -313,12 +366,14 @@ impl AdaptiveBitrateController {
                 let target = self.current_kbps + step;
                 self.step_back_target_kbps = Some(target);
                 self.step_back_from_kbps = Some(self.current_kbps);
+                self.last_reason = format!("step back toward {stable} kbps");
                 return Some(target);
             }
         } else if healthy_ms >= 15_000 && since_change_ms >= 15_000 {
             let target = self
                 .ceiling_kbps
                 .min(self.current_kbps + 250.max(self.current_kbps / 20));
+            self.last_reason = "healthy".to_owned();
             return (target > self.current_kbps).then_some(target);
         }
         None
@@ -330,20 +385,19 @@ impl AdaptiveBitrateController {
         if let Some(from) = self
             .step_back_from_kbps
             .filter(|&from| from > 0 && from < current)
+            && now_ms.saturating_sub(self.last_change_ms) < STABLE_MS
         {
-            if now_ms.saturating_sub(self.last_change_ms) < STABLE_MS {
-                // The step back brought the trouble again: return to the rate that was fine and
-                // remember that the stable rate lies between the two.
-                let between = (from + current) / 2;
-                self.stable_kbps = if between - from < STEP_BACK_MIN_KBPS {
-                    from
-                } else {
-                    between
-                };
-                self.step_back_failures += 1;
-                self.step_back_from_kbps = None;
-                return floor.max(from);
-            }
+            // The step back brought the trouble again: return to the rate that was fine and
+            // remember that the stable rate lies between the two.
+            let between = (from + current) / 2;
+            self.stable_kbps = if between - from < STEP_BACK_MIN_KBPS {
+                from
+            } else {
+                between
+            };
+            self.step_back_failures += 1;
+            self.step_back_from_kbps = None;
+            return floor.max(from);
         }
         let cut = floor.max(current * 80 / 100);
         if cut >= current {
@@ -702,5 +756,67 @@ mod tests {
             Ok(json!(8709))
         );
         assert!(statics.call("suspend", &json!([])).is_err());
+    }
+
+    #[test]
+    fn failed_step_back_waits_retry_window_past_stable_ms() {
+        let stats = |now_ms: u64, loss: f32| Stats {
+            now_ms,
+            recent_video: true,
+            loss_percent: Some(loss),
+            decode_ms: Some(2.0),
+            jitter_ms: Some(1.0),
+            queue_ms: Some(0.0),
+            ..Stats::default()
+        };
+        let mut c = AdaptiveBitrateController::new(40_000, 40_000, 60, 0);
+        // Establish 40 Mbps as stable (10 s of healthy samples).
+        for s in 1..=11 {
+            assert_eq!(c.sample(&stats(s * 1000, 0.0)), None);
+        }
+        // Cut down twice under loss.
+        let mut now = 12_000;
+        for _ in 0..2 {
+            assert_eq!(c.sample(&stats(now, 10.0)), None);
+            now += 1000;
+            let cut = c.sample(&stats(now, 10.0)).expect("cut");
+            c.applied(cut, cut, now);
+            now += 3000;
+        }
+        let retreated_to = c.current_kbps;
+
+        // Wait 5 s healthy -> first step back.
+        let mut step_up = None;
+        for s in 1..=7 {
+            now += 1000;
+            if let Some(target) = c.sample(&stats(now, 0.0)) {
+                step_up = Some(target);
+                c.applied(target, target, now);
+                break;
+            }
+            assert!(s <= 6);
+        }
+        let stepped = step_up.expect("step back");
+        assert!(stepped > retreated_to);
+
+        // Loss within STABLE_MS fails the step back and retreats once the 3 s cooldown elapses.
+        now += 1000;
+        assert_eq!(c.sample(&stats(now, 6.0)), None);
+        now += 1000;
+        assert_eq!(c.sample(&stats(now, 6.0)), None);
+        now += 1000;
+        let back = c.sample(&stats(now, 6.0)).expect("retreat");
+        assert_eq!(back, retreated_to);
+        c.applied(back, back, now);
+        assert_eq!(c.step_back_failures, 1);
+
+        // Sitting at the retreated rate: STABLE_MS (10 s) must NOT clear step_back_failures,
+        // so the retry waits STEP_BACK_RETRY_HEALTHY_MS (15 s).
+        for s in 1..=15 {
+            now += 1000;
+            assert_eq!(c.sample(&stats(now, 0.0)), None, "must hold before 15 s healthy (at {s} s)");
+        }
+        now += 1000;
+        assert!(c.sample(&stats(now, 0.0)).is_some(), "retries at 15 s healthy");
     }
 }

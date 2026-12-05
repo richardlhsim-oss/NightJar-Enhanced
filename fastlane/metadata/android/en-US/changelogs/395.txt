@@ -1,0 +1,5 @@
+• Gyroscope mapping (Settings → Controls) fixes motion aiming per controller, with a Flydigi preset or your own profiles.
+• A game's menu now switches the profile in use before you play.
+• Show motion readings (Diagnostics) records each controller's motion.
+• Variable refresh rate can be turned on again on screens without adaptive refresh.
+• Plugging in a keyboard or mouse from a controller maker no longer offers to open Nightjar.

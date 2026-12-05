@@ -18,10 +18,12 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.SearchView;
 
 import com.google.android.material.color.MaterialColors;
+import com.limelight.binding.video.DisplayFrameRatePolicy;
 import com.limelight.HelpTopicsActivity;
 import com.limelight.R;
 
 import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -46,6 +48,12 @@ import static org.robolectric.Shadows.shadowOf;
         shadows = com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
         instrumentedPackages = "com.limelight.nvstream.jni")
 public class SettingsStructureTest {
+    /** These tests walk the whole list of sections: More settings is open, as for a user who chose it. */
+    @org.junit.Before
+    public void openMoreSettings() {
+        StreamSettings.rememberRail(org.robolectric.RuntimeEnvironment.getApplication(), true);
+    }
+
     static void settle(StreamSettings screen) {
         ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS);
         screen.getFragmentManager().executePendingTransactions();
@@ -96,9 +104,15 @@ public class SettingsStructureTest {
         return PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
     }
 
+    @Before
+    public void aScreenWithArr() {
+        DisplayFrameRatePolicy.vrrOfferedOverride = true;
+    }
+
     @After
     public void clear() {
         prefs().edit().clear().commit();
+        DisplayFrameRatePolicy.vrrOfferedOverride = null;
     }
 
     /** Video bitrate and Touch mode wrote their value under the title, the only rows that did. */
@@ -114,7 +128,7 @@ public class SettingsStructureTest {
             screen.showSection("input");
             settle(screen);
             StreamSettings.SettingsFragment input = (StreamSettings.SettingsFragment) shown(screen);
-            assertEquals(R.layout.settings_preference_value, input.findPreference("checkbox_touchscreen_trackpad").getLayoutResource());
+            assertEquals(R.layout.settings_preference_value, input.findPreference("touch_mode").getLayoutResource());
         }
     }
 
@@ -124,8 +138,13 @@ public class SettingsStructureTest {
             StreamSettings screen = controller.get();
             settle(screen);
             PreferenceScreen root = ((StreamSettings.RootFragment) shown(screen)).getPreferenceScreen();
-            assertEquals(Arrays.asList("stream_presets", "stream_profiles", "video", "display", "input", "audio", "streaming",
-                    "app", "advanced", "debug"), keys(root));
+            // Debug only on request (Show debug settings) or while one of its settings is changed.
+            assertEquals(Arrays.asList("simple", "controller", "input", "audio", "app", "more_sections", "stream_presets", "stream_profiles", "video", "display",
+                "streaming", "advanced"), keys(root));
+            prefs().edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
+            settle(screen);
+            assertEquals(Arrays.asList("simple", "controller", "input", "audio", "app", "more_sections", "stream_presets", "stream_profiles", "video", "display",
+                "streaming", "advanced", "debug"), keys(root));
             assertEquals(screen.getString(R.string.settings_section_display), root.findPreference("display").getTitle());
             assertNotNull(root.findPreference("display").getSummary());
             assertNotNull(root.findPreference("audio").getSummary());
@@ -184,28 +203,51 @@ public class SettingsStructureTest {
     }
 
     @Test
-    public void usbControllersAreControlsAndColourIsDisplay() {
+    public void controllerRowsAreTheControllerSectionAndColourIsDisplay() {
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager())
                 .setSystemFeature(PackageManager.FEATURE_USB_HOST, true);
         touchscreen();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
+        try (ActivityController<StreamSettings> activity = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = activity.get();
             PreferenceScreen controls = open(screen, "input").getPreferenceScreen();
-            assertEquals(Arrays.asList("category_gamepad_settings", "category_stream_menu", "category_usb_controllers",
-                    "category_input_settings", "category_onscreen_controls", "category_keyboard_shortcuts", "category_more_input"),
-                    keys(controls));
-            // How the menu opens and what it holds, in one place.
-            assertEquals(Arrays.asList("list_guide_menu_hold", "checkbox_back_opens_menu", "checkbox_back_as_guide",
-                    "checkbox_floating_menu_button", "keyboard_shortcuts_editor"), keys((PreferenceGroup) controls.getPreference(1)));
+            // The main rows in an untitled first group, then the More row (open here), then the groups behind it.
+            assertEquals(Arrays.asList("category_input_main", "category_more_input"), keys(controls).subList(0, 2));
+            assertEquals(Arrays.asList("touch_mode", "checkbox_absolute_mouse_mode",
+                    "checkbox_show_onscreen_controls"),
+                    keys((PreferenceGroup) controls.getPreference(0)));
+            assertEquals(Arrays.asList("category_input_main", "category_more_input", "category_input_settings",
+                    "category_keyboard_shortcuts", "category_onscreen_controls"), Arrays.asList(StreamSettings.SECTIONS.get("input")));
+            // The controller editor: every controller setting in one place, its main rows first.
+            PreferenceScreen controller = open(screen, StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();
+            assertEquals(Arrays.asList("category_controller_main", "category_more_controller"), keys(controller).subList(0, 2));
+            assertEquals(Arrays.asList(StreamSettings.CONTROLLERS_KEY, "controller_button_mapping", "controller_test",
+                    "seekbar_deadzone", "seekbar_trigger_deadzone", "list_rumble_feel"),
+                    keys((PreferenceGroup) controller.getPreference(0)));
+            assertEquals(Arrays.asList("category_controller_main", "category_more_controller", "category_gamepad_settings",
+                    "category_stream_menu", "category_usb_controllers"),
+                    Arrays.asList(StreamSettings.SECTIONS.get(StreamSettings.CONTROLLER_SECTION)));
+            // How the menu opens and what it holds, in one place; the keyboard's shortcuts sit with the keyboard.
+            PreferenceGroup menu = (PreferenceGroup) open(screen, "controller").findPreference("category_stream_menu");
+            assertEquals(Arrays.asList("list_gamepad_menu_combo", "list_control_center_scale", "list_guide_menu_hold", "back_button",
+                    "checkbox_floating_menu_button", "list_stream_menu_button_y", "list_stream_menu_button_x",
+                    "list_stream_menu_button_lb", "list_stream_menu_button_rb"), keys(menu));
+            PreferenceGroup keyboard = (PreferenceGroup) open(screen, "input").findPreference("category_keyboard_shortcuts");
+            assertEquals("keyboard_shortcuts_editor", keys(keyboard).get(keys(keyboard).size() - 1));
+            PreferenceGroup usb = (PreferenceGroup) open(screen, "controller").findPreference("category_usb_controllers");
             assertEquals(Arrays.asList("checkbox_usb_driver", "checkbox_usb_bind_all", "checkbox_usb_dualsense",
-                    "checkbox_usb_dualsense_haptics", "checkbox_usb_switch_pro", "checkbox_usb_forwarding"),
-                    keys((PreferenceGroup) controls.getPreference(2)));
-            PreferenceGroup image = (PreferenceGroup) open(screen, "display").getPreferenceScreen().findPreference("category_upscaling");
-            assertTrue(keys(image).contains("checkbox_yuv444"));
+                    "checkbox_usb_switch_pro", "checkbox_usb_forwarding"), keys(usb));
+            // DualSense haptics shows under the DualSense switch while that is on.
+            prefs().edit().putBoolean("checkbox_usb_dualsense", true).commit();
+            usb = (PreferenceGroup) open(screen, "controller").findPreference("category_usb_controllers");
+            assertEquals(Arrays.asList("checkbox_usb_driver", "checkbox_usb_bind_all", "checkbox_usb_dualsense",
+                    "checkbox_usb_dualsense_haptics", "checkbox_usb_switch_pro", "checkbox_usb_forwarding"), keys(usb));
+            // Sharper colored text is Video's one row for 4:4:4, native or packed.
+            PreferenceGroup video = (PreferenceGroup) open(screen, "video").findPreference("category_basic_settings");
+            assertTrue(keys(video).contains(StreamSettings.SHARP_COLOR_KEY));
+            assertNull(open(screen, "display").findPreference("checkbox_yuv444"));
             PreferenceScreen advanced = open(screen, "advanced").getPreferenceScreen();
-            // The engine leads Advanced, then the decoding switches.
-            assertEquals(Arrays.asList(PreferenceConfiguration.RUST_ENGINE_PREF_STRING, StreamSettings.LOW_LATENCY_DECODING_KEY,
-                    StreamSettings.LOW_LATENCY_CUSTOMIZE_KEY), keys((PreferenceGroup) advanced.getPreference(0)));
+            assertEquals(Arrays.asList("checkbox_phone_performance_hints"),
+                    keys((PreferenceGroup) advanced.getPreference(0)));
         }
     }
 
@@ -215,8 +257,11 @@ public class SettingsStructureTest {
             StreamSettings screen = controller.get();
             StreamSettings.SettingsFragment results = search(screen, "language");
             assertEquals(screen.getString(R.string.settings_section_app), resultGroup(results, "list_languages").toString());
-            // Sharpness only exists while a sharp upscaler is chosen.
-            assertNull(resultGroup(search(screen, "sharpness"), "upscaling_sharpness"));
+            // Sharpness is always in the list (a PC's upscaler may use it); search finds it and says why it does nothing here.
+            StreamSettings.SettingsFragment unused = search(screen, "sharpness");
+            assertNotNull(resultGroup(unused, "upscaling_sharpness"));
+            assertTrue(String.valueOf(unused.getPreferenceScreen().findPreference("search_result_upscaling_sharpness").getSummary())
+                    .contains(screen.getString(R.string.tag_unused_without, screen.getString(R.string.title_upscaling))));
             ((SearchView) screen.findViewById(R.id.settings_search)).setQuery("", false);
             settle(screen);
             prefs().edit().putString("upscaling_mode", "fsr1").commit();
@@ -234,14 +279,21 @@ public class SettingsStructureTest {
             PreferenceScreen video = open(controller.get(), "video").getPreferenceScreen();
             ListPreference mode = (ListPreference) video.findPreference("adaptive_quality_mode");
             assertEquals("off", mode.getValue());
-            assertNull(video.findPreference("adaptive_quality_min_resolution"));
-            assertNull(video.findPreference("adaptive_quality_min_fps"));
+            // Always shown, saying why while Automatic quality is off here: the stream menu can turn it on for a PC or
+            // one stream (SettingRules.NOTE_ROWS).
+            String reason = RuntimeEnvironment.getApplication().getString(com.limelight.R.string.tag_unused_without,
+                    RuntimeEnvironment.getApplication().getString(com.limelight.R.string.title_adaptive_quality_setting));
+            assertTrue(String.valueOf(video.findPreference("adaptive_quality_min_resolution").getSummary()).contains(reason));
+            assertTrue(String.valueOf(video.findPreference("adaptive_quality_min_fps").getSummary()).contains(reason));
             mode.setValue("motion");
+            settle(controller.get());
             assertTrue(video.findPreference("adaptive_quality_min_resolution").isEnabled());
             assertTrue(video.findPreference("adaptive_quality_min_fps").isEnabled());
+            assertFalse(String.valueOf(video.findPreference("adaptive_quality_min_fps").getSummary()).contains(reason));
             mode.setValue("off");
-            assertNull(video.findPreference("adaptive_quality_min_resolution"));
-            assertNull(video.findPreference("adaptive_quality_min_fps"));
+            settle(controller.get());
+            assertNotNull(video.findPreference("adaptive_quality_min_resolution"));
+            assertNotNull(video.findPreference("adaptive_quality_min_fps"));
         }
         // A stored mode shows them when the screen opens.
         prefs().edit().putString("adaptive_quality_mode", "detail").commit();
@@ -257,7 +309,7 @@ public class SettingsStructureTest {
 
     @Test
     public void mobileDataRowsShowOnlyWithMobileDataOrAValueThatStillActs() {
-        // A TV or a Wi-Fi tablet: no mobile data rows, in their sections or in search.
+        // A TV or a Wi-Fi tablet: no mobile data rows, in their sections or in search, and roaming offers no Any network.
         mobileData(false);
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
@@ -267,14 +319,14 @@ public class SettingsStructureTest {
             assertNull(open(screen, "video").getPreferenceScreen().findPreference("list_mobile_bitrate_kbps"));
             PreferenceScreen streaming = open(screen, "streaming").getPreferenceScreen();
             assertNotNull(streaming.findPreference("checkbox_client_roaming"));
-            assertNull(streaming.findPreference("checkbox_roaming_metered"));
+            assertEquals(2, SwitchPairChoice.ROAMING.offered(screen, prefs()));
         }
-        // A value set earlier still acts on a metered Wi-Fi, so its row stays to undo it.
+        // A value set earlier still acts on a metered Wi-Fi, so it stays to undo it.
         prefs().edit().putString("list_mobile_bitrate_kbps", "10000").putBoolean("checkbox_roaming_metered", true).commit();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             assertNotNull(open(screen, "video").getPreferenceScreen().findPreference("list_mobile_bitrate_kbps"));
-            assertNotNull(open(screen, "streaming").getPreferenceScreen().findPreference("checkbox_roaming_metered"));
+            assertEquals(3, SwitchPairChoice.ROAMING.offered(screen, prefs()));
         }
         prefs().edit().clear().commit();
         mobileData(true);
@@ -284,54 +336,50 @@ public class SettingsStructureTest {
             ((SearchView) screen.findViewById(R.id.settings_search)).setQuery("", false);
             settle(screen);
             assertNotNull(open(screen, "video").getPreferenceScreen().findPreference("list_mobile_bitrate_kbps"));
-            assertNotNull(open(screen, "streaming").getPreferenceScreen().findPreference("checkbox_roaming_metered"));
+            assertEquals(3, SwitchPairChoice.ROAMING.offered(screen, prefs()));
         }
     }
 
     @Test
-    public void mobileDataShowsOnlyWhileClientRoamingIsOn() {
+    public void roamingIsOneChoice() {
         mobileData(true);
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen streaming = open(controller.get(), "streaming").getPreferenceScreen();
-            SwitchPreference roaming = (SwitchPreference) streaming.findPreference("checkbox_client_roaming");
-            assertTrue(roaming.isChecked());
-            SwitchPreference metered = (SwitchPreference) streaming.findPreference("checkbox_roaming_metered");
-            assertFalse(metered.isChecked());
-            roaming.setChecked(false);
-            assertNull(streaming.findPreference("checkbox_roaming_metered"));
-            roaming.setChecked(true);
-            assertNotNull(streaming.findPreference("checkbox_roaming_metered"));
-        }
-        // The C engine does not roam: both rows are hidden.
-        prefs().edit().putBoolean("checkbox_rust_engine", false).commit();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen streaming = open(controller.get(), "streaming").getPreferenceScreen();
-            assertNull(streaming.findPreference("checkbox_client_roaming"));
-            assertNull(streaming.findPreference("checkbox_roaming_metered"));
+            Preference roaming = streaming.findPreference("checkbox_client_roaming");
+            assertEquals(controller.get().getString(R.string.roaming_not_metered), String.valueOf(roaming.getSummary()));
+            assertNull("one row", streaming.findPreference("checkbox_roaming_metered"));
         }
     }
 
     @Test
-    public void usbForwardingIsOffAndShowsOnlyWithTheRustEngine() {
+    public void playOverTheInternetIsOnInConnection() {
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = controller.get();
+            assertNotNull(resultGroup(search(screen, "Play over the internet"), "checkbox_internet_play"));
+            ((SearchView) screen.findViewById(R.id.settings_search)).setQuery("", false);
+            settle(screen);
+            PreferenceGroup connection = (PreferenceGroup) open(screen, "streaming").getPreferenceScreen()
+                    .findPreference("category_streaming_connection");
+            assertTrue(((SwitchPreference) connection.findPreference("checkbox_internet_play")).isChecked());
+        }
+    }
+
+    @Test
+    public void usbForwardingIsOffAndShown() {
         shadowOf(RuntimeEnvironment.getApplication().getPackageManager())
                 .setSystemFeature(PackageManager.FEATURE_USB_HOST, true);
         touchscreen();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            PreferenceScreen controls = open(controller.get(), "input").getPreferenceScreen();
+            PreferenceScreen controls = open(controller.get(), StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();
             SwitchPreference forwarding = (SwitchPreference) controls.findPreference("checkbox_usb_forwarding");
             assertFalse(forwarding.isChecked());
-            assertEquals("Forward USB devices", String.valueOf(forwarding.getTitle()));
-        }
-        // The C engine forwards nothing: the row is hidden.
-        prefs().edit().putBoolean("checkbox_rust_engine", false).commit();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            assertNull(open(controller.get(), "input").getPreferenceScreen().findPreference("checkbox_usb_forwarding"));
+            assertEquals("USB forwarding", String.valueOf(forwarding.getTitle()));
         }
     }
 
     // Moonlight V+'s clipboard sync is an established feature there: off until asked, but no Experimental label.
     @Test
-    public void clipboardSyncIsOffAndShowsOnlyWithTheRustEngine() {
+    public void clipboardSyncIsOffAndShown() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             PreferenceScreen input = open(controller.get(), "input").getPreferenceScreen();
             SwitchPreference sync = (SwitchPreference) input.findPreference("checkbox_clipboard_sync");
@@ -339,116 +387,46 @@ public class SettingsStructureTest {
             assertEquals(controller.get().getString(R.string.title_clipboard_sync), String.valueOf(sync.getTitle()));
             assertFalse(String.valueOf(sync.getTitle()).contains("Experimental"));
         }
-        // The C engine has no clipboard sync: the row is hidden.
-        prefs().edit().putBoolean("checkbox_rust_engine", false).commit();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            assertNull(open(controller.get(), "input").getPreferenceScreen().findPreference("checkbox_clipboard_sync"));
-        }
     }
 
     @Test
-    public void adaptiveRefreshDisablesFramePacingAndTheLowerRefreshRate() {
+    public void adaptiveRefreshHidesFramePacingAndTheLowerRefreshRate() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings.SettingsFragment display = open(controller.get(), "display");
+            // Rows that do not apply are hidden, not greyed (SettingRules), and come back in place.
+            PreferenceScreen display = open(controller.get(), "display").getPreferenceScreen();
             SwitchPreference vrr = (SwitchPreference) display.findPreference("checkbox_vrr");
-            assertTrue(display.findPreference("frame_pacing").isEnabled());
+            assertNotNull(display.findPreference("frame_pacing"));
+            assertNotNull(display.findPreference("checkbox_reduce_refresh_rate"));
             vrr.setChecked(true);
-            assertFalse(display.findPreference("frame_pacing").isEnabled());
-            assertFalse(display.findPreference("checkbox_reduce_refresh_rate").isEnabled());
+            assertNull(display.findPreference("frame_pacing"));
+            assertNull(display.findPreference("checkbox_reduce_refresh_rate"));
             vrr.setChecked(false);
-            assertTrue(display.findPreference("checkbox_reduce_refresh_rate").isEnabled());
+            assertNotNull(display.findPreference("frame_pacing"));
+            assertNotNull(display.findPreference("checkbox_reduce_refresh_rate"));
         }
     }
 
     @Test
-    public void lowLatencyDecodingSetsItsPartsAndSaysWhenOneIsOff() {
+    public void variableRefreshRateIsASimpleSwitch() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
-            StreamSettings.SettingsFragment advanced = open(screen, "advanced");
-            Preference customize = advanced.findPreference(StreamSettings.LOW_LATENCY_CUSTOMIZE_KEY);
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            SwitchPreference merged = (SwitchPreference) advanced.findPreference(StreamSettings.LOW_LATENCY_DECODING_KEY);
-            assertTrue(merged.isChecked());
-            assertNull(merged.getSummary());
-
-            prefs().edit().putBoolean("checkbox_vendor_low_latency", false).commit();
-            assertFalse(((SwitchPreference) advanced.findPreference("checkbox_vendor_low_latency")).isChecked());
-            assertFalse(merged.isChecked());
-            assertEquals(screen.getString(R.string.settings_low_latency_partial), merged.getSummary().toString());
-
-            assertTrue(merged.getOnPreferenceChangeListener().onPreferenceChange(merged, true));
-            for (String key : PreferenceConfiguration.LOW_LATENCY_DECODING_KEYS) {
-                assertTrue(key, prefs().getBoolean(key, false));
-                assertTrue(key, ((SwitchPreference) advanced.findPreference(key)).isChecked());
-            }
-            assertTrue(merged.isChecked());
-            assertNull(merged.getSummary());
-
-            assertTrue(merged.getOnPreferenceChangeListener().onPreferenceChange(merged, false));
-            for (String key : PreferenceConfiguration.LOW_LATENCY_DECODING_KEYS) {
-                assertFalse(key, prefs().getBoolean(key, true));
-                assertFalse(key, ((SwitchPreference) advanced.findPreference(key)).isChecked());
-            }
-            assertFalse(merged.isChecked());
-            assertNull(merged.getSummary());
-            // Nothing is stored under the merged switch's own key.
-            assertFalse(prefs().contains(StreamSettings.LOW_LATENCY_DECODING_KEY));
+            StreamSettings.SettingsFragment fragment = open(controller.get(), "display");
+            assertNull("no row of its own for Real VRR", fragment.findPreference("checkbox_real_vrr"));
+            SwitchPreference vrr = (SwitchPreference) fragment.findPreference("checkbox_vrr");
+            assertNotNull(vrr);
+            assertFalse(vrr.isChecked());
+            vrr.setChecked(true);
+            assertTrue(prefs().getBoolean("checkbox_vrr", false));
+            vrr.setChecked(false);
+            assertFalse(prefs().getBoolean("checkbox_vrr", true));
         }
     }
 
     @Test
-    public void lowLatencyDecodingSaysPartlyOffOnTheTvWhereAndroidsModeStartsOff() {
-        CodecLowLatencyCorruptionTest.device("AFTNE4E43F", "c2.mtk.hevc.decoder");
-        com.limelight.binding.video.MediaCodecHelper.forgetCodecList();
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
-            SwitchPreference master = (SwitchPreference) open(screen, "advanced").findPreference(StreamSettings.LOW_LATENCY_DECODING_KEY);
-            // The vendor keys and hints are still on: neither a plain Off nor On would be true.
-            assertFalse(master.isChecked());
-            assertEquals(screen.getString(R.string.settings_low_latency_partial), master.getSummary().toString());
-
-            // The master switch is how the user forces it back on, and that holds.
-            assertTrue(master.getOnPreferenceChangeListener().onPreferenceChange(master, true));
-            assertTrue(master.isChecked());
-            assertNull(master.getSummary());
-            assertTrue(PreferenceConfiguration.readPreferences(screen).codecLowLatency);
-        } finally {
-            com.limelight.binding.video.MediaCodecHelper.forgetCodecList();
-        }
-    }
-
-    @Test
-    public void hevcOverrideShowsPartialLatencyWithoutBeingClearedByTheMasterSwitch() {
-        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
-            StreamSettings screen = controller.get();
-            StreamSettings.SettingsFragment advanced = open(screen, "advanced");
-            Preference customize = advanced.findPreference(StreamSettings.LOW_LATENCY_CUSTOMIZE_KEY);
-            customize.getOnPreferenceClickListener().onPreferenceClick(customize);
-            SwitchPreference master = (SwitchPreference) advanced.findPreference(StreamSettings.LOW_LATENCY_DECODING_KEY);
-            // Off stores the older switch's "disable" choice.
-            android.preference.ListPreference override = (android.preference.ListPreference) advanced.findPreference(
-                    PreferenceConfiguration.HEVC_LOW_LATENCY_MODE_PREF_STRING);
-            override.setValue("on");
-            assertNull(master.getSummary());
-            override.setValue("off");
-            assertEquals(screen.getString(R.string.settings_low_latency_partial), master.getSummary());
-            master.getOnPreferenceChangeListener().onPreferenceChange(master, false);
-            assertNull(master.getSummary());
-            master.getOnPreferenceChangeListener().onPreferenceChange(master, true);
-            assertEquals(screen.getString(R.string.settings_low_latency_partial), master.getSummary());
-            assertEquals("off", override.getValue());
-            assertTrue(prefs().getBoolean(PreferenceConfiguration.DISABLE_HEVC_LOW_LATENCY_PREF_STRING, false));
-            override.setValue("auto");
-            assertNull(master.getSummary());
-        }
-    }
-
-    @Test
-    public void gpuDriverIsHiddenWithoutAnArm64AdrenoGpu() {
+    public void gpuDriverIsHiddenWithoutAnArm64AdrenoOrMaliGpu() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings.SettingsFragment advanced = open(controller.get(), "advanced");
             assertNull(advanced.getPreferenceScreen().findPreference("gpu_driver"));
-            assertNull(resultGroup(search(controller.get(), "Snapdragon"), "gpu_driver"));
+            assertNull(resultGroup(search(controller.get(), "GPU driver"), "gpu_driver"));
         }
     }
 
@@ -456,7 +434,7 @@ public class SettingsStructureTest {
     @Config(sdk = 30, shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
             GpuDriverSettingsTest.SupportedDriverStore.class},
             instrumentedPackages = {"com.limelight.nvstream.jni", "com.limelight.binding.video"})
-    public void gpuDriverIsShownOnArm64AdrenoDevices() {
+    public void gpuDriverIsShownOnArm64AdrenoAndMaliDevices() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             Preference driver = open(screen, "advanced").getPreferenceScreen().findPreference("gpu_driver");
@@ -468,21 +446,35 @@ public class SettingsStructureTest {
     }
 
     @Test
+    @Config(sdk = 30, shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
+            com.limelight.binding.video.GpuDriverStoreTest.MaliOnlyGpu.class},
+            instrumentedPackages = {"com.limelight.nvstream.jni", "com.limelight.binding.video"})
+    public void maliDeviceShowsCustomGpuDriver() {
+        org.robolectric.shadows.ShadowBuild.setSupportedAbis(new String[] {"arm64-v8a"});
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = controller.get();
+            PreferenceScreen advanced = open(screen, "advanced").getPreferenceScreen();
+            assertNotNull("Custom GPU driver row must show on arm64 Mali devices",
+                    advanced.findPreference("gpu_driver"));
+        }
+    }
+
+    @Test
     public void switchRowsShowNoOnOffTextAndDisabledRowsLookDisabled() {
         touchscreen();
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
             StreamSettings.SettingsFragment display = open(screen, "display");
             FrameLayout parent = new FrameLayout(screen);
-            SwitchPreference color = (SwitchPreference) display.findPreference("checkbox_yuv444");
+            SwitchPreference color = (SwitchPreference) open(screen, "video").findPreference("checkbox_enable_sdr_10bit");
             View row = color.getView(null, parent);
             assertEquals(View.GONE, row.findViewById(android.R.id.summary).getVisibility());
             assertEquals(View.VISIBLE, row.findViewById(R.id.preference_info).getVisibility());
             int enabledTitle = ((TextView) row.findViewById(android.R.id.title)).getCurrentTextColor();
 
-            ((SwitchPreference) display.findPreference("checkbox_vrr")).setChecked(true);
-            Preference lower = display.findPreference("checkbox_reduce_refresh_rate");
-            View disabled = lower.getView(null, parent);
+            // Rows that do not apply are hidden now; a row greyed for another reason (old SHIELD HDR) looks disabled.
+            color.setEnabled(false);
+            View disabled = color.getView(null, parent);
             assertFalse(disabled.isEnabled());
             assertNotEquals(enabledTitle, ((TextView) disabled.findViewById(android.R.id.title)).getCurrentTextColor());
             // Its explanation still opens, to say why it is unavailable.
@@ -493,13 +485,11 @@ public class SettingsStructureTest {
             assertTrue(explanation.isShowing());
             explanation.dismiss();
 
-            // A switch without an explanation has no info button, and a host-dependent one says so briefly.
-            TextView hostLine = display.findPreference("checkbox_virtual_display").getView(null, parent)
+            // A host-dependent switch says so briefly.
+            TextView hostLine = open(screen, "audio").findPreference("checkbox_enable_mic").getView(null, parent)
                     .findViewById(android.R.id.summary);
             assertEquals(View.VISIBLE, hostLine.getVisibility());
             assertEquals(screen.getString(R.string.settings_needs_host_support), hostLine.getText().toString());
-            View guide = open(screen, "input").findPreference("checkbox_show_guide_button").getView(null, parent);
-            assertEquals(View.GONE, guide.findViewById(R.id.preference_info).getVisibility());
         }
     }
 
@@ -511,9 +501,10 @@ public class SettingsStructureTest {
             reset.getOnPreferenceClickListener().onPreferenceClick(reset);
             AlertDialog confirm = (AlertDialog) ShadowDialog.getLatestDialog();
             assertTrue(confirm.isShowing());
-            // The one red control: light text on the danger capsule.
-            assertEquals(androidx.core.content.ContextCompat.getColor(confirm.getContext(), R.color.nj_color_on_danger_fill),
-                    confirm.getButton(AlertDialog.BUTTON_POSITIVE).getCurrentTextColor());
+            // Visually isolated outlined soft-danger control (theme-aware Day/Night/HC).
+            android.widget.Button positive = confirm.getButton(AlertDialog.BUTTON_POSITIVE);
+            assertEquals(com.google.android.material.color.MaterialColors.getColor(positive, R.attr.nightjarDangerText, 0),
+                    positive.getCurrentTextColor());
             assertEquals(R.drawable.dialog_button_danger, shadowOf(confirm.getButton(AlertDialog.BUTTON_POSITIVE).getBackground())
                     .getCreatedFromResId());
             confirm.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
@@ -535,7 +526,7 @@ public class SettingsStructureTest {
     public void touchModeHelpKeepsThePickerOpen() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
-            Preference touch = open(screen, "input").findPreference("checkbox_touchscreen_trackpad");
+            Preference touch = open(screen, "input").findPreference("touch_mode");
             assertEquals(screen.getResources().getStringArray(R.array.stream_touch_modes)[0], touch.getSummary().toString());
             touch.getOnPreferenceClickListener().onPreferenceClick(touch);
             AlertDialog picker = (AlertDialog) ShadowDialog.getLatestDialog();

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">Nightjarの起動時</string>
-    <string name="summary_open_on_start">PCの一覧、または3秒のカウントダウンの後にゲーム。</string>
+    <string name="title_open_on_start">起動時の画面</string>
+    <string name="summary_open_on_start">起動時に開く画面を選びます。ホーム、PC 一覧、または前回・お気に入りのゲームを起動するキャンセル可能な3秒カウントダウン。</string>
     <string name="open_play_menu">Nightjarの起動時に開く</string>
     <string name="open_play_menu_stop">Nightjarの起動時に開かない</string>
     <string name="open_play_countdown">%1$sで%2$d秒後に開始</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">ネットワークがないため、Nightjar は通常どおり開きました。</string>
     <string name="open_play_waiting_network">ネットワークを待っています…</string>
     <string name="open_play_no_answer">%1$sから時間内に応答がありませんでした。</string>
-    <string-array name="open_on_start_names">
-        <item>PCの一覧を表示</item>
-        <item>前回のゲームを続ける</item>
-        <item>選んだゲーム</item>
-    </string-array>
 </resources>

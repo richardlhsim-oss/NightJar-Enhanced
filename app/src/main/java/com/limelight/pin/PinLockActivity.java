@@ -19,10 +19,10 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.color.MaterialColors;
 import com.limelight.AppView;
 import com.limelight.Game;
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.ShortcutTrampoline;
-import com.limelight.nativeapi.PreferencesRecentsStore;
-import com.limelight.nativeapi.RecentsStore;
+import com.limelight.nativeapi.ConsoleRepository;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.ui.DpadEchoFilter;
@@ -107,9 +107,10 @@ public class PinLockActivity extends NightjarActivity {
     private void recordRecent() {
         Intent in = getIntent();
         if (!in.hasExtra(EXTRA_RECENT_HOST)) return;
-        new PreferencesRecentsStore(this).record(new RecentsStore.Recent(in.getStringExtra(EXTRA_RECENT_HOST),
-                in.getStringExtra(EXTRA_RECENT_HOST_NAME), in.getIntExtra(EXTRA_RECENT_APP_ID, 0),
-                in.getStringExtra(EXTRA_RECENT_TITLE), System.currentTimeMillis(), in.getStringExtra(EXTRA_RECENT_STABLE_ID)));
+        ConsoleRepository.recordLaunch(this, in.getStringExtra(EXTRA_RECENT_HOST),
+                in.getStringExtra(EXTRA_RECENT_HOST_NAME),
+                in.getIntExtra(EXTRA_RECENT_APP_ID, 0), in.getStringExtra(EXTRA_RECENT_TITLE),
+                in.getStringExtra(EXTRA_RECENT_STABLE_ID), System.currentTimeMillis());
     }
 
     /**
@@ -122,6 +123,10 @@ public class PinLockActivity extends NightjarActivity {
                 Game.EXTRA_APP_ID, Game.EXTRA_APP_UUID}) {
             String value = incoming.getStringExtra(key);
             if (value != null) again.putExtra(key, value);
+        }
+        String artKey = incoming.getStringExtra(Game.EXTRA_APP_ART_KEY);
+        if (com.limelight.grid.assets.DiskAssetLoader.isValidCacheKey(artKey)) {
+            again.putExtra(Game.EXTRA_APP_ART_KEY, artKey);
         }
         for (String key : new String[] {Game.EXTRA_APP_HDR, Game.EXTRA_MONITOR_RESUME}) {
             if (incoming.hasExtra(key)) again.putExtra(key, incoming.getBooleanExtra(key, false));
@@ -233,24 +238,20 @@ public class PinLockActivity extends NightjarActivity {
 
     // ---- Views ----
 
-    /** A sheet along the bottom of a phone held upright; a panel in the middle on anything else, with the sky around it. */
+    /** A sheet along the bottom of a phone held upright; a panel in the middle on anything else, with the stage around it. */
     private void placePanel() {
         View panel = findViewById(R.id.pin_panel);
         Configuration config = getResources().getConfiguration();
         boolean sheet = config.orientation != Configuration.ORIENTATION_LANDSCAPE && config.smallestScreenWidthDp < 600;
         panel.setBackground(sheet ? com.limelight.ui.GlassPanelDrawable.sheet(this) : com.limelight.ui.GlassPanelDrawable.dialog(this));
-        // The moon stands above a sheet; a panel in the middle would cover half of it.
-        ((com.limelight.ui.NightSkyView) findViewById(R.id.pin_sky)).setMoonShown(sheet);
         if (!sheet && config.orientation != Configuration.ORIENTATION_LANDSCAPE) {
             android.widget.FrameLayout.LayoutParams params = (android.widget.FrameLayout.LayoutParams) panel.getLayoutParams();
             params.width = getResources().getDimensionPixelSize(R.dimen.content_max_width);
             params.gravity = android.view.Gravity.CENTER;
         }
-        com.limelight.ui.NightSkyView sky = findViewById(R.id.pin_sky);
-        // The sky runs under the system bars. A sheet stands on the screen's edge and lifts its keys above the bar; a panel in the
-        // middle stays clear of them all.
+        // The stage runs under the system bars. A sheet stands on the screen's edge and lifts its keys above the bar; a panel in
+        // the middle stays clear of them all.
         ((com.limelight.ui.GlassHost) findViewById(R.id.pin_root)).setSafeAreaListener((left, top, right, bottom) -> {
-            sky.setSafeTop(top);
             android.widget.FrameLayout.LayoutParams params = (android.widget.FrameLayout.LayoutParams) panel.getLayoutParams();
             panel.setPadding(sheet ? left : 0, 0, sheet ? right : 0, sheet ? bottom : 0);
             params.setMargins(sheet ? 0 : left, top, sheet ? 0 : right, sheet ? 0 : bottom);
@@ -426,12 +427,25 @@ public class PinLockActivity extends NightjarActivity {
         busy = true;
         setStatus(getString(R.string.pin_saving), false);
         executor().execute(() -> {
-            store.setPin(chosen);
-            Arrays.fill(chosen, (byte) 0);
-            Arrays.fill(again, (byte) 0);
+            boolean saved = false;
+            try {
+                store.setPin(chosen);
+                saved = true;
+            } catch (RuntimeException e) {
+                LimeLog.warning("PIN store write failed: " + e.getMessage());
+            } finally {
+                Arrays.fill(chosen, (byte) 0);
+                Arrays.fill(again, (byte) 0);
+            }
+            boolean ok = saved;
             runOnUiThread(() -> {
                 busy = false;
                 if (isDestroyed()) return;
+                if (!ok) {
+                    setStatus(getString(R.string.pin_save_failed), true);
+                    render();
+                    return;
+                }
                 PinGate.unlockApp();
                 Toast.makeText(this, R.string.pin_saved, Toast.LENGTH_SHORT).show();
                 setResult(RESULT_OK);

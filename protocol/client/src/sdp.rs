@@ -169,6 +169,8 @@ pub struct StreamConfig {
     /// The client's route to the host is Wi-Fi or cellular, so a Rubylight host paces for a
     /// wireless link from the first frame. False when wired, unknown or undeterminable.
     pub client_wireless: bool,
+    /// Granted OS UDP video receive buffer in KiB (`x-rl-video[0].recvBufKiB`); 0 when unknown.
+    pub recv_buf_kib: u32,
     /// CAPABILITY_* of the video decoder, with slices per frame in the top byte.
     pub video_capabilities: u32,
     /// CAPABILITY_* of the audio decoder.
@@ -178,6 +180,9 @@ pub struct StreamConfig {
     pub audio_passthrough: u8,
     /// Ask for PCM controller haptics (Nightjar's USB DualSense setting).
     pub haptics_pcm: bool,
+    /// Ask for Nonary's controller speaker PCM (0x5602) where `control::ps_speaker::offer`
+    /// allows it: the app plays a controller speaker.
+    pub ps_speaker_pcm: bool,
     /// The user turned the microphone on.
     pub microphone: bool,
     /// The host frames PyroWave records (HostCapabilities PyroWaveRecords).
@@ -188,6 +193,10 @@ pub struct StreamConfig {
     /// The HDR format to ask a Rubylight 3.0 host for (one `rubylight_protocol::hdr` bit), 0 for
     /// stock HDR. The ANNOUNCE carries it only under [`SdpParams::hdr_format`]'s rules.
     pub hdr_format: u8,
+    /// The platform takes a Dolby Vision 8.1 stream full range. The ANNOUNCE asks for it only
+    /// with that format, [`COLOR_RANGE_FULL`] and the host's
+    /// [`hdr::DV_81_FULL_RANGE`](rubylight_protocol::hdr::DV_81_FULL_RANGE) offer flag.
+    pub dolby_vision_full_range: bool,
     /// The video FEC to ask a Foundation Sunshine host for in the ANNOUNCE
     /// ([`SdpParams::video_fec_percentage`]); Rubylight hosts take it at launch instead.
     pub video_fec: FecChoice,
@@ -216,14 +225,17 @@ impl Default for StreamConfig {
             pyrowave_link_mbps: 0,
             pyrowave_pace_mbps: 0,
             client_wireless: false,
+            recv_buf_kib: 0,
             video_capabilities: 0,
             audio_capabilities: 0,
             audio_passthrough: 0,
             haptics_pcm: false,
+            ps_speaker_pcm: false,
             microphone: false,
             pyrowave_records_supported: false,
             pyrowave_row_order: false,
             hdr_format: 0,
+            dolby_vision_full_range: false,
             video_fec: FecChoice::Host,
         }
     }
@@ -246,9 +258,7 @@ pub struct SdpParams<'a> {
     /// The host's `appversion` quad; a negative last part marks Sunshine and its forks.
     pub app_version: [i32; 4],
     pub address: IpAddr,
-    pub rtsp_port: u16,
     pub video_port: u16,
-    pub rtsp_client_version: i32,
     pub negotiated_video_format: u32,
     /// Video decoder capabilities after the 4K GameStream RFI rule.
     pub video_capabilities: u32,
@@ -256,12 +266,16 @@ pub struct SdpParams<'a> {
     pub encryption_requested: u32,
     /// Nonzero when the microphone stream was set up.
     pub mic_port: u16,
+    /// Host offered single-PKCS#7 microphone framing on `SETUP streamid=mic`.
+    pub mic_single_pkcs7: bool,
     pub high_quality_surround_supported: bool,
     pub pyrowave_records_enabled: bool,
     /// The HDR format asked for (`x-rl-video[0].hdrFormat`, one `rubylight_protocol::hdr` bit);
     /// 0 sends nothing and streams stock HDR. Sent only on a 10-bit (HDR) stream, Dolby Vision
     /// 8.1 and 8.4 only on HEVC and 10.1 only on AV1, HLG on PyroWave only with the host's
-    /// PyroWave HLG offer flag, and only when `hdr_formats_offered` has it.
+    /// PyroWave HLG offer flag, and only when `hdr_formats_offered` has it. A Dolby Vision
+    /// stream is limited range, whatever [`StreamConfig::color_range`] says, unless
+    /// [`StreamConfig::dolby_vision_full_range`] applies.
     pub hdr_format: u8,
     /// The host's `DescribeInfo::hdr_formats`, its offer flags included.
     pub hdr_formats_offered: u8,
@@ -270,10 +284,21 @@ pub struct SdpParams<'a> {
     pub audio_codec: u8,
     /// The host's `DescribeInfo::audio_codecs`.
     pub audio_codecs_offered: u8,
+    /// The token of the AC3 or E-AC3 offer to accept with `x-ss-audio-codec-accept`
+    /// (`rtsp::dolby_ss::pick`), as the host spelled it; `None` sends nothing.
+    pub audio_codec_accept: Option<&'a str>,
     /// `x-ml-video.fecPercentage` ([`FecChoice::summary_percentage`]), with
     /// `x-ml-video.fecSummaryVersion:1`, for a host whose FEC control the handshake turned on
     /// (`RtspOutcome::fec_summaries`); `None` sends neither.
     pub video_fec_percentage: Option<i32>,
+    /// The DESCRIBE `a=x-rl-max-packet-size` offer: the largest video packet this stream may ask
+    /// for, including the 32-byte encryption header. 0 sends stock packets, whatever
+    /// [`StreamConfig::packet_size`] says.
+    pub max_video_packet: u16,
+    /// The DESCRIBE answer's `a=x-rl-control` ids, which decide speaker PCM with the next.
+    pub host_control_messages: &'a [u16],
+    /// The DESCRIBE answer's `x-ss-general.featureFlags`.
+    pub host_feature_flags: u32,
 }
 
 /// `asked` when it is exactly one bit of `offered`.
@@ -281,8 +306,36 @@ fn one_offered_bit(asked: u8, offered: u8) -> Option<u8> {
     (asked.count_ones() == 1 && asked & offered != 0).then_some(asked)
 }
 
+/// The video packet size the ANNOUNCE asks for, including the encryption header: `requested`
+/// unchanged at or below stock, else the smaller of `requested` and the stream's offer, rounded
+/// down to a multiple of 16. A jumbo request without an offer falls back to stock's 1392.
+fn jumbo_packet_size(requested: i32, offered: u16) -> i32 {
+    use rubylight_protocol::video_packet::{MAX_VIDEO_PACKET, STOCK_MAX_VIDEO_PACKET};
+    const STOCK_PACKET_SIZE: i32 = 1392;
+    if requested <= i32::from(STOCK_MAX_VIDEO_PACKET) {
+        return requested;
+    }
+    let offer = if offered == 0 {
+        STOCK_PACKET_SIZE
+    } else {
+        i32::from(offered.min(MAX_VIDEO_PACKET))
+    };
+    let packet = requested.min(offer);
+    packet - packet % 16
+}
+
+/// The `x-nv-video[0].packetSize` the ANNOUNCE asks for, in whole datagrams: the jumbo size, less
+/// the encrypted video header's 32 bytes when the stream is encrypted. A smaller ask than that
+/// header (a hand-written setting, a host's tiny offer) is clamped to it: a negative size would
+/// reach the PC as an unsigned field and mean a packet larger than any datagram.
+pub fn announced_packet_size(requested: i32, offered: u16, encrypted: bool) -> i32 {
+    let whole = jumbo_packet_size(requested, offered);
+    if encrypted { (whole - ENC_VIDEO_HEADER_SIZE).max(ENC_VIDEO_HEADER_SIZE) } else { whole }
+}
+
 /// The HDR format the description asks for, if the stream can carry it: a 10-bit HEVC or AV1
-/// stream, Dolby Vision 8.1 and 8.4 only on HEVC and 10.1 only on AV1; on a 10-bit PyroWave
+/// stream, Dolby Vision 8.1 and 8.4 only on HEVC and 10.1 only on AV1, neither on a 4:4:4 stream
+/// (the host would drop it and its RPUs); on a 10-bit PyroWave
 /// stream only HLG, and only when the host offers
 /// [`hdr::PYROWAVE_HLG`](rubylight_protocol::hdr::PYROWAVE_HLG).
 fn announced_hdr_format(p: &SdpParams<'_>) -> Option<u8> {
@@ -297,6 +350,7 @@ fn announced_hdr_format(p: &SdpParams<'_>) -> Option<u8> {
                 format & (VIDEO_FORMAT_MASK_H265 | VIDEO_FORMAT_MASK_AV1) != 0
                     && (bit & hdr::DOLBY_VISION_HEVC == 0 || format & VIDEO_FORMAT_MASK_H265 != 0)
                     && (bit & hdr::DOLBY_VISION_AV1 == 0 || format & VIDEO_FORMAT_MASK_AV1 != 0)
+                    && (bit & hdr::DOLBY_VISION == 0 || format & VIDEO_FORMAT_MASK_YUV444 == 0)
             }
     })
 }
@@ -314,6 +368,15 @@ pub struct Sdp {
     pub audio_packet_duration_ms: u8,
     /// The HDR format the description asks for, 0 for none (stock HDR).
     pub hdr_format: u8,
+    /// The color range the description asks for: limited with a Dolby Vision format, unless
+    /// `dolby_vision_full_range`.
+    pub color_range: i32,
+    /// The description asks for a full-range Dolby Vision 8.1 stream.
+    pub dolby_vision_full_range: bool,
+    /// The description asks for controller speaker PCM (0x5602).
+    pub ps_speaker_pcm: bool,
+    /// The description selected single-PKCS#7 microphone framing (`x-rl-mic.framing:1`).
+    pub mic_single_pkcs7: bool,
 }
 
 /// The URL form of an address: IPv6 in brackets.
@@ -346,11 +409,20 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     let mut a = Attributes(String::new());
     let mut enabled = 0u32;
     let mut audio_encryption = false;
+    let ps_speaker_pcm = crate::control::ps_speaker::offer(
+        c.ps_speaker_pcm,
+        sunshine,
+        p.encryption_supported & SS_ENC_CONTROL_V2 != 0,
+        p.host_control_messages,
+        p.host_feature_flags,
+    );
 
+    let mut mic_single_pkcs7 = false;
     if sunshine {
         let flags = ML_FF_FEC_STATUS
             | ML_FF_SESSION_ID_V1
-            | if c.haptics_pcm { ML_FF_HAPTICS_PCM } else { 0 };
+            | if c.haptics_pcm { ML_FF_HAPTICS_PCM } else { 0 }
+            | if ps_speaker_pcm { crate::control::ps_speaker::FEATURE } else { 0 };
         a.add("x-ml-general.featureFlags", flags);
         // New-style control encryption is cheap, so it is on whenever supported.
         if p.encryption_supported & SS_ENC_CONTROL_V2 != 0 {
@@ -367,8 +439,17 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
         // Hosts never take the microphone unencrypted.
         if p.mic_port != 0 && p.encryption_supported & SS_ENC_MICROPHONE != 0 {
             enabled |= SS_ENC_MICROPHONE;
+            if p.mic_single_pkcs7 {
+                mic_single_pkcs7 = true;
+            }
         }
         a.add("x-ss-general.encryptionEnabled", enabled);
+        if mic_single_pkcs7 {
+            a.add(
+                rubylight_protocol::mic::FRAMING_ATTRIBUTE,
+                rubylight_protocol::mic::FRAMING_SINGLE_PKCS7,
+            );
+        }
         a.add(
             "x-ss-video[0].chromaSamplingType",
             u8::from(format & VIDEO_FORMAT_MASK_YUV444 != 0),
@@ -384,10 +465,8 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     }
     a.add("x-nv-video[0].clientViewportHt", c.height);
     a.add("x-nv-video[0].maxFPS", c.fps);
-    let mut packet_size = c.packet_size;
-    if enabled & SS_ENC_VIDEO != 0 {
-        packet_size -= ENC_VIDEO_HEADER_SIZE;
-    }
+    let video_enabled = enabled & SS_ENC_VIDEO != 0;
+    let packet_size = announced_packet_size(c.packet_size, p.max_video_packet, video_enabled);
     a.add("x-nv-video[0].packetSize", packet_size);
     // Foundation Sunshine's client FEC control, where V+'s SdpGenerator.c puts it.
     if let Some(percentage) = p.video_fec_percentage {
@@ -415,21 +494,12 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     } else {
         100_000
     });
-    if quad[0] >= 5 {
-        a.add("x-nv-video[0].initialBitrateKbps", adjusted);
-        a.add("x-nv-video[0].initialPeakBitrateKbps", adjusted);
-        a.add("x-nv-vqos[0].bw.minimumBitrateKbps", adjusted);
-        a.add("x-nv-vqos[0].bw.maximumBitrateKbps", adjusted);
-        if sunshine {
-            a.add("x-ml-video.configuredBitrateKbps", c.bitrate_kbps as u32);
-        }
-    } else {
-        if remote {
-            a.add("x-nv-video[0].averageBitrate", "4");
-            a.add("x-nv-video[0].peakBitrate", "4");
-        }
-        a.add("x-nv-vqos[0].bw.minimumBitrate", adjusted);
-        a.add("x-nv-vqos[0].bw.maximumBitrate", adjusted);
+    a.add("x-nv-video[0].initialBitrateKbps", adjusted);
+    a.add("x-nv-video[0].initialPeakBitrateKbps", adjusted);
+    a.add("x-nv-vqos[0].bw.minimumBitrateKbps", adjusted);
+    a.add("x-nv-vqos[0].bw.maximumBitrateKbps", adjusted);
+    if sunshine {
+        a.add("x-ml-video.configuredBitrateKbps", c.bitrate_kbps as u32);
     }
     a.add("x-nv-vqos[0].fec.enable", "1");
     a.add("x-nv-vqos[0].videoQualityScoreUpdateTime", "5000");
@@ -442,176 +512,151 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
         a.add("x-nv-aqos.qosTrafficType", "0");
     }
 
-    if quad[0] == 3 {
-        // GFE 2.x takes these as raw big-endian integers, which happen to be ASCII.
-        a.add("x-nv-general.serverAddress", &address);
-        a.add("x-nv-general.featureFlags", "BwAA");
-        for i in 0..4 {
-            a.add(&format!("x-nv-video[{i}].transferProtocol"), "AQAA");
-        }
-        a.add("x-nv-video[0].rateControlMode", "BAAA");
-        for i in 1..4 {
-            a.add(&format!("x-nv-video[{i}].rateControlMode"), "BQAA");
-        }
-        a.add("x-nv-vqos[0].bw.flags", "14083");
-        for i in 0..4 {
-            a.add(&format!("x-nv-vqos[{i}].videoQosMaxConsecutiveDrops"), "0");
-        }
-    } else if quad[0] == 4 {
-        a.add(
-            "x-nv-general.serverAddress",
-            format!("rtsp://{address}:{}", p.rtsp_port),
-        );
-    } else {
-        if at_least(7, 1, 431) {
-            // Remote input encryption is always on.
-            let mut flags = 0x07 | 0x80;
-            if c.encryption_flags & ENCFLG_AUDIO != 0 || enabled & SS_ENC_AUDIO != 0 {
-                flags |= 0x20;
-                audio_encryption = true;
-            }
-            a.add("x-nv-general.featureFlags", flags);
-            // The encrypted control protocol, which also encrypts input.
-            a.add("x-nv-general.useReliableUdp", "13");
-            // At least 2 FEC packets even for tiny frames.
-            a.add("x-nv-vqos[0].fec.minRequiredFecPackets", "2");
-            // BLL-FEC lowers FEC far below the set percentage; GFE then uses the legacy scheme.
-            a.add("x-nv-vqos[0].bllFec.enable", "0");
-        } else {
-            a.add("x-nv-general.useReliableUdp", "1");
-            a.add("x-nv-ri.useControlChannel", "1");
-            if c.width >= 3840 && c.height >= 2160 {
-                a.add("x-nv-vqos[0].fec.repairPercent", "5");
-            } else {
-                a.add("x-nv-vqos[0].fec.repairPercent", "20");
-            }
-        }
-        if at_least(7, 1, 446) && (c.width < 720 || c.height < 540) {
-            // GFE 3.26 crashes at very low resolutions unless DRC has a static table.
-            a.add("x-nv-vqos[0].drc.enable", "1");
-            a.add("x-nv-vqos[0].drc.tableType", "2");
-        } else {
-            a.add("x-nv-vqos[0].drc.enable", "0");
-        }
-        // Recovery mode can change the FEC percentage mid-frame.
-        a.add("x-nv-general.enableRecoveryMode", "0");
+    // Remote input encryption is always on (GFE 3.22+ / Sunshine).
+    let mut flags = 0x07 | 0x80;
+    if c.encryption_flags & ENCFLG_AUDIO != 0 || enabled & SS_ENC_AUDIO != 0 {
+        flags |= 0x20;
+        audio_encryption = true;
     }
+    a.add("x-nv-general.featureFlags", flags);
+    // The encrypted control protocol, which also encrypts input.
+    a.add("x-nv-general.useReliableUdp", "13");
+    // At least 2 FEC packets even for tiny frames.
+    a.add("x-nv-vqos[0].fec.minRequiredFecPackets", "2");
+    // BLL-FEC lowers FEC far below the set percentage; GFE then uses the legacy scheme.
+    a.add("x-nv-vqos[0].bllFec.enable", "0");
+    if at_least(7, 1, 446) && (c.width < 720 || c.height < 540) {
+        // GFE 3.26 crashes at very low resolutions unless DRC has a static table.
+        a.add("x-nv-vqos[0].drc.enable", "1");
+        a.add("x-nv-vqos[0].drc.tableType", "2");
+    } else {
+        a.add("x-nv-vqos[0].drc.enable", "0");
+    }
+    // Recovery mode can change the FEC percentage mid-frame.
+    a.add("x-nv-general.enableRecoveryMode", "0");
 
-    // Every Rubylight host is past generation 4, where the 3.0 extensions go.
-    let hdr_format = if quad[0] >= 4 {
-        announced_hdr_format(p)
-    } else {
-        None
-    };
+    let hdr_format = announced_hdr_format(p);
+    let dolby_vision_full_range = hdr_format == Some(rubylight_protocol::hdr::DV_81)
+        && p.hdr_formats_offered & rubylight_protocol::hdr::DV_81_FULL_RANGE != 0
+        && c.color_range == COLOR_RANGE_FULL
+        && c.dolby_vision_full_range;
     let channels = c.audio.channel_count as i32;
-    if quad[0] >= 4 {
-        let slices = match (p.video_capabilities >> 24) as u8 {
-            0 => 1,
-            n => n,
-        };
-        a.add("x-nv-video[0].videoEncoderSlicesPerFrame", slices);
-        if format & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
-            a.add("x-nv-vqos[0].bitStreamFormat", "3");
-            if p.pyrowave_records_enabled {
-                a.add("x-ss-video[0].pyrowaveFeatures", "1");
-                // A host that does not know the key ignores it; one that does needs records for it.
-                if c.pyrowave_row_order {
-                    a.add("x-ss-video[0].pyrowaveRowOrder", "1");
-                }
+    let slices = match (p.video_capabilities >> 24) as u8 {
+        0 => 1,
+        n => n,
+    };
+    a.add("x-nv-video[0].videoEncoderSlicesPerFrame", slices);
+    if format & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
+        a.add("x-nv-vqos[0].bitStreamFormat", "3");
+        if p.pyrowave_records_enabled {
+            a.add("x-ss-video[0].pyrowaveFeatures", "1");
+            // A host that does not know the key ignores it; one that does needs records for it.
+            if c.pyrowave_row_order {
+                a.add("x-ss-video[0].pyrowaveRowOrder", "1");
             }
-            // The calibrated pace is a PyroWave frame pace, only when known.
-            if c.pyrowave_pace_mbps > 0 {
-                a.add("x-ss-video[0].pyrowavePaceMbps", c.pyrowave_pace_mbps);
-            }
-        } else if format & VIDEO_FORMAT_MASK_AV1 != 0 {
-            a.add("x-nv-vqos[0].bitStreamFormat", "2");
-        } else if format & VIDEO_FORMAT_MASK_H265 != 0 {
-            a.add("x-nv-clientSupportHevc", "1");
-            a.add("x-nv-vqos[0].bitStreamFormat", "1");
-            if !at_least(7, 1, 408) {
-                // GFE 3.10's split frame encode breaks HEVC.
-                a.add("x-nv-video[0].encoderFeatureSetting", "0");
-            }
-        } else {
-            a.add("x-nv-clientSupportHevc", "0");
-            a.add("x-nv-vqos[0].bitStreamFormat", "0");
         }
-        // This client's own wired-link speed, for every codec so a host can cap its pacing; only
-        // when known (0 on Wi-Fi, cellular or an unreadable port).
-        if c.pyrowave_link_mbps > 0 {
-            a.add("x-ss-video[0].pyrowaveLinkMbps", c.pyrowave_link_mbps);
+        // The calibrated pace is a PyroWave frame pace, only when known.
+        if c.pyrowave_pace_mbps > 0 {
+            a.add("x-ss-video[0].pyrowavePaceMbps", c.pyrowave_pace_mbps);
         }
-        // Only ever 1: a wired or unknown route sends nothing, never a 0.
-        if c.client_wireless {
-            a.add("x-rl-video[0].clientWireless", 1);
-        }
-        // The 3.0 extensions, only when asked for and offered: a host without them never sees
-        // the keys.
-        if let Some(hdr_format) = hdr_format {
-            a.add(rubylight_protocol::hdr::ANNOUNCE_ATTRIBUTE, hdr_format);
-        }
-        if let Some(codec) = one_offered_bit(p.audio_codec, p.audio_codecs_offered) {
-            a.add(rubylight_protocol::audio_ext::CODEC_ANNOUNCE_ATTRIBUTE, codec);
-        }
-        if quad[0] >= 7 {
-            a.add(
-                "x-nv-video[0].dynamicRangeMode",
-                u8::from(format & VIDEO_FORMAT_MASK_10BIT != 0),
-            );
-            // A decoder with RFI takes the codec's maximum reference frames; others get one.
-            let references = if decoder_supports_rfi(format, p.video_capabilities) {
-                "0"
-            } else {
-                "1"
-            };
-            a.add("x-nv-video[0].maxNumReferenceFrames", references);
-            a.add(
-                "x-nv-video[0].clientRefreshRateX100",
-                c.client_refresh_rate_x100,
-            );
-        }
-        a.add("x-nv-audio.surround.numChannels", channels);
-        a.add(
-            "x-nv-audio.surround.channelMask",
-            c.audio.channel_mask as i32,
-        );
-        a.add("x-nv-audio.surround.enable", u8::from(channels > 2));
+    } else if format & VIDEO_FORMAT_MASK_AV1 != 0 {
+        a.add("x-nv-vqos[0].bitStreamFormat", "2");
+    } else if format & VIDEO_FORMAT_MASK_H265 != 0 {
+        a.add("x-nv-clientSupportHevc", "1");
+        a.add("x-nv-vqos[0].bitStreamFormat", "1");
+    } else {
+        a.add("x-nv-clientSupportHevc", "0");
+        a.add("x-nv-vqos[0].bitStreamFormat", "0");
     }
+    // This client's own wired-link speed, for every codec so a host can cap its pacing; only
+    // when known (0 on Wi-Fi, cellular or an unreadable port).
+    if c.pyrowave_link_mbps > 0 {
+        a.add("x-ss-video[0].pyrowaveLinkMbps", c.pyrowave_link_mbps);
+    }
+    // Only ever 1: a wired or unknown route sends nothing, never a 0.
+    if c.client_wireless {
+        a.add("x-rl-video[0].clientWireless", 1);
+    }
+    // Granted OS UDP video receive buffer in KiB, for Sunshine/Rubylight hosts to avoid
+    // bursting large keyframes past a constrained kernel socket buffer (e.g. 256 KiB on Android TV).
+    // Older and third-party hosts ignore unknown attributes; legacy GFE hosts never see x-rl-* lines.
+    if sunshine && c.recv_buf_kib > 0 {
+        a.add(rubylight_protocol::video_packet::RECV_BUF_KIB_ATTRIBUTE, c.recv_buf_kib);
+    }
+    // The 3.0 extensions, only when asked for and offered: a host without them never sees
+    // the keys.
+    if let Some(hdr_format) = hdr_format {
+        a.add(rubylight_protocol::hdr::ANNOUNCE_ATTRIBUTE, hdr_format);
+    }
+    if dolby_vision_full_range {
+        a.add(rubylight_protocol::hdr::FULL_RANGE_ANNOUNCE_ATTRIBUTE, 1);
+    }
+    if let Some(codec) = one_offered_bit(p.audio_codec, p.audio_codecs_offered) {
+        a.add(rubylight_protocol::audio_ext::CODEC_ANNOUNCE_ATTRIBUTE, codec);
+    }
+    if let Some(token) = p.audio_codec_accept {
+        a.add(crate::rtsp::dolby_ss::ACCEPT_ATTRIBUTE, token);
+    }
+    a.add(
+        "x-nv-video[0].dynamicRangeMode",
+        u8::from(format & VIDEO_FORMAT_MASK_10BIT != 0),
+    );
+    // A decoder with RFI takes the codec's maximum reference frames; others get one.
+    let references = if decoder_supports_rfi(format, p.video_capabilities) {
+        "0"
+    } else {
+        "1"
+    };
+    a.add("x-nv-video[0].maxNumReferenceFrames", references);
+    a.add(
+        "x-nv-video[0].clientRefreshRateX100",
+        c.client_refresh_rate_x100,
+    );
+    a.add("x-nv-audio.surround.numChannels", channels);
+    a.add(
+        "x-nv-audio.surround.channelMask",
+        c.audio.channel_mask as i32,
+    );
+    a.add("x-nv-audio.surround.enable", u8::from(channels > 2));
 
     let slow_opus = c.audio_capabilities & CAPABILITY_SLOW_OPUS_DECODER != 0;
-    let (high_quality, duration) = if quad[0] >= 7 {
-        let high_quality = c.bitrate_kbps >= HIGH_AUDIO_BITRATE_THRESHOLD
-            && channels > 2
-            && p.high_quality_surround_supported
-            && !slow_opus;
-        let duration = if high_quality {
-            5
-        } else if slow_opus
-            || (c.audio_capabilities & CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION != 0
-                && c.bitrate_kbps < LOW_AUDIO_BITRATE_THRESHOLD)
-        {
-            10
-        } else {
-            5
-        };
-        a.add("x-nv-audio.surround.AudioQuality", u8::from(high_quality));
-        a.add("x-nv-aqos.packetDuration", duration);
-        (high_quality, duration)
+    let high_quality = c.bitrate_kbps >= HIGH_AUDIO_BITRATE_THRESHOLD
+        && channels > 2
+        && p.high_quality_surround_supported
+        && !slow_opus;
+    let duration = if high_quality {
+        5
+    } else if slow_opus
+        || (c.audio_capabilities & CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION != 0
+            && c.bitrate_kbps < LOW_AUDIO_BITRATE_THRESHOLD)
+    {
+        10
     } else {
-        (false, 5)
+        5
     };
-    if quad[0] >= 7 {
-        a.add(
-            "x-nv-video[0].encoderCscMode",
-            (c.color_space << 1) | c.color_range,
-        );
-    }
+    a.add("x-nv-audio.surround.AudioQuality", u8::from(high_quality));
+    a.add("x-nv-aqos.packetDuration", duration);
+    // The host's RPUs describe limited-range video unless full range was asked for above. Host
+    // 6.4.1 sends a full-range stream without RPUs, which takes an NVIDIA Shield down
+    // (nightjar#193).
+    let color_range = if hdr_format
+        .is_some_and(|bit| bit & rubylight_protocol::hdr::DOLBY_VISION != 0)
+        && !dolby_vision_full_range
+    {
+        COLOR_RANGE_LIMITED
+    } else {
+        c.color_range
+    };
+    a.add(
+        "x-nv-video[0].encoderCscMode",
+        (c.color_space << 1) | color_range,
+    );
 
     let family = if p.address.is_ipv4() { "IPv4" } else { "IPv6" };
-    let video_port = if quad[0] < 4 { 47996 } else { p.video_port };
+    let video_port = p.video_port;
     let text = format!(
-        "v=0\r\no=android 0 {} IN {family} {address}\r\ns=NVIDIA Streaming Client\r\n{}t=0 0\r\nm=video {video_port}  \r\n",
-        p.rtsp_client_version, a.0
+        "v=0\r\no=android 0 14 IN {family} {address}\r\ns=NVIDIA Streaming Client\r\n{}t=0 0\r\nm=video {video_port}  \r\n",
+        a.0
     );
     Sdp {
         text,
@@ -621,6 +666,10 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
         high_quality_surround_enabled: high_quality,
         audio_packet_duration_ms: duration,
         hdr_format: hdr_format.unwrap_or(0),
+        color_range,
+        dolby_vision_full_range,
+        ps_speaker_pcm,
+        mic_single_pkcs7,
     }
 }
 

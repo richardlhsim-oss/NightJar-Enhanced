@@ -30,11 +30,11 @@
     <string name="files_no_upload_permission">Este dispositivo no puede enviar archivos a este PC. En el PC, abre la página «Devices» de la interfaz web y permite «Upload files» para él.</string>
     <string name="files_no_download_permission">Este dispositivo no puede descargar archivos de este PC. En el PC, abre la página «Devices» de la interfaz web y permite «Download files» para él.</string>
     <string name="files_off">La transferencia de archivos está desactivada en este PC. Actívala en la interfaz web del PC, en «File transfer».</string>
-    <string name="files_unavailable">El host de este PC no tiene transferencia de archivos.</string>
+    <string name="files_unavailable">La aplicación de transmisión de este PC no tiene transferencia de archivos.</string>
     <string name="files_no_library">Esta versión de Nightjar no puede transferir archivos.</string>
     <string name="files_offline">El PC no está en línea.</string>
     <string name="files_pick_pc">¿A qué PC enviar?</string>
-    <string name="files_no_pc">No hay ningún PC vinculado en línea. Primero activa o vincula uno en la lista de PC.</string>
+    <string name="files_no_pc">No hay ningún PC vinculado en línea. Primero usa «Activar» o vincula uno en la lista de PC.</string>
     <string name="files_waiting_to_send">Archivos pendientes de envío: %1$d. Se enviarán cuando este dispositivo pueda enviar archivos.</string>
     <plurals name="files_share_refused">
         <item quantity="one">%1$d elemento compartido no se envió: solo se pueden enviar archivos de otra app.</item>
@@ -56,4 +56,7 @@
     <string name="files_problem_host">El PC respondió con un error.</string>
     <string name="files_save_lost">La descarga se perdió mientras el diálogo de guardado estaba abierto, así que no se guardó nada. Toca Descargar de nuevo.</string>
     <string name="files_partial_left">No se pudo eliminar una descarga sin terminar: %1$s sigue donde la guardaste y no es el archivo completo. Elimínala allí.</string>
+    <string name="files_running">Transferencias de archivos en curso: %1$d</string>
+    <string name="files_busy_other_pc">Aún se están transfiriendo archivos con otro PC. Espera a que terminen o cancélalos en la página Archivos de ese PC y vuelve a intentarlo.</string>
+    <string name="files_failed">Transferencias de archivos fallidas: %1$d</string>
 </resources>

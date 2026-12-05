@@ -133,7 +133,7 @@ public class CustomResolutionTest {
     }
 
     @Test
-    @Config(sdk = 23)
+    @Config(sdk = 25)
     public void olderAndroidCanSaveAndReadCustomDimensions() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             save(controller.get(), 1872, 1080);
@@ -158,6 +158,63 @@ public class CustomResolutionTest {
             assertTrue(prefs().getBoolean(PreferenceConfiguration.RESOLUTION_FOLLOWS_SCREEN_PREF_STRING, false));
             assertEquals("2400x1080", PreferenceConfiguration.effectiveResolution(prefs(), panel, "2400x1080"));
         }
+    }
+
+    /**
+     * During a stream only the screen's own size follows the screen (fold, split-screen pane, panel). A custom size
+     * keeps its size, as a preset does, and automatic quality never goes above it: a custom 1600x900 stream was
+     * asked for its 1920x1080 panel's size. A plain size equal to the panel's own, as settings saved before the
+     * follow-the-screen choice hold it, still follows it, either way round.
+     */
+    @Test
+    public void onlyTheScreensOwnSizeFollowsTheScreenDuringAStream() {
+        assertFalse(followsScreen(false, 1600, 900, "1920x1080"));
+        assertFalse(followsScreen(false, 1280, 720, "1920x1080"));
+        assertFalse("the area beside a camera cutout", followsScreen(false, 2320, 1080, "2400x1080"));
+        assertFalse("another mode of the panel", followsScreen(false, 2340, 1080, "3120x1440"));
+        assertFalse("a preset the panel's size, as before", followsScreen(false, 1920, 1080, "1920x1080"));
+        assertFalse("an unreadable screen", followsScreen(false, 1600, 900, null));
+        assertTrue(followsScreen(true, 1600, 900, "1920x1080"));
+        assertTrue(followsScreen(true, 1920, 1080, null));
+        assertTrue("the panel's own size as a plain size", followsScreen(false, 2400, 1080, "2400x1080"));
+        assertTrue("a squarish screen's portrait entry", followsScreen(false, 1080, 1240, "1240x1080"));
+    }
+
+    /**
+     * A foldable: a plain size saved as one panel's own still follows the screen when the stream starts on the other
+     * panel, as it did before; other sizes stay fixed there too.
+     */
+    @Test
+    public void onAFoldableEitherPanelsOwnSizeFollowsTheScreen() {
+        int[][] fold = PreferenceConfiguration.panelSizes(new int[][] {{1812, 2176}, {904, 2316}, {1812, 2176}});
+        assertTrue("the cover's size, started on the inner panel", followsScreen(false, 2316, 904, "2176x1812", fold));
+        assertTrue("the inner panel's size, started on the cover", followsScreen(false, 2176, 1812, "2316x904", fold));
+        assertFalse(followsScreen(false, 1600, 900, "2176x1812", fold));
+        assertFalse("the cover's size elsewhere than on a foldable", followsScreen(false, 2316, 904, "2176x1812", null));
+    }
+
+    /** A foldable's display lists both panels' modes; each panel's own size is the largest in its shape. */
+    @Test
+    public void panelSizesKeepEachPanelsOwnSizeOnly() {
+        int[][] sizes = PreferenceConfiguration.panelSizes(new int[][] {
+                {1080, 2340}, {1812, 2176}, {1440, 3120}, {904, 2316}, {1440, 3120}, {0, 0}});
+        assertEquals(3, sizes.length);
+        assertArrayEquals("a lower resolution of a panel is left out", new int[] {1440, 3120}, sizes[0]);
+        assertArrayEquals(new int[] {1812, 2176}, sizes[1]);
+        assertArrayEquals(new int[] {904, 2316}, sizes[2]);
+    }
+
+    private static boolean followsScreen(boolean resolutionFollowsScreen, int width, int height, String panel) {
+        return followsScreen(resolutionFollowsScreen, width, height, panel, null);
+    }
+
+    private static boolean followsScreen(boolean resolutionFollowsScreen, int width, int height, String panel,
+                                         int[][] devicePanels) {
+        PreferenceConfiguration config = new PreferenceConfiguration();
+        config.resolutionFollowsScreen = resolutionFollowsScreen;
+        config.width = width;
+        config.height = height;
+        return config.streamFollowsScreen(panel, devicePanels);
     }
 
     @Test

@@ -1,0 +1,15 @@
+{
+    "id": "com.butterpollo.nightjar",
+    "version": "0.0.0",
+    "vendor": "Nightjar",
+    "type": "native",
+    "main": "nightjar",
+    "title": "Nightjar",
+    "icon": "icon.png",
+    "largeIcon": "icon_large.png",
+    "splashBackground": "splash.png",
+    "iconColor": "#101114",
+    "appDescription": "Play games from your PC: a client for Sunshine and other Moonlight hosts",
+    "supportTouchMode": "full",
+    "useAllMouseButtons": true
+}

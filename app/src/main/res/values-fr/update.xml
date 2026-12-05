@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="host_update_available">Mise à jour Rubylight %1$s disponible</string>
-    <string name="host_update_stream_notice">Rubylight %1$s est disponible. Mettez-le à jour dans l’onglet Maintenance de l’hôte.</string>
+    <string name="host_update_stream_notice">Rubylight %1$s est disponible. Mettez-le à jour dans l’onglet Maintenance de Rubylight.</string>
     <string name="update_stream_notice">Nightjar %1$s est disponible. Ouvrez les paramètres de Nightjar pour mettre à jour.</string>
     <string name="title_check_updates">Rechercher les mises à jour automatiquement</string>
-    <string name="summary_check_updates">Cherche une nouvelle version à l’ouverture de l’app, au plus deux fois par jour. Rien n’est installé sans votre accord.</string>
+    <string name="summary_check_updates">Recherche automatiquement les mises à jour au démarrage sans rien installer tout seul.</string>
     <string name="title_check_updates_now">Rechercher les mises à jour maintenant</string>
-    <string name="summary_check_updates_now">Chercher une version plus récente</string>
+    <string name="summary_check_updates_now">Vérifie immédiatement si une nouvelle version de Nightjar est disponible.</string>
     <string name="update_checking">Recherche de mises à jour…</string>
     <string name="update_up_to_date">La version installée est la plus récente</string>
     <string name="update_check_failed">Impossible de rechercher les mises à jour</string>
@@ -30,4 +30,10 @@
     <string name="update_error_install_start">Impossible de lancer la mise à jour.</string>
     <string name="update_error_install">Impossible d’installer la mise à jour : %1$s</string>
     <string name="update_error_install_blocked">Android n’a pas ouvert l’écran d’installation. Réessayez la mise à jour.</string>
+    <string name="host_update_pill">Mise à jour %1$s</string>
+    <string name="host_update_pill_a11y">Mettre à jour l’application de streaming sur %1$s vers %2$s</string>
+    <string name="host_update_stream_notice_in_app">Rubylight %1$s est disponible. Mettez à jour depuis le Centre de contrôle ou la carte du PC.</string>
+    <string name="host_update_stream_action">Mettre à jour l’hôte vers %1$s</string>
+    <string name="host_update_stream_detail">Termine le flux et redémarre l’application de streaming du PC</string>
+    <string name="host_update_stream_confirm">Cela met fin à votre flux et redémarre l’application de streaming du PC pour installer la version %1$s.</string>
 </resources>

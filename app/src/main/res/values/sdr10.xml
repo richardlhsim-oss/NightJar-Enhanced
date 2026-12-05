@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 10-bit SDR (Sdr10Policy): the setting, and what is said when it is not used. -->
-    <string name="title_enable_sdr10">10-bit color (SDR)</string>
-    <string name="summary_enable_sdr10">Streams SDR in 10-bit HEVC or AV1 to reduce banding. Needs a Main10 decoder on this device; the PC’s display must be in SDR.</string>
+    <string name="title_enable_sdr10">10-bit SDR color</string>
+    <string name="summary_enable_sdr10">Streams SDR video in 10-bit to reduce color banding in skies and gradients. Requires HEVC or AV1 and PC support.</string>
     <string name="startup_sdr10_not_accepted">This PC didn’t accept 10-bit, so the stream is 8-bit.</string>
     <string name="stream_sdr10_host_hdr">The PC is sending HDR. Switch its display to SDR for 10-bit SDR.</string>
     <string name="stream_sdr10_unavailable">10-bit SDR isn’t used, so the stream is 8-bit: %1$s</string>

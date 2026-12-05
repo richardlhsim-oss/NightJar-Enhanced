@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">問題を報告</string>
-    <string name="report_problem_summary">個人情報を削除したレポートを共有します</string>
+    <string name="report_problem_summary">個人情報を除いた診断レポートを共有します。</string>
     <string name="report_problem_details">個人情報を削除したレポートを共有します。\n送信先はご自身で選択します。</string>
     <string name="report_problem_share">問題のレポートを共有</string>
     <string name="report_problem_failed">レポートを共有できませんでした。\nストレージを確認し、ファイル共有アプリをインストールしてください。</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">後で</string>
     <string name="stream_restore_help">ストリームが中断されました。\n再開するには PC のアプリ一覧を開いてください。</string>
     <string name="stream_presets">プリセット</string>
-    <string name="stream_presets_help">[ネイティブ] は、この画面の解像度とリフレッシュレートで、遅延に関する設定をすべてオンにしてストリーミングします。\n[バッテリー セーバー] は同じ解像度で 30 fps に抑えます。\nPC ごとのプロファイルが引き続き優先されます。</string>
-    <string name="summary_frame_pacing">VRR がオフのときの応答速度と滑らかさのバランスを調整します。</string>
-    <string name="summary_language">アプリで使用する言語を選択します。</string>
-    <string name="overlay_mode_help">[オフ] はオーバーレイを非表示にします。[コンパクト] は、描画 FPS、ネットワークの往復時間（RTT）、フレーム損失を 1 行で表示し、ストリームが不安定になると先頭の点が黄色または赤に変わります。[統計] はストリームの測定値をリアルタイムで表示します。[デバッグ] はタイミングのパーセンタイルとデコーダーの診断情報を追加します。すべての詳細を見るにはスクロールしてください。ストリームメニューからも変更できます。</string>
+    <string name="stream_presets_help">ネイティブ：画面の解像度とリフレッシュレートに低遅延の標準設定を適用。\nなめらか TV：画面の解像度とリフレッシュレートで最も滑らかな動きに調整。\nWi-Fi / 外出先：弱いネットワーク向けに 2/3 解像度・60 FPS。\nバッテリー セーバー：2/3 解像度・30 FPS。\nPC ごとの個別設定が引き続き優先されます。</string>
+    <string name="summary_frame_pacing">最小遅延はフレームを即座に表示します。バランスと最も滑らかは画面更新を待つことで、わずかな遅延と引き換えに安定した動きを実現します。</string>
+    <string name="summary_language">Nightjar メニューの表示言語です。</string>
+    <string name="overlay_mode_help">[オフ] はオーバーレイを非表示にします。[コンパクト] は、描画 FPS、ネットワークの往復時間（RTT）、フレーム損失を 1 行で表示し、ストリームが不安定になると先頭の点が黄色または赤に変わります。[マイクロ] は同じ 3 つの値をラベルなしの小さな文字で表示し、常に表示しておくのに向いています。[統計] はストリームの測定値をリアルタイムで表示します。[デバッグ] はタイミングのパーセンタイルとデコーダーの診断情報を追加します。すべての詳細を見るにはスクロールしてください。コントロールセンターからも変更できます。</string>
     <string name="overlay_statistics">統計</string>
     <string name="overlay_debug">デバッグ</string>
     <string name="overlay_copy">統計をコピー</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Ping %1$s · ジッター %2$s · 損失 %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">速度未測定: テストに失敗しました</string>
-    <string name="pair_connection_fix">同じネットワークを使用し、ホストを起動してください。\nファイアウォールを確認してから再試行してください。</string>
+    <string name="pair_connection_fix">同じネットワークを使用し、PC のストリーミングアプリを起動してください。\nファイアウォールを確認してから再試行してください。</string>
     <string name="pair_try_again">再試行</string>
     <string name="discovery_add">PC を手動で追加</string>
     <string name="discovery_help">ペアリングのヘルプ</string>
     <string name="wol_help_title">Wake-on-LAN を設定</string>
-    <string name="summary_wol_help">スリープ中の PC をアプリから起動する方法を確認します。</string>
-    <string name="wol_help_text">1. PC の電源が入っているときにペアリングします。\n2. PC で Wake-on-LAN を有効にします。\n3. LAN に接続し、[PC を起動] を選択します。</string>
+    <string name="wol_help_text">このデバイスからスリープ中の PC をウェイクします。PC で Wake-on-LAN を有効にして有線で接続し、このデバイスが PC の起動中に一度接続している必要があります。</string>
+    <string name="connection_test_cant_connect">この PC に接続できません</string>
+    <string name="connection_test_cant_connect_step">PC の電源が入っていて、このネットワークにつながっていることを確認してから、もう一度お試しください。</string>
+    <string name="connection_test_stutters">ストリーミングがカクつきます</string>
+    <string name="connection_test_step_loss">ネットワークでデータが失われています。このデバイスか PC を有線で接続するか、ルーターに近づいてください。</string>
+    <string name="connection_test_step_jitter">遅延が変動し続けています。有線で接続するか、このネットワークでの他のダウンロードを一時停止してください。</string>
+    <string name="connection_test_step_speed">接続速度がストリームに必要な速度を下回っています。「設定」でビットレートを下げてください。</string>
+    <string name="connection_test_good">ストリーミングに適しています</string>
 </resources>

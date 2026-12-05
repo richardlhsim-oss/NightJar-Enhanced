@@ -206,6 +206,7 @@ public final class UsbPads {
         static final AtomicBoolean outputHeld = new AtomicBoolean();
         static final java.util.List<byte[]> outputs = new java.util.concurrent.CopyOnWriteArrayList<>();
         static final java.util.List<String> outputThreads = new java.util.concurrent.CopyOnWriteArrayList<>();
+        static final java.util.List<byte[]> controlOuts = new java.util.concurrent.CopyOnWriteArrayList<>();
         static volatile byte[] inputReport;
         public static final AtomicInteger claims = new AtomicInteger(), releases = new AtomicInteger(), closes = new AtomicInteger();
         static final AtomicBoolean readInProgress = new AtomicBoolean();
@@ -231,6 +232,7 @@ public final class UsbPads {
             outputWriteMs = 0;
             outputs.clear();
             outputThreads.clear();
+            controlOuts.clear();
             inputReport = null;
             claims.set(0);
             releases.set(0);
@@ -269,6 +271,9 @@ public final class UsbPads {
         protected int controlTransfer(int requestType, int request, int value, int index, byte[] buffer, int length, int timeout) {
             if (stale()) return -1;
             controlThreads.add(Thread.currentThread().getName());
+            if ((requestType & UsbConstants.USB_DIR_IN) == 0 && buffer != null && length > 0) {
+                controlOuts.add(java.util.Arrays.copyOf(buffer, Math.min(length, buffer.length)));
+            }
             CountDownLatch gate = controlGate;
             try {
                 if (gate != null) {

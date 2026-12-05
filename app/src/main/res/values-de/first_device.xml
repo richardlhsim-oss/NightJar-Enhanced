@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">Problem melden</string>
-    <string name="report_problem_summary">Bericht ohne persönliche Angaben teilen</string>
+    <string name="report_problem_summary">Teilt einen Diagnosebericht ohne persönliche Daten.</string>
     <string name="report_problem_details">Teile einen Bericht ohne persönliche Angaben.\nDu wählst, wohin du ihn sendest.</string>
     <string name="report_problem_share">Problembericht teilen</string>
     <string name="report_problem_failed">Bericht konnte nicht geteilt werden.\nPrüfe Speicherplatz und eine App zum Teilen.</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">Jetzt nicht</string>
     <string name="stream_restore_help">Stream unterbrochen.\nÖffne die App-Liste deines PCs zum Fortsetzen.</string>
     <string name="stream_presets">Vorgaben</string>
-    <string name="stream_presets_help">Nativ streamt in Auflösung und Bildrate dieses Bildschirms, mit allen Latenz-Einstellungen an.\nAkku sparen behält die Auflösung bei 30 FPS.\nPC-Profile haben weiterhin Vorrang.</string>
-    <string name="summary_frame_pacing">Wäge ohne VRR zwischen Latenz und flüssigem Bild ab.</string>
-    <string name="summary_language">Wähle die Sprache der App.</string>
-    <string name="overlay_mode_help">Aus blendet die Anzeige aus. Kompakt zeigt eine Zeile: gerenderte FPS, Netzwerk-Umlaufzeit (RTT) und Bildverlust, mit einem Punkt, der gelb oder rot wird, wenn der Stream hakt. Statistik zeigt aktuelle Stream-Messwerte. Debug ergänzt Zeitperzentile und Decoder-Diagnosen; für alle Details scrollen. Du kannst sie auch im Stream-Menü ändern.</string>
+    <string name="stream_presets_help">Nativ: Bildschirmauflösung und Bildwiederholrate mit Voreinstellungen für niedrige Latenz.\nFlüssig am TV: Bildschirmauflösung und Bildwiederholrate, getaktet für flüssigste Bewegung.\nWi-Fi / Unterwegs: 2/3-Auflösung bei 60 FPS für schwächere Netzwerke.\nAkku sparen: 2/3-Auflösung bei 30 FPS.\nPC-spezifische Überschreibungen haben weiterhin Vorrang.</string>
+    <string name="summary_frame_pacing">Niedrigste Latenz zeigt Bilder sofort. Ausgewogen und Am gleichmäßigsten warten auf Bildschirm-Refreshes für ruhigere Bewegung bei etwas höherer Latenz.</string>
+    <string name="summary_language">Anzeigesprache für Nightjar-Menüs.</string>
+    <string name="overlay_mode_help">Aus blendet die Anzeige aus. Kompakt zeigt eine Zeile: gerenderte FPS, Netzwerk-Umlaufzeit (RTT) und Bildverlust, mit einem Punkt, der gelb oder rot wird, wenn der Stream hakt. Mikro zeigt dieselben drei Werte ohne Beschriftung in kleinerer Schrift, für eine Anzeige, die immer eingeblendet bleibt. Statistik zeigt aktuelle Stream-Messwerte. Debug ergänzt Zeitperzentile und Decoder-Diagnosen; für alle Details scrollen. Du kannst sie auch im Kontrollzentrum ändern.</string>
     <string name="overlay_statistics">Statistik</string>
     <string name="overlay_debug">Debug</string>
     <string name="overlay_copy">Werte kopieren</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Ping %1$s · Jitter %2$s · Verlust %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">Tempo nicht gemessen: Der Test ist fehlgeschlagen</string>
-    <string name="pair_connection_fix">Starte den Host im selben Netz.\nPrüfe die Firewall und versuch es erneut.</string>
+    <string name="pair_connection_fix">Starte die Streaming-App des PCs im selben Netz.\nPrüfe die Firewall und versuch es erneut.</string>
     <string name="pair_try_again">Erneut versuchen</string>
     <string name="discovery_add">PC manuell hinzufügen</string>
     <string name="discovery_help">Hilfe beim Koppeln</string>
     <string name="wol_help_title">Wake-on-LAN einrichten</string>
-    <string name="summary_wol_help">Wecke deinen PC mit der App aus dem Ruhezustand.</string>
-    <string name="wol_help_text">1. Kopple den eingeschalteten PC.\n2. Aktiviere Wake-on-LAN am PC.\n3. Mit LAN: „PC aufwecken“.</string>
+    <string name="wol_help_text">Weckt einen schlafenden PC von diesem Gerät aus. Der PC braucht aktiviertes Wake-on-LAN und eine Netzwerkverbindung per Kabel, und dieses Gerät muss sich einmal mit ihm verbunden haben, während er wach war.</string>
+    <string name="connection_test_cant_connect">Keine Verbindung zu diesem PC möglich</string>
+    <string name="connection_test_cant_connect_step">Prüfe, ob der PC eingeschaltet und in diesem Netzwerk ist, und versuche es dann erneut.</string>
+    <string name="connection_test_stutters">Der Stream wird ruckeln</string>
+    <string name="connection_test_step_loss">Im Netzwerk gehen Daten verloren. Verbinde dieses Gerät oder den PC per Kabel oder geh näher an den Router.</string>
+    <string name="connection_test_step_jitter">Die Verzögerung schwankt ständig. Verbinde per Kabel oder pausiere andere Downloads in diesem Netzwerk.</string>
+    <string name="connection_test_step_speed">Die Verbindung ist langsamer, als der Stream braucht. Senke die Bitrate in den Einstellungen.</string>
+    <string name="connection_test_good">Gut zum Streamen</string>
 </resources>

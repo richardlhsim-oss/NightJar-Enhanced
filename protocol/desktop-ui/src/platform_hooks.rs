@@ -1,0 +1,146 @@
+//! Platform and media probe hooks injected by `nightjar-desktop` (or `nightjar-webos`) so
+//! `nightjar-desktop-ui` remains completely free of `sdl3-sys`, GPU/FFmpeg SDKs, `self_update`,
+//! `ring`, `skrifa`, and OS libraries.
+
+#[cfg(test)]
+use std::cell::Cell;
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, OnceLock};
+
+use crate::conn_test::Outcome as ConnTestOutcome;
+use crate::hosts::Waker;
+use crate::pin_lock::PinStoreBackend;
+use crate::theme::{FontLoaderFn, FontValidateFn};
+
+/// Proleptic Gregorian civil date to days since 1970-01-01 (Howard Hinnant algorithm).
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Pure key event passed from the SDL launcher to the hotkey recorder dialog (`ui/dialogs.rs`)
+/// without pulling `sdl3_sys` into `nightjar-desktop-ui`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyInput {
+    /// Escape with no modifier held cancels the dialog.
+    Cancel,
+    /// An un-modified arrow or Enter key moves focus in the dialog.
+    Navigate,
+    /// A lone modifier key is ignored while waiting for the rest of the chord.
+    ModifierOnly,
+    /// A valid chord recorded in `nightjar-policy` key-name order (`["CTRL", "ALT", "Q"]`).
+    Recorded(Vec<String>),
+    /// A physical key whose SDL scancode has no mapping in `nightjar-policy` (`SDL_GetScancodeName`).
+    Unsupported { name: String },
+}
+
+/// Pure gamepad navigation/hotkey button for the stream menu (`stream_menu`), decoupled from
+/// `SDL_GamepadButton`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuNavButton {
+    South,
+    East,
+    West,
+    North,
+    LeftShoulder,
+    RightShoulder,
+    Other,
+}
+
+/// Factory hook that opens the persistent cryptographic PIN store under a data directory.
+pub type PinStoreHook = fn(&Path) -> Arc<dyn PinStoreBackend>;
+
+/// Callbacks provided by `nightjar-desktop` (or `nightjar-webos`) at startup for hardware/platform queries.
+#[derive(Clone, Copy)]
+pub struct PlatformHooks {
+    pub pyrowave_probe: fn(usize, bool, bool) -> Option<Result<(), String>>,
+    /// Returns `None` while the GPU probe is still in progress, `Some(true)` if AI enhancement is
+    /// supported, `Some(false)` if unavailable.
+    pub enhance_probe: fn(usize) -> Option<bool>,
+    pub metalfx_supported: fn() -> bool,
+    pub offers_714: fn() -> bool,
+    pub self_update_checks: fn() -> bool,
+    pub kms_active: fn() -> bool,
+    /// macOS: whether this run's fullscreen windows go to a Space (started with Window's Own Space).
+    pub fullscreen_spaces: fn() -> bool,
+    /// `(power_saving_name, high_performance_name)` on Windows multi-GPU systems.
+    pub gpu_pair: fn() -> Option<(String, String)>,
+    pub video_driver: fn() -> String,
+    pub local_day: fn(u64) -> i64,
+    /// Puts text on the system clipboard; false when this session has none (a tty, KMSDRM, webOS).
+    pub copy_text: fn(&str) -> bool,
+    /// Available OS audio playback device names for the Audio output device picker.
+    pub audio_playback_devices: fn() -> Vec<String>,
+    /// Available OS audio recording device names for the Microphone device picker.
+    pub audio_recording_devices: fn() -> Vec<String>,
+    /// Whether the OS asks for reduced motion.
+    pub reduces_motion: fn() -> bool,
+    /// Starts the TCP/UDP connectivity test worker.
+    pub conn_test_start: fn(Waker) -> Receiver<ConnTestOutcome>,
+    /// Opens the persistent cryptographic PIN store, if supported on this platform.
+    pub pin_store: Option<PinStoreHook>,
+    /// OS system font discovery and face validator (`(loader, validator)`).
+    pub font_loader: Option<(FontLoaderFn, FontValidateFn)>,
+}
+
+const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
+    #[cfg(test)]
+    pyrowave_probe: |_, _, _| {
+        PYROWAVE_PROBE_STARTED_FOR_TEST.with(|f| f.set(true));
+        None
+    },
+    #[cfg(not(test))]
+    pyrowave_probe: |_, _, _| Some(Err("PyroWave GPU probing is not available on this platform".to_owned())),
+    enhance_probe: |_| Some(false),
+    metalfx_supported: || false,
+    offers_714: || cfg!(windows),
+    self_update_checks: || cfg!(windows),
+    kms_active: || false,
+    fullscreen_spaces: || false,
+    gpu_pair: || None,
+    video_driver: String::new,
+    local_day: |secs| (secs / 86_400) as i64,
+    #[cfg(test)]
+    copy_text: |_| true,
+    #[cfg(not(test))]
+    copy_text: |_| false,
+    audio_playback_devices: Vec::new,
+    audio_recording_devices: Vec::new,
+    reduces_motion: || false,
+    conn_test_start: crate::conn_test::default_start,
+    pin_store: None,
+    font_loader: None,
+};
+
+impl Default for PlatformHooks {
+    fn default() -> Self {
+        DEFAULT_HOOKS
+    }
+}
+
+static HOOKS: OnceLock<PlatformHooks> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static PYROWAVE_PROBE_STARTED_FOR_TEST: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Registers the real platform/media callbacks from `nightjar-desktop` or `nightjar-webos`.
+pub fn register(hooks: PlatformHooks) {
+    let _ = HOOKS.set(hooks);
+}
+
+pub fn hooks() -> &'static PlatformHooks {
+    HOOKS.get().unwrap_or(&DEFAULT_HOOKS)
+}
+
+/// Used by `ui/tests.rs` when testing under pure `nightjar-desktop-ui` without `desktop-media`.
+#[cfg(test)]
+pub(crate) fn pyrowave_probe_started_for_test() -> bool {
+    PYROWAVE_PROBE_STARTED_FOR_TEST.with(Cell::get)
+}

@@ -6,12 +6,18 @@
         <item>Lấp đầy (cắt)</item>
         <item>Kéo giãn</item>
         <item>Điểm ảnh 1:1</item>
+        <item>Vừa vùng an toàn</item>
     </string-array>
-    <string name="video_scaling_help">Vừa màn hình: toàn bộ hình ảnh, có viền đen khi màn hình có tỷ lệ khác.\nLấp đầy (cắt): lấp đầy màn hình mà không làm méo hình; phần mép không vừa sẽ bị cắt.\nKéo giãn: lấp đầy màn hình; hình ảnh có thể trông rộng hơn hoặc cao hơn.\nĐiểm ảnh 1:1: mỗi điểm ảnh của stream hiển thị bằng một điểm ảnh màn hình. Stream nhỏ hơn sẽ có viền; stream lớn hơn sẽ bị cắt.\nVị trí video đưa hình Vừa màn hình hoặc 1:1 lên trên cùng. Thu phóng bằng hai ngón tay hoạt động ở mọi chế độ, và Hình trong hình luôn hiển thị toàn bộ hình ảnh.</string>
+    <string name="video_scaling_help">Vừa màn hình: hiển thị toàn bộ ảnh, có viền đen nếu khác tỷ lệ.\nLấp đầy (cắt): lấp đầy màn hình không méo hình, cắt phần dư.\nKéo giãn: kéo giãn để lấp đầy màn hình.\nĐiểm ảnh 1:1: hiển thị đúng điểm ảnh gốc của luồng (có viền nếu nhỏ hơn, cắt nếu lớn hơn).\nVừa vùng an toàn: như Vừa màn hình, nhưng tránh phần khuyết camera và góc bo tròn.\n\nVị trí video căn Vừa màn hình hoặc 1:1 lên trên cùng. Thu phóng hai ngón hoạt động ở mọi chế độ.</string>
     <string name="title_video_alignment">Vị trí video</string>
-    <string name="summary_video_alignment">Vị trí của hình Vừa màn hình hoặc 1:1 khi còn khoảng trống. Trên cùng để trống phần bên dưới cho bàn phím hoặc nửa dưới của điện thoại đang gập. Lấp đầy và Kéo giãn phủ kín màn hình nên không bị ảnh hưởng.</string>
+    <string name="summary_video_alignment">Đặt video Vừa khít hoặc 1:1 ở giữa hoặc căn theo cạnh trên màn hình.</string>
     <string-array name="video_alignment_names">
         <item>Giữa</item>
         <item>Trên cùng</item>
     </string-array>
+    <string name="picture_position_title">Vị trí hình</string>
+    <string name="picture_position_horizontal">Trái / phải</string>
+    <string name="picture_position_vertical">Lên / xuống</string>
+    <string name="picture_position_center">Căn giữa</string>
+    <string name="summary_picture_position">Dịch vị trí video để tránh cụm camera hoặc cạnh cong (lưu riêng từng màn hình). Giữ ở giữa trừ khi một phần hình bị che.</string>
 </resources>

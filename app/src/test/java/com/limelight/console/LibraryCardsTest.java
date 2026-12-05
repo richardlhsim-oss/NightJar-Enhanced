@@ -16,13 +16,14 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 import android.content.Context;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ContextThemeWrapper;
 import android.widget.FrameLayout;
 
 import com.limelight.R;
+import com.limelight.nativeapi.ConsoleSnapshot;
 import com.limelight.nativeapi.NativeApiFixtures;
-import com.limelight.nativeapi.NativeLibrary;
 import com.limelight.nvstream.http.ComputerDetails;
 
 import org.junit.After;
@@ -168,6 +169,22 @@ public class LibraryCardsTest {
         assertEquals("Steam · " + context.getString(R.string.console_badge_running), HomeAmbience.factsOf(context, named(model(), "Portal")));
     }
 
+    @Test
+    public void theHerosLineIncludesGenresPlaytimeAndLastPlayed() throws Exception {
+        long nowMs = 1_700_000_000_000L;
+        long twoHoursAgoSec = (nowMs / 1000L) - 7_200L;
+        tower(Collections.emptyList(),
+                "{\"install_id\":\"i1\",\"app_id\":1,\"title\":\"Hades\",\"game_id\":\"g1\","
+                        + "\"store\":{\"source\":\"steam\",\"name\":\"Steam\"},\"installed\":true,\"running\":false,"
+                        + "\"playtime_minutes\":150,\"last_played\":" + twoHoursAgoSec + "}");
+        HomeModel.GameCard card = named(model(), "Hades");
+        String line = HomeAmbience.factsOf(context, card, Arrays.asList("Action", "Roguelike", "Indie"), nowMs);
+        assertEquals("Steam · Action · Roguelike · 2.5 h · " + PlayedWhen.of(context, twoHoursAgoSec * 1000L, nowMs), line);
+        assertEquals("45 min", HomeAmbience.formatPlaytime(context, 45L));
+        assertEquals("42 h", HomeAmbience.formatPlaytime(context, 2520L));
+        assertNull(HomeAmbience.formatPlaytime(context, 0L));
+    }
+
     /** "Steam 10", as the target has it: a TV's headings count their games too. */
     @Test
     public void aShelfOnATvCountsItsGames() throws Exception {
@@ -264,7 +281,7 @@ public class LibraryCardsTest {
         rig.transport.reply("tower", "library_add", ok("{\"install_id\":\"i9\",\"app_id\":9,\"title\":\"Hades\","
                 + "\"game_id\":\"found:Hades\",\"added\":true}"));
         ComputerDetails tower = nativeHost("tower", "Tower", true);
-        NativeLibrary.Game added = rig.repository.addToLibrary(tower, "found:Hades");
+        ConsoleSnapshot.AddedGame added = rig.repository.addToLibrary(tower, "found:Hades");
         assertNotNull(added);
         assertEquals(9, added.appId);
         assertEquals("i9", added.installId);
@@ -321,7 +338,7 @@ public class LibraryCardsTest {
         HomeModel model = model();
         List<String> chips = new ArrayList<>();
         for (HomeModel.Filter f : model.filters) chips.add(f.key + "=" + f.count);
-        assertEquals(Arrays.asList("all=4", "installed=3", "games=3", "store:steam=2", "store:epic=1", "other=1", "unadded=1"), chips);
+        assertEquals(Arrays.asList("all=4", "installed=3", "not-installed=1", "games=3", "store:steam=2", "store:epic=1", "other=1", "unadded=1"), chips);
         assertEquals(Arrays.asList("Doom", "Portal"), titles(AllGamesActivity.cardsOf(model, "store:steam")));
         assertEquals(Arrays.asList("Desktop", "Hades", "Portal"), titles(AllGamesActivity.cardsOf(model, "installed")));
         assertEquals(Arrays.asList("Celeste"), titles(AllGamesActivity.cardsOf(model, "unadded")));
@@ -384,6 +401,16 @@ public class LibraryCardsTest {
     @Test
     public void onATvThePcCardsStartOnTheEdgeAndKeepThePostersGap() {
         assertCardsKeepTheirMarginsInsideTheirSlot();
+    }
+
+    /** TV screenshot: a PC's monitor touched the card's left border; the inset keeps it inside the thumb. */
+    @Test
+    public void aPcCardsMonitorSitsInsideItsThumb() {
+        View card = LayoutInflater.from(context).inflate(R.layout.console_card_host, null);
+        View thumb = card.findViewById(R.id.console_thumb);
+        int inset = context.getResources().getDimensionPixelSize(R.dimen.space_s);
+        assertEquals(inset, thumb.getPaddingStart());
+        assertEquals(inset, thumb.getPaddingTop());
     }
 
     private void assertCardsKeepTheirMarginsInsideTheirSlot() {

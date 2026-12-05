@@ -5,7 +5,7 @@
         <inset android:insetLeft="2dp" android:insetRight="2dp" android:insetTop="1dp" android:insetBottom="1dp">
             <shape android:shape="rectangle">
                 <corners android:radius="12dp" />
-                <stroke android:width="?attr/nightjarFocusRingWidth" android:color="?attr/colorPrimary" />
+                <stroke android:width="?attr/nightjarFocusRingWidth" android:color="?attr/glassRing" />
             </shape>
         </inset>
     </item>

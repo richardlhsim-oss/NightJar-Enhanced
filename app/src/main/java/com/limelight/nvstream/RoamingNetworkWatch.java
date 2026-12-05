@@ -1,6 +1,5 @@
 package com.limelight.nvstream;
 
-import android.annotation.TargetApi;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
@@ -10,125 +9,195 @@ import android.net.NetworkCapabilities;
 import android.os.Build;
 
 import com.limelight.LimeLog;
+import com.limelight.nvstream.jni.HandleReaper;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.nvstream.jni.NightjarPolicyJni;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * While a stream runs, follows the default network. It tells the engine about each
- * default-network change and whether the new network is metered: with client roaming
- * (Experimental) on both sides the engine can move the stream (docs/protocol/client-roaming.md),
- * and never moves onto a network not reported here; otherwise it only answers whether the
- * connection carries on. It tells the listener when the stream's network is lost and when one
- * returns, so a stream whose connection cannot carry on reconnects at once; a network back
- * before its address toward the PC is asked about again as its addresses arrive.
- * The callbacks run on ConnectivityManager's thread, never the stream's.
+ * While a stream runs, follows the default network via {@link ConnectivityManager.NetworkCallback}
+ * and delegates tracking state transitions to {@code nightjar_policy::roaming::RoamingTracker} via
+ * {@link NightjarPolicyJni}.
  */
-@TargetApi(Build.VERSION_CODES.N)
 final class RoamingNetworkWatch {
+    interface EngineProbe {
+        int networkChanged(boolean metered);
+    }
+
     private final ConnectivityManager connMgr;
-    private final RoamingNetworkTracker tracker;
-    private final ConnectivityManager.NetworkCallback callback;
+    private final long trackerHandle;
+    private final HandleReaper.Token reaper;
+    final ConnectivityManager.NetworkCallback callback;
+    private final EngineProbe engineProbe;
+    private boolean stopped;
 
-    private RoamingNetworkWatch(ConnectivityManager connMgr, Network streamNetwork,
-                                NvConnectionListener listener) {
+    /** {@code moved} runs when the stream's network is lost or its route moves. */
+    RoamingNetworkWatch(ConnectivityManager connMgr, Network streamNetwork,
+                        NvConnectionListener listener, EngineProbe engineProbe, Runnable moved) {
         this.connMgr = connMgr;
-        tracker = new RoamingNetworkTracker(streamNetwork, new RoamingNetworkTracker.Reporter() {
-            @Override
-            public int networkChanged(boolean metered) {
-                // Without roaming on both sides the engine only tells whether the connection
-                // carries on; the C engine cannot tell, and carries on.
-                int change = MoonBridge.networkChanged(metered);
-                LimeLog.info("Roaming: the default network changed (" + (metered ? "metered" : "not metered") +
-                        "), " + (change == MoonBridge.NETWORK_ROAMED ? "roaming" :
-                        change == MoonBridge.NETWORK_CANNOT_CONTINUE ? "not roaming, the connection cannot carry on" :
-                        "not roaming, the connection carries on"));
-                return change;
-            }
-
-            @Override
-            public void streamNetworkLost() {
-                LimeLog.warning("The stream's network was lost");
-                listener.streamNetworkLost();
-            }
-
-            @Override
-            public void streamNetworkReturned(int change, boolean metered) {
-                listener.streamNetworkReturned(change, metered);
-            }
-        });
+        this.engineProbe = noting(engineProbe, moved);
+        this.trackerHandle = NightjarPolicyJni.roamingCreate(
+                streamNetwork != null, streamNetwork != null ? streamNetwork.getNetworkHandle() : 0L);
+        this.reaper = HandleReaper.register(this, trackerHandle, NightjarPolicyJni::roamingDestroy);
         callback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
-                // From Android 8 onCapabilitiesChanged always follows; before that, ask.
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                     NetworkCapabilities caps = connMgr.getNetworkCapabilities(network);
                     if (caps != null) {
-                        tracker.capabilities(network, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+                        handleCapabilities(network, caps);
                     }
                 }
             }
 
             @Override
             public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                tracker.capabilities(network, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+                handleCapabilities(network, caps);
             }
 
             @Override
             public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
-                // Only the addresses: DNS and other updates do not move the route.
-                java.util.Set<java.net.InetAddress> addresses = new java.util.HashSet<>();
-                for (LinkAddress address : properties.getLinkAddresses()) {
-                    addresses.add(address.getAddress());
-                }
-                tracker.addresses(network, addresses);
+                handleAddresses(network, properties);
             }
 
             @Override
             public void onLost(Network network) {
-                tracker.lost(network);
+                synchronized (RoamingNetworkWatch.this) {
+                    if (stopped) {
+                        return;
+                    }
+                    if (NightjarPolicyJni.roamingOnLost(trackerHandle, network.getNetworkHandle())) {
+                        LimeLog.warning("The stream's network was lost");
+                        moved.run();
+                        // Under the lock, so stop() returning means no report is still on its way.
+                        listener.streamNetworkLost();
+                    }
+                }
+            }
+
+            private void handleCapabilities(Network network, NetworkCapabilities caps) {
+                long networkId = network.getNetworkHandle();
+                boolean notMetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                synchronized (RoamingNetworkWatch.this) {
+                    if (stopped) {
+                        return;
+                    }
+                    int step = NightjarPolicyJni.roamingOnCapabilities(trackerHandle, networkId, notMetered);
+                    if (step == NightjarPolicyJni.ROAMING_CAP_IGNORE) {
+                        return;
+                    }
+                    boolean metered = step == NightjarPolicyJni.ROAMING_CAP_ASK_METERED
+                            || step == NightjarPolicyJni.ROAMING_CAP_RETURNED_ASK_METERED;
+                    boolean returned = step == NightjarPolicyJni.ROAMING_CAP_RETURNED_ASK_NOT_METERED
+                            || step == NightjarPolicyJni.ROAMING_CAP_RETURNED_ASK_METERED;
+                    // Under the lock, so stop() returning means no report is still on its way.
+                    int change = engineProbe.networkChanged(metered);
+                    if (NightjarPolicyJni.roamingRecordChange(
+                            trackerHandle, networkId, metered, returned, change, System.nanoTime() / 1_000_000L)) {
+                        listener.streamNetworkReturned(change, metered);
+                    }
+                }
+            }
+
+            private void handleAddresses(Network network, LinkProperties properties) {
+                long networkId = network.getNetworkHandle();
+                String addressesKey = canonicalAddresses(properties);
+                boolean nat64 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && properties.getNat64Prefix() != null;
+                long nowMs = System.nanoTime() / 1_000_000L;
+                synchronized (RoamingNetworkWatch.this) {
+                    if (stopped) {
+                        return;
+                    }
+                    int step = NightjarPolicyJni.roamingOnAddresses(trackerHandle, networkId, addressesKey, nat64, nowMs);
+                    if (step == NightjarPolicyJni.ROAMING_ADDR_IGNORE) {
+                        return;
+                    }
+                    boolean metered = step == NightjarPolicyJni.ROAMING_ADDR_ASK_METERED;
+                    // Under the lock, so stop() returning means no report is still on its way.
+                    int change = engineProbe.networkChanged(metered);
+                    if (NightjarPolicyJni.roamingRecordAddressChange(trackerHandle, change)) {
+                        listener.streamNetworkReturned(change, metered);
+                    }
+                }
             }
         };
     }
 
-    /** The default network now, to pass to start() as the one the stream starts on; may be null. */
-    static Network defaultNetwork(Context context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            return null;
+    private static int askEngine(boolean metered) {
+        int change = MoonBridge.networkChanged(metered);
+        LimeLog.info("Roaming: the default network changed (" + (metered ? "metered" : "not metered") +
+                "), " + (change == MoonBridge.NETWORK_ROAMED ? "roaming" :
+                change == MoonBridge.NETWORK_CANNOT_CONTINUE ? "not roaming, the connection cannot carry on" :
+                "not roaming, the connection carries on"));
+        return change;
+    }
+
+    private static String canonicalAddresses(LinkProperties properties) {
+        List<String> list = new ArrayList<>();
+        for (LinkAddress address : properties.getLinkAddresses()) {
+            if (address.getAddress() != null) {
+                String text = address.getAddress().getHostAddress();
+                if (text != null && !list.contains(text)) {
+                    list.add(text);
+                }
+            }
         }
+        Collections.sort(list);
+        return String.join(" ", list);
+    }
+
+    static Network defaultNetwork(Context context) {
         ConnectivityManager connMgr = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         return connMgr == null ? null : connMgr.getActiveNetwork();
     }
 
-    /**
-     * Starts reporting network changes, or returns null (with a warning) where it cannot: then
-     * the stream does not roam onto another network.
-     */
-    static RoamingNetworkWatch start(Context context, Network streamNetwork, NvConnectionListener listener) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-            LimeLog.warning("Roaming: needs Android 7 to follow network changes; not roaming");
-            return null;
-        }
+    /** {@code probe}, running {@code moved} for every change that moved the stream's route, lost first or not. */
+    static EngineProbe noting(EngineProbe probe, Runnable moved) {
+        return metered -> {
+            int change = probe.networkChanged(metered);
+            if (change != MoonBridge.NETWORK_CARRIES_ON) moved.run();
+            return change;
+        };
+    }
+
+    static RoamingNetworkWatch start(Context context, Network streamNetwork, NvConnectionListener listener,
+                                     Runnable moved) {
         ConnectivityManager connMgr = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (connMgr == null) {
             LimeLog.warning("Roaming: no ConnectivityManager; not roaming");
             return null;
         }
-        RoamingNetworkWatch watch = new RoamingNetworkWatch(connMgr, streamNetwork, listener);
+        RoamingNetworkWatch watch = new RoamingNetworkWatch(connMgr, streamNetwork, listener,
+                RoamingNetworkWatch::askEngine, moved);
         try {
             connMgr.registerDefaultNetworkCallback(watch.callback);
         } catch (RuntimeException e) {
             LimeLog.warning("Roaming: could not follow network changes, not roaming: " + e);
+            synchronized (watch) {
+                watch.stopped = true;
+                NightjarPolicyJni.roamingStop(watch.trackerHandle);
+                watch.reaper.close();
+            }
             return null;
         }
         return watch;
     }
 
-    /** The stream ends: no report reaches the engine after this returns. */
-    void stop() {
-        tracker.stop();
+    synchronized void stop() {
+        if (stopped) {
+            return;
+        }
+        stopped = true;
+        NightjarPolicyJni.roamingStop(trackerHandle);
         try {
             connMgr.unregisterNetworkCallback(callback);
         } catch (RuntimeException e) {
             LimeLog.warning("Roaming: could not stop following network changes: " + e);
+        } finally {
+            reaper.close();
         }
     }
 }

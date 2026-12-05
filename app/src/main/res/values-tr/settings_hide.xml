@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Show debug settings, and why a row Settings leaves out does nothing now (SettingRules.whenReason). -->
+    <string name="title_show_debug_settings">Hata ayıklama ayarlarını göster</string>
+    <string name="summary_show_debug_settings">Sorun giderme ve kıyaslama için Hata ayıklama bölümünü gösterir. Değiştirilen bir Hata ayıklama ayarı kapalıyken bile görünür kalır.</string>
+    <string name="tag_unused_no_touchpad">Kullanılmıyor: bağlı dokunmatik yüzey yok</string>
+    <string name="tag_unused_no_mouse">Kullanılmıyor: bağlı fare yok</string>
+    <string name="tag_unused_no_mouse_or_touchpad">Kullanılmıyor: bağlı fare veya dokunmatik yüzey yok</string>
+    <string name="tag_unused_no_keyboard">Kullanılmıyor: bağlı klavye yok</string>
+    <string name="tag_unused_no_fold">Kullanılmıyor: bu cihaz katlanmıyor ve Yönlendirme, Cihazla döndür değil</string>
+    <string name="tag_unused_no_touchscreen">Kullanılmıyor: bu cihazda dokunmatik ekran yok</string>
+</resources>

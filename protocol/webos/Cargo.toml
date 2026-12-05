@@ -1,0 +1,38 @@
+[package]
+name = "nightjar-webos"
+description = "Nightjar for LG webOS TVs: a native app on the TV's own SDL2, OpenGL ES and NDL DirectMedia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Built for the TV by build-webos.sh (armv7-unknown-linux-gnueabi, linked with zig). Every TV
+# library (SDL2, NDL DirectMedia, libopus) is opened at run time, so the crate also builds and
+# type-checks on the development machine without a webOS sysroot.
+[[bin]]
+name = "nightjar"
+path = "src/main.rs"
+
+[dependencies]
+nightjar-core = { path = "../client" }
+nightjar-policy = { path = "../policy" }
+# The desktop app's interface and its settings catalog, shared with the TV.
+nightjar-desktop-ui = { path = "../desktop-ui" }
+nightjar-desktop-config = { path = "../desktop-config" }
+rubylight-protocol = { path = "../core" }
+# The Rubylight native API's types (session, library) the interface shows.
+rubylight-native-api = { path = "../native-api" }
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+egui_glow = { version = "0.37", default-features = false }
+glow = "0.17"
+libloading = "0.8"
+# Game covers from the PC (`/appasset`), as the desktop app decodes them.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+mdns-sd = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[lints]
+workspace = true

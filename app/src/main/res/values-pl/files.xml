@@ -30,11 +30,11 @@
     <string name="files_no_upload_permission">To urządzenie nie może wysyłać plików do tego komputera. Na komputerze otwórz stronę „Devices” w interfejsie WWW i zezwól mu na „Upload files”.</string>
     <string name="files_no_download_permission">To urządzenie nie może pobierać plików z tego komputera. Na komputerze otwórz stronę „Devices” w interfejsie WWW i zezwól mu na „Download files”.</string>
     <string name="files_off">Przesyłanie plików jest wyłączone na tym komputerze. Włącz je w interfejsie WWW komputera, w sekcji „File transfer”.</string>
-    <string name="files_unavailable">Host tego komputera nie obsługuje przesyłania plików.</string>
+    <string name="files_unavailable">Aplikacja do strumieniowania na tym komputerze nie obsługuje przesyłania plików.</string>
     <string name="files_no_library">Ta wersja Nightjar nie może przesyłać plików.</string>
     <string name="files_offline">Komputer nie jest online.</string>
     <string name="files_pick_pc">Do którego komputera wysłać?</string>
-    <string name="files_no_pc">Żaden sparowany komputer nie jest online. Najpierw wybudź lub sparuj jeden na liście komputerów.</string>
+    <string name="files_no_pc">Żaden sparowany komputer nie jest online. Najpierw wybudź jeden przyciskiem „Wybudź” lub sparuj go na liście komputerów.</string>
     <string name="files_waiting_to_send">Pliki czekające na wysłanie: %1$d. Zostaną wysłane, gdy to urządzenie będzie mogło wysyłać pliki.</string>
     <plurals name="files_share_refused">
         <item quantity="one">%1$d udostępniony element nie został wysłany: można wysyłać tylko pliki innej aplikacji.</item>
@@ -57,4 +57,7 @@
     <string name="files_problem_host">Komputer odpowiedział błędem.</string>
     <string name="files_save_lost">Pobieranie zostało utracone, gdy okno zapisu było otwarte, więc nic nie zapisano. Dotknij ponownie Pobierz.</string>
     <string name="files_partial_left">Nie udało się usunąć niedokończonego pobierania: %1$s nadal jest tam, gdzie go zapisano, i nie jest kompletnym plikiem. Usuń go stamtąd.</string>
+    <string name="files_running">Trwające transfery plików: %1$d</string>
+    <string name="files_busy_other_pc">Pliki są nadal przesyłane z innym komputerem. Poczekaj na nie albo anuluj je na stronie Pliki tamtego komputera, a potem spróbuj ponownie.</string>
+    <string name="files_failed">Nieudane transfery plików: %1$d</string>
 </resources>

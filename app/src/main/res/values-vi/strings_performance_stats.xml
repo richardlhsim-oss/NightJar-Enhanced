@@ -11,10 +11,10 @@
     <string name="stats_host">Xử lý trên máy chủ: %1$s ms</string>
     <string name="stats_host_network">Máy chủ kèm gửi: %1$s ms</string>
     <string name="stats_client">Giải mã: %1$s ms · Chờ hiển thị: %2$s ms</string>
-    <string name="hardware_title">Phần cứng máy chủ (tất cả GPU)</string>
-    <string name="hardware_cpu">CPU máy chủ: %1$s%%</string>
-    <string name="hardware_gpu_summary">GPU máy chủ %1$d: %2$s%% · %3$s °C · %4$s W</string>
-    <string name="hardware_sample">Mẫu từ máy chủ: %1$d ms kể từ Unix epoch · Chu kỳ: %2$d ms</string>
+    <string name="hardware_title">Phần cứng PC (tất cả GPU)</string>
+    <string name="hardware_cpu">CPU của PC: %1$s%%</string>
+    <string name="hardware_gpu_summary">GPU của PC %1$d: %2$s%% · %3$s °C · %4$s W</string>
+    <string name="hardware_sample">Mẫu từ PC: %1$d ms kể từ Unix epoch · Chu kỳ: %2$d ms</string>
     <string name="hardware_gpu_name">GPU %1$d · %2$s</string>
     <string name="hardware_gpu_unnamed">GPU không tên</string>
     <string name="hardware_gpu_clocks">Mức sử dụng: %1$s%% · Xung GPU: %2$s MHz · Xung bộ nhớ: %3$s MHz</string>
@@ -22,4 +22,6 @@
     <string name="hardware_gpu_fan_voltage">Điện áp: %1$s mV · Quạt: %2$s RPM (%3$s%%)</string>
     <string name="hardware_gpu_power">Công suất GPU: %1$s W · Công suất bo mạch: %2$s W</string>
     <string name="hardware_gpu_memory">VRAM: %1$s MB (%2$s%%)</string>
+    <string name="hardware_gpu_encoder_summary">Bộ mã hóa %1$s%%</string>
+    <string name="hardware_gpu_encoder">Bộ mã hóa video: %1$s%%</string>
 </resources>

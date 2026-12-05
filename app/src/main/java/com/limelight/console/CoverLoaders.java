@@ -2,6 +2,11 @@ package com.limelight.console;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.DisplayMetrics;
+import android.util.LruCache;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -25,10 +30,19 @@ import java.util.function.Consumer;
 final class CoverLoaders {
     /** The art is fetched about this wide; the loader scales it down to the view. */
     private static final int ART_WIDTH_PX = 300;
+    /** Bounded memory cache for decoded SteamGridDB covers so scrolling does not re-decode from flash. */
+    private static final int INFO_COVER_CACHE_MAX_BYTES = 16 * 1024 * 1024;
+    private static final LruCache<String, Bitmap> INFO_COVER_CACHE = new LruCache<String, Bitmap>(INFO_COVER_CACHE_MAX_BYTES) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return Math.max(1, value.getAllocationByteCount());
+        }
+    };
 
     private final Context context;
     private final String uniqueId;
     private final int coverWidthDp;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, CachedAppAssetLoader> loaders = new HashMap<>();
     private final Map<String, String> addresses = new HashMap<>();
     private Consumer<NvApp> artListener;
@@ -45,6 +59,8 @@ final class CoverLoaders {
         if (source != null) {
             app.setAppUuid(source.appUuid);
             app.setStableId(source.stableId());
+            app.setGameId(source.gameId);
+            app.setStoreEntry(source.storeSource, source.storeId);
             app.setArtVersion(source.coverVersion == null ? "" : source.coverVersion);
         }
         return app;
@@ -61,13 +77,71 @@ final class CoverLoaders {
 
     /** Shows the cover in {@code image}, or the title in {@code text} until there is one. */
     void bind(ComputerDetails host, NvApp app, ImageView image, TextView text) {
+        image.setTag(null);
         if (host == null) {
+            CachedAppAssetLoader.clearBoundView(image);
             text.setText(app.getAppName());
             text.setVisibility(android.view.View.VISIBLE);
             image.setImageDrawable(null);
+            bindInfoCover(app, image, text);
             return;
         }
         loader(host).populateImageView(app, image, text);
+    }
+
+    private String infoCoverKey(NvApp app) {
+        return app.getAssetCacheKey() + "@" + coverWidthDp;
+    }
+
+    private void applyInfoCover(NvApp app, ImageView image, TextView text, Bitmap bitmap) {
+        if (image instanceof com.limelight.ui.PosterImageView) ((com.limelight.ui.PosterImageView) image).setArt(bitmap);
+        else image.setImageBitmap(bitmap);
+        image.setVisibility(android.view.View.VISIBLE);
+        text.setVisibility(android.view.View.GONE);
+        if (artListener != null) artListener.accept(app);
+    }
+
+    /**
+     * A game the host says has no cover (or no host at all): with a SteamGridDB key set, its cover from the lookup
+     * replaces the title once the file is there. Off the main thread; nothing shows when there is none.
+     */
+    private void bindInfoCover(NvApp app, ImageView image, TextView text) {
+        if (!GameInfo.coverWanted(context)) return;
+        String cacheKey = infoCoverKey(app);
+        String tag = "game-info:" + app.getAssetCacheKey();
+        image.setTag(tag);
+        Bitmap cached = INFO_COVER_CACHE.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) {
+            applyInfoCover(app, image, text, cached);
+            return;
+        }
+        java.util.function.Consumer<java.io.File> show = file -> {
+            if (file == null) return;
+            Bitmap existing = INFO_COVER_CACHE.get(cacheKey);
+            Bitmap bitmap;
+            if (existing != null && !existing.isRecycled()) {
+                bitmap = existing;
+            } else {
+                DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+                int wanted = Math.max(1, Math.round(coverWidthDp * metrics.density));
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inSampleSize = Math.max(1, bounds.outWidth / (wanted * 2));
+                bitmap = BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+                if (bitmap == null) return;
+                INFO_COVER_CACHE.put(cacheKey, bitmap);
+            }
+            final Bitmap ready = bitmap;
+            mainHandler.post(() -> {
+                if (!tag.equals(image.getTag())) return;
+                applyInfoCover(app, image, text, ready);
+            });
+        };
+        // A cover kept on disk comes without a request; otherwise the lookup runs on the shared worker. Both off the
+        // main thread, on bounded executors, and views asking for one game share one lookup.
+        GameInfo.get(context).cover(GameInfo.Game.of(app), show);
     }
 
     /** The cover if it is in memory now (never starts a load), else null. */
@@ -107,12 +181,14 @@ final class CoverLoaders {
         return loader;
     }
 
-    /** Stops loading and frees what the loaders hold; call when the screen goes away. */
+    /**
+     * Stops loading; call when the screen goes away. The covers in memory stay: every screen shares that cache, and
+     * the one this screen returns to would have to decode all of its own again.
+     */
     void release() {
         for (CachedAppAssetLoader loader : loaders.values()) {
             loader.cancelForegroundLoads();
             loader.cancelBackgroundLoads();
-            loader.freeCacheMemory();
         }
         loaders.clear();
         addresses.clear();

@@ -1,48 +1,66 @@
 package com.limelight.binding.video;
 
-import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.nvstream.jni.HandleReaper;
+import com.limelight.nvstream.jni.NightjarPolicyJni;
 
-final class FramePacingPolicy {
+public final class FramePacingPolicy {
+    /** Native fractional V-Sync hold stamp holder with deterministic close() and GC reclamation. */
+    static final class HoldStamp implements AutoCloseable {
+        private final long handle;
+        private final HandleReaper.Token reaper;
+        final long[] out = new long[3];
+
+        HoldStamp() {
+            this.handle = NightjarPolicyJni.pacingSlabCreate(NightjarPolicyJni.PACING_SLAB_HOLD_STAMP);
+            this.reaper = HandleReaper.register(
+                    this,
+                    handle,
+                    h -> NightjarPolicyJni.pacingSlabDestroy(NightjarPolicyJni.PACING_SLAB_HOLD_STAMP, h));
+        }
+
+        boolean step(long releaseNs, long vsyncNs, long intervalNs, long deadlineNs,
+                     int refreshes, boolean everyFrame, boolean outputVsyncAvailable) {
+            return NightjarPolicyJni.holdStampStep(
+                    handle, releaseNs, vsyncNs, intervalNs, deadlineNs, refreshes,
+                    everyFrame, outputVsyncAvailable, out);
+        }
+
+        @Override
+        public void close() {
+            reaper.close();
+        }
+    }
     // Keep a renderer turn finite even if decoder output keeps arriving while we catch up.
     static final int MAX_OUTPUT_DRAIN = 64;
 
-    static int pyroWaveMode(int requestedMode, boolean vrr) {
-        return vrr ? PreferenceConfiguration.FRAME_PACING_MIN_LATENCY : requestedMode;
+    /**
+     * The PyroWave presenter's mode for Real VRR, beside the frame pacing values it takes as they
+     * are: each frame at the time the shared present clock gives it (present_timing.h, HostTimes).
+     */
+    static final int PYROWAVE_HOST_TIMES = 4;
+
+    static int pyroWaveMode(int requestedMode, boolean vrr, boolean hostFrameTimes, boolean adaptive) {
+        return NightjarPolicyJni.framePacingIntOp(
+                0, requestedMode, vrr ? 1 : 0, hostFrameTimes ? 1 : 0, adaptive ? 1 : 0, 0f);
     }
 
     static boolean usesPyroWaveDisplayClock(int requestedMode, boolean vrr, boolean localDisplay) {
-        int mode = pyroWaveMode(requestedMode, vrr);
-        return localDisplay && (mode == PreferenceConfiguration.FRAME_PACING_BALANCED ||
-                mode == PreferenceConfiguration.FRAME_PACING_CAP_FPS ||
-                mode == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS);
+        return NightjarPolicyJni.framePacingBool(0, requestedMode, vrr, localDisplay, false, 0, 0, 0, 0);
     }
 
     static boolean dropQueuedFrames(int mode) {
-        return mode != PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS &&
-                mode != PreferenceConfiguration.FRAME_PACING_CAP_FPS;
+        return NightjarPolicyJni.framePacingBool(1, mode, false, false, false, 0, 0, 0, 0);
     }
 
     static boolean isFrameDue(long dueNs, long vsyncNs, long vsyncIntervalNs) {
-        return vsyncNs + vsyncIntervalNs / 2 >= dueNs;
+        return NightjarPolicyJni.framePacingBool(
+                5, 0, false, false, false, dueNs, vsyncNs, vsyncIntervalNs, 0);
     }
 
-    /**
-     * Whether Balanced holds decoded frames for the display's vsync callback (issue 7). That aligns
-     * a stream slower than the panel to its cadence (60 fps on 120 Hz). When the stream is about as
-     * fast as the panel, or faster, every refresh is due anyway: outputs then land next to the
-     * callback, jitter puts two between one pair of callbacks and none between the next, and one
-     * of the two was dropped (6% at 120 fps on a 120 Hz Retroid, 10% at 60 on a 60 Hz Shield).
-     * Those streams are released as they come out, as in Lowest latency, but only to a host that
-     * takes phase lock reports: their slack moves the host's capture so outputs land ahead of the
-     * latch. Any other host keeps the vsync callback and its queue, and so does Drop late frames
-     * off, which asks for that queue. Without a known refresh interval the callback keeps pacing.
-     */
     static boolean balancedPacesOnVsync(boolean hostPhaseLock, boolean dropLateFrames, int fpsMilliHz,
                                         long vsyncIntervalNs) {
-        if (!hostPhaseLock || !dropLateFrames) return true;
-        // A refresh rate of 0 gives no interval or an unbounded one; nothing refreshes slower than 1 Hz.
-        if (vsyncIntervalNs <= 0 || vsyncIntervalNs > 1_000_000_000L) return true;
-        return frameIntervalNs(fpsMilliHz) * 20 > vsyncIntervalNs * 21;
+        return NightjarPolicyJni.framePacingBool(
+                6, 0, hostPhaseLock, dropLateFrames, false, 0, 0, vsyncIntervalNs, fpsMilliHz);
     }
 
     static long nextFrameTimeNs(long dueNs, long vsyncNs, int fps) {
@@ -50,50 +68,98 @@ final class FramePacingPolicy {
     }
 
     static long nextFrameTimeNsMilliHz(long dueNs, long vsyncNs, int fpsMilliHz) {
-        long intervalNs = frameIntervalNs(fpsMilliHz);
-        if (dueNs == 0) return vsyncNs + intervalNs;
-        return dueNs + ((vsyncNs - dueNs) / intervalNs + 1) * intervalNs;
+        return NightjarPolicyJni.framePacingTimeNs(true, dueNs, vsyncNs, fpsMilliHz);
     }
 
     static long frameIntervalNs(int fpsMilliHz) {
-        if (fpsMilliHz < 1000 || fpsMilliHz > 1_000_000) {
+        long intervalNs = NightjarPolicyJni.framePacingTimeNs(false, 0, 0, fpsMilliHz);
+        if (intervalNs < 0) {
             throw new IllegalArgumentException("Invalid stream frame rate");
         }
-        return 1_000_000_000_000L / fpsMilliHz;
+        return intervalNs;
+    }
+
+    public static float limitRefreshHz(float askedHz, float startHz, int fps,
+                                       RefreshSwitchDiagnosis.Conditions conditions) {
+        return NightjarPolicyJni.framePacingLimitRefreshHz(
+                askedHz, startHz, fps, conditions.batterySaver, conditions.thermalCritical,
+                conditions.peakSettingHz);
+    }
+
+    /** limitedFrameRate: the stream is over 3 fps faster than the screen, so Balanced drops the surplus. */
+    public static final int LIMIT_ABOVE_SCREEN = -1;
+    /** limitedFrameRate: a refresh of 49 Hz or less is taken as bogus, and Balanced shows the stream. */
+    public static final int LIMIT_BOGUS_SCREEN = -2;
+
+    public static int limitedFrameRate(int fps, float refreshHz) {
+        return NightjarPolicyJni.framePacingIntOp(1, fps, 0, 0, 0, refreshHz);
     }
 
     static int negotiatedFrameRateMilliHz(int requestedMilliHz, int negotiatedFps) {
-        return requestedMilliHz >= 1000 && requestedMilliHz <= 1_000_000 &&
-                (requestedMilliHz + 500) / 1000 == negotiatedFps ? requestedMilliHz : negotiatedFps * 1000;
+        return NightjarPolicyJni.framePacingIntOp(2, requestedMilliHz, negotiatedFps, 0, 0, 0f);
     }
 
-    /** Whether the present scheduler places frames: host frame times in latency mode only. */
     static boolean schedulesFrames(boolean hostFrameTimes, int framePacing) {
-        return hostFrameTimes && framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED &&
-                framePacing != PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS &&
-                framePacing != PreferenceConfiguration.FRAME_PACING_CAP_FPS;
+        return NightjarPolicyJni.framePacingBool(2, framePacing, hostFrameTimes, false, false, 0, 0, 0, 0);
     }
 
-    /** Whether decoder debt is recovered (DecoderQueuePolicy.Debt): Smoothest and the frame rate limit. */
     static boolean recoversDecoderDebt(boolean hostFrameTimes, int framePacing) {
-        return !schedulesFrames(hostFrameTimes, framePacing) && !dropQueuedFrames(framePacing);
+        return NightjarPolicyJni.framePacingBool(3, framePacing, hostFrameTimes, false, false, 0, 0, 0, 0);
     }
 
     static boolean shouldDrainOutput(int mode, long enqueueNs, long nowNs, int fpsMilliHz, int drained) {
-        if (drained >= MAX_OUTPUT_DRAIN) return false;
-        if (dropQueuedFrames(mode)) return true;
-        // Keep one frame of jitter buffering, then catch up only if a newer decoded output is
-        // available. A 50 ms floor left 30–40 ms of persistent decoder debt untouched at 60 FPS.
-        // The low-rate ceiling stays finite. Never use unknown/future timestamps or discard
-        // compressed reference frames; a stale last output still gets displayed.
-        long maximumAgeNs = Math.min(250_000_000L, frameIntervalNs(fpsMilliHz));
-        return enqueueNs > 0 && nowNs > enqueueNs && nowNs - enqueueNs > maximumAgeNs;
+        return NightjarPolicyJni.framePacingBool(7, mode, false, false, false, enqueueNs, nowNs, drained, fpsMilliHz);
+    }
+
+    static boolean applyOutputPacingFallback(boolean isPyroWave, boolean forcePyroWave,
+                                             boolean outputVsyncAvailable, int framePacing) {
+        return NightjarPolicyJni.framePacingBool(
+                4, framePacing, isPyroWave, forcePyroWave, outputVsyncAvailable, 0, 0, 0, 0);
+    }
+
+    /** How far a refresh may be from a whole multiple of the stream's rate, per multiple. */
+    static final double RATE_TOLERANCE_HZ = 0.5;
+    /** The most refreshes fractional V-Sync holds a frame for. */
+    static final int MAX_HELD_REFRESHES = 4;
+
+    public static int refreshesPerFrame(double refreshHz, double fps, boolean vrr, boolean fractional) {
+        return NightjarPolicyJni.vsyncRefreshesPerFrame(refreshHz, fps, vrr, fractional);
+    }
+
+    static long heldTargetNs(long earliestNs, long lastTargetNs, long vsyncNs, long intervalNs, int refreshes) {
+        return heldTargetNs(earliestNs, lastTargetNs, vsyncNs, intervalNs, refreshes, false);
+    }
+
+    static long heldTargetNs(long earliestNs, long lastTargetNs, long vsyncNs, long intervalNs, int refreshes,
+                             boolean everyFrame) {
+        return NightjarPolicyJni.vsyncTiming(
+                4, earliestNs, lastTargetNs, vsyncNs, intervalNs, refreshes, everyFrame);
+    }
+
+    static final long EARLY_FOR_NS = 2_000_000_000L;
+    static final long MAX_REPORT_PERIOD_NS = 41_700_000L;
+    static final long EARLY_SPARE_NS = 3_000_000L;
+
+    static boolean earlyForTurn(long releaseNs, long turnNs, long intervalNs, long deadlineNs) {
+        return NightjarPolicyJni.vsyncTiming(3, releaseNs, turnNs, intervalNs, deadlineNs, 0, false) != 0;
+    }
+
+    static long[] heldReportGrid(long vsyncNs, long intervalNs, long anchorNs, int refreshes) {
+        long[] out = new long[2];
+        heldReportGrid(vsyncNs, intervalNs, anchorNs, refreshes, out);
+        return out;
+    }
+
+    static void heldReportGrid(long vsyncNs, long intervalNs, long anchorNs, int refreshes, long[] out) {
+        NightjarPolicyJni.vsyncHeldReportGrid(vsyncNs, intervalNs, anchorNs, refreshes, out);
     }
 
     static boolean hasOutputDrainTimeRemaining(long elapsedNs, int fpsMilliHz) {
-        // A slow discard can otherwise keep chasing newly decoded outputs without ever
-        // presenting. One codec call can exceed this budget; after it returns, hand off the
-        // output we already own instead of beginning another discard. Retain the count cap too.
-        return elapsedNs >= 0 && elapsedNs < frameIntervalNs(fpsMilliHz);
+        return NightjarPolicyJni.framePacingBool(8, 0, false, false, false, elapsedNs, 0, 0, fpsMilliHz);
+    }
+
+    /** Whether the stream frame rate exceeds the display's reported vsync refresh by >2% (nightjar#231). */
+    static boolean streamExceedsDisplayRefresh(int fpsMilliHz, long vsyncIntervalNs) {
+        return NightjarPolicyJni.framePacingBool(9, 0, false, false, false, 0, 0, vsyncIntervalNs, fpsMilliHz);
     }
 }

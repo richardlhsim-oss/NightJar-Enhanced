@@ -12,11 +12,31 @@ namespace {
     VulkanRenderer* fromHandle(jlong handle) {
         return reinterpret_cast<VulkanRenderer*>(handle);
     }
+
+    std::string toStdString(JNIEnv* env, jstring string) {
+        std::string value;
+        if (string) {
+            const char* chars = env->GetStringUTFChars(string, nullptr);
+            if (chars) {
+                value = chars;
+                env->ReleaseStringUTFChars(string, chars);
+            }
+        }
+        return value;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_limelight_binding_video_VulkanRendererBridge_nativeProbe(JNIEnv*, jclass) {
     return VulkanRenderer::probe() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_limelight_binding_video_VulkanRendererBridge_nativeProbeCustom(
+        JNIEnv* env, jclass, jstring customHooksDir, jstring customDriverDir, jstring customDriverName) {
+    return VulkanRenderer::probe(toStdString(env, customHooksDir),
+                                 toStdString(env, customDriverDir),
+                                 toStdString(env, customDriverName)) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -43,7 +63,8 @@ Java_com_limelight_binding_video_VulkanRendererBridge_nativeCreate(
         JNIEnv* env, jclass, jobject outputSurface, jint streamWidth, jint streamHeight, jint streamFps,
         jint framePacing, jint jitterBuffer, jint ditherMode, jint colorspace, jboolean fullRange, jboolean tenBit,
         jboolean hlg, jfloat displayRefreshHz, jstring codec, jstring decoderName, jstring traceDirectory,
-        jboolean frontBuffer) {
+        jboolean frontBuffer, jlong frameWarpApi,
+        jstring customHooksDir, jstring customDriverDir, jstring customDriverName) {
     ANativeWindow* output = ANativeWindow_fromSurface(env, outputSurface);
     if (!output) {
         return 0;
@@ -62,18 +83,14 @@ Java_com_limelight_binding_video_VulkanRendererBridge_nativeCreate(
     config.hdrTransfer = hlg ? vkr::kHdrTransferHlg : vkr::kHdrTransferPq;
     config.displayRefreshHz = displayRefreshHz;
     config.frontBuffer = frontBuffer;
-    auto toString = [env](jstring string) {
-        std::string value;
-        if (string) {
-            const char* chars = env->GetStringUTFChars(string, nullptr);
-            value = chars;
-            env->ReleaseStringUTFChars(string, chars);
-        }
-        return value;
-    };
-    config.codec = toString(codec);
-    config.decoderName = toString(decoderName);
-    config.traceDirectory = toString(traceDirectory);
+    // Null unless the stream draws Frame Warp (and the table is one this build knows)
+    config.frameWarp = frameWarpApiFrom(frameWarpApi);
+    config.codec = toStdString(env, codec);
+    config.decoderName = toStdString(env, decoderName);
+    config.traceDirectory = toStdString(env, traceDirectory);
+    config.customDriverHooksDir = toStdString(env, customHooksDir);
+    config.customDriverDir = toStdString(env, customDriverDir);
+    config.customDriverName = toStdString(env, customDriverName);
 
     std::unique_ptr<VulkanRenderer> renderer = VulkanRenderer::create(output, config);
 
@@ -120,6 +137,15 @@ Java_com_limelight_binding_video_VulkanRendererBridge_nativeSetJitterBuffer(JNIE
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_limelight_binding_video_VulkanRendererBridge_nativeSetAdaptiveRefresh(JNIEnv*, jclass, jlong handle,
+                                                                             jboolean adaptive) {
+    VulkanRenderer* renderer = fromHandle(handle);
+    if (renderer) {
+        renderer->setAdaptiveRefresh(adaptive);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_limelight_binding_video_VulkanRendererBridge_nativeSetVsyncOffset(JNIEnv*, jclass, jlong handle,
                                                                           jlong offsetNs) {
     VulkanRenderer* renderer = fromHandle(handle);
@@ -130,11 +156,12 @@ Java_com_limelight_binding_video_VulkanRendererBridge_nativeSetVsyncOffset(JNIEn
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_limelight_binding_video_VulkanRendererBridge_nativeNoteReceived(
-        JNIEnv*, jclass, jlong handle, jlong hostPtsUs, jlong receiveUs, jlong enqueueUs, jchar hostProcessingLatency) {
+        JNIEnv*, jclass, jlong handle, jlong hostPtsUs, jlong receiveUs, jlong enqueueUs, jchar hostProcessingLatency,
+        jlong sessionNowUs) {
     VulkanRenderer* renderer = fromHandle(handle);
     if (renderer) {
         renderer->noteReceived(hostPtsUs * 1000, receiveUs * 1000, enqueueUs * 1000,
-                               static_cast<int64_t>(hostProcessingLatency) * 100'000);
+                               static_cast<int64_t>(hostProcessingLatency) * 100'000, sessionNowUs * 1000);
     }
 }
 
@@ -181,6 +208,12 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_limelight_binding_video_VulkanRendererBridge_nativeIsHdrToneMapped(JNIEnv*, jclass, jlong handle) {
     VulkanRenderer* renderer = fromHandle(handle);
     return renderer && renderer->hdrToneMapped() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_limelight_binding_video_VulkanRendererBridge_nativeDrawsFrameWarp(JNIEnv*, jclass, jlong handle) {
+    VulkanRenderer* renderer = fromHandle(handle);
+    return renderer && renderer->drawsFrameWarp() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -230,6 +263,16 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_limelight_binding_video_VulkanRendererBridge_nativeGetPacingText(JNIEnv* env, jclass, jlong handle) {
     VulkanRenderer* renderer = fromHandle(handle);
     return renderer ? env->NewStringUTF(renderer->pacingText().c_str()) : nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_limelight_binding_video_VulkanRendererBridge_nativeGetDiagnosticsText(JNIEnv* env, jclass, jlong handle) {
+    VulkanRenderer* renderer = fromHandle(handle);
+    if (!renderer) {
+        return nullptr;
+    }
+    const std::string text = renderer->diagnosticsText();
+    return text.empty() ? nullptr : env->NewStringUTF(text.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL

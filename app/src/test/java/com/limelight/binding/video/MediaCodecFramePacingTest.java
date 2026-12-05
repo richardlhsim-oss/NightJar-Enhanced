@@ -43,6 +43,8 @@ public class MediaCodecFramePacingTest {
             ReflectionHelpers.setField(renderer, "configuredFormat", format);
             renderer.setStreamFrameRateMilliHz(59_950);
             assertEquals(59_950, renderer.getStreamFrameRateMilliHz());
+            // The codec's format takes it on the input thread, before its next frame.
+            ReflectionHelpers.callInstanceMethod(renderer, "applyStreamChanges");
             assertEquals(60, format.getInteger(MediaFormat.KEY_FRAME_RATE));
             assertEquals(generation + 1, renderer.takeDecodeTiming(60).generation);
             renderer.setStreamFrameRateMilliHz(59_950);
@@ -172,6 +174,115 @@ public class MediaCodecFramePacingTest {
         assertEquals(2, result.dequeues);
     }
 
+    @Test public void cadenceGuardStandsAsideForVrrAndArrOnMismatchedRefresh() throws Exception {
+        // Control: fixed 144 Hz refresh with 60 fps stream triggers mismatched-refresh trimming.
+        int fixedTrims = runCadenceGuardResidencyCase(false, false);
+        assertEquals("fixed mismatched refresh should trim sustained residency debt", 1, fixedTrims);
+
+        // VRR on stands aside from mismatched-refresh residency trimming.
+        int vrrTrims = runCadenceGuardResidencyCase(true, false);
+        assertEquals("VRR must skip mismatched-refresh cadence trimming", 0, vrrTrims);
+
+        // Android 16 ARR active (outputHasArrSupport && !arrFixedTiming) stands aside as well.
+        int arrTrims = runCadenceGuardResidencyCase(false, true);
+        assertEquals("ARR must skip mismatched-refresh cadence trimming", 0, arrTrims);
+    }
+
+    private static int runCadenceGuardResidencyCase(boolean vrr, boolean arrSupported) throws Exception {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+            MediaCodecDecoderRenderer renderer = renderer(activity.get(), FRAME_PACING_MAX_SMOOTHNESS);
+            renderer.prefs.vrr = vrr;
+            renderer.setStreamFrameRateMilliHz(60_000);
+            synchronized (renderer.vsyncMonitor) {
+                renderer.vsyncIntervalNs = 6_944_444L; // 144 Hz (mismatched with 60 fps)
+                renderer.outputHasArrSupport = arrSupported;
+            }
+            renderer.framePresenter.cadenceGuard.onStreamOrDisplayCadence(60_000, 6_944_444L);
+            renderer.framePresenter.cadenceGuard.consumePendingFlush();
+
+            Result result = new Result();
+            QueuedCodec.renderer = renderer;
+            QueuedCodec.stats = renderer.frameLatencyStats;
+            QueuedCodec.agesMs = new long[0];
+            QueuedCodec.formatChange = false;
+            QueuedCodec.stopOnDrop = false;
+            QueuedCodec.result = result;
+            MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
+            try {
+                ReflectionHelpers.setField(renderer, "videoDecoder", codec);
+                long clockNs = 10_000_000_000L;
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                // 1 baseline frame (8 ms) followed by SUSTAINED_RESIDENCY_FRAMES over-budget frames (38 ms).
+                int totalFrames = PacingCadenceGuard.SUSTAINED_RESIDENCY_FRAMES + 1;
+                for (int i = 0; i < totalFrames; i++) {
+                    clockNs += 16_666_667L;
+                    renderer.testClockNs = clockNs;
+                    ReflectionHelpers.setField(renderer, "stopping", false);
+                    long residencyNs = (i == 0 ? 8L : 38L) * 1_000_000L;
+                    long enqueueNs = clockNs - residencyNs;
+                    long ptsUs = i + 1;
+                    renderer.frameLatencyStats.onDecoderInput(i + 1, ptsUs, enqueueNs, enqueueNs, enqueueNs, (char) 0);
+                    renderer.frameLatencyStats.onDecoderOutput(i, ptsUs, clockNs);
+                    renderer.numFramesIn = i + 2; // framesBehind >= 1
+                    renderer.numFramesOut = i + 1;
+                    info.presentationTimeUs = ptsUs;
+                    renderer.framePresenter.releaseNewestOutput(i, ptsUs, info, clockNs);
+                }
+                if (vrr || arrSupported) {
+                    assertTrue("adaptive refresh must not drop frames via cadence_residency", result.dropped.isEmpty());
+                } else {
+                    assertEquals("fixed mismatched refresh should drop exactly one frame", 1, result.dropped.size());
+                }
+                return renderer.framePresenter.cadenceGuard.totalTrims();
+            } finally {
+                renderer.stop();
+                codec.release();
+            }
+        }
+    }
+
+    @Test public void balancedOnVsyncConsumesPendingCadenceFlush() throws Exception {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+            MediaCodecDecoderRenderer renderer = renderer(activity.get(), FRAME_PACING_BALANCED);
+            renderer.setStreamFrameRateMilliHz(60_000);
+            synchronized (renderer.vsyncMonitor) {
+                ReflectionHelpers.setField(renderer, "outputVsyncAvailable", true);
+                renderer.vsyncIntervalNs = 8_333_333L; // 120 Hz -> balancedPacesOnVsync() == true
+            }
+            assertTrue("precondition: Balanced routes through on-vsync queue", renderer.vsyncPacer.balancedPacesOnVsync());
+
+            Result result = new Result();
+            QueuedCodec.renderer = renderer;
+            QueuedCodec.stats = renderer.frameLatencyStats;
+            QueuedCodec.agesMs = new long[0];
+            QueuedCodec.formatChange = false;
+            QueuedCodec.stopOnDrop = false;
+            QueuedCodec.result = result;
+            MediaCodec codec = MediaCodec.createDecoderByType("video/avc");
+            try {
+                ReflectionHelpers.setField(renderer, "videoDecoder", codec);
+                long clockNs = 10_000_000_000L;
+                renderer.testClockNs = clockNs;
+                renderer.frameLatencyStats.onDecoderInput(1, 1, clockNs - 5_000_000L,
+                        clockNs - 5_000_000L, clockNs - 5_000_000L, (char) 0);
+                renderer.framePresenter.cadenceGuard.onReconnect();
+
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                info.presentationTimeUs = 1;
+                renderer.framePresenter.handleDecodedOutput(0, clockNs, info, clockNs);
+
+                assertEquals("Balanced on-vsync path must have been taken", 1, renderer.balancedOnVsync);
+                assertFalse("pending cadence flush must be consumed before Balanced on-vsync branch",
+                        renderer.framePresenter.cadenceGuard.consumePendingFlush());
+            } finally {
+                renderer.stop();
+                codec.release();
+            }
+        }
+    }
+
     private static MediaCodecDecoderRenderer renderer(Activity activity, int mode) {
         ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
         PreferenceConfiguration prefs = new PreferenceConfiguration();
@@ -185,7 +296,12 @@ public class MediaCodecFramePacingTest {
             ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
             MediaCodecDecoderRenderer renderer = renderer(activity.get(), mode);
             renderer.setStreamFrameRateMilliHz(60_000);
+            // The output path reads one pinned instant (nowNs/elapsedNs), and each frame's age is
+            // counted back from it, so a slow scheduler never ages a frame or cuts a drain short.
+            long clockNs = System.nanoTime();
+            renderer.testClockNs = clockNs;
             Result result = new Result();
+            QueuedCodec.clockNs = clockNs;
             QueuedCodec.renderer = renderer;
             QueuedCodec.stats = ReflectionHelpers.getField(renderer, "frameLatencyStats");
             QueuedCodec.agesMs = agesMs;
@@ -220,6 +336,8 @@ public class MediaCodecFramePacingTest {
         static MediaCodecDecoderRenderer renderer;
         static FrameLatencyStats stats;
         static long[] agesMs;
+        // The renderer's pinned clock (testClockNs) that the ages count back from.
+        static long clockNs;
         static boolean formatChange;
         static boolean stopOnDrop;
         static Result result;
@@ -233,8 +351,7 @@ public class MediaCodecFramePacingTest {
             if (index >= agesMs.length) {
                 return formatChange ? MediaCodec.INFO_OUTPUT_FORMAT_CHANGED : MediaCodec.INFO_TRY_AGAIN_LATER;
             }
-            long now = System.nanoTime();
-            long enqueue = now - agesMs[index] * 1_000_000L;
+            long enqueue = clockNs - agesMs[index] * 1_000_000L;
             info.presentationTimeUs = index + 1;
             stats.onDecoderInput(index + 1, info.presentationTimeUs, enqueue, enqueue, enqueue, (char) 0);
             return index;
@@ -246,7 +363,11 @@ public class MediaCodecFramePacingTest {
         }
 
         @Implementation public void releaseOutputBuffer(int index, boolean render) {
-            assertFalse(render);
+            if (render) {
+                result.rendered.add(index);
+                ReflectionHelpers.setField(renderer, "stopping", true);
+                return;
+            }
             result.dropped.add(index);
             if (stopOnDrop) ReflectionHelpers.setField(renderer, "stopping", true);
         }

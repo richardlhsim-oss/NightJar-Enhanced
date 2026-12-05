@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="summary_display_arrangement">스트리밍 중 PC가 물리 모니터와 가상 디스플레이 중 무엇을 사용할지와 모니터 동작을 선택합니다. PC 지원이 필요합니다.</string>
+</resources>

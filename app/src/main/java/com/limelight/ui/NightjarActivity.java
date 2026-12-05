@@ -13,6 +13,8 @@ import com.limelight.preferences.PairLinkActivity;
 public abstract class NightjarActivity extends AppCompatActivity {
     @Override
     protected void attachBaseContext(android.content.Context base) {
+        // Before AppCompat's delegate reads the night mode: the Light theme is day resources on any system.
+        AppTheme.applyNightMode(base);
         android.content.Context localized = com.limelight.utils.UiHelper.localeContext(base);
         android.content.Context scaled = AppTheme.scaled(localized, compactOnTelevision());
         if (scaled != localized && compactOnTelevision()) {
@@ -138,9 +140,13 @@ public abstract class NightjarActivity extends AppCompatActivity {
         if (!(this instanceof PairLinkActivity)) LinkGate.showWaiting(this);
     }
 
-    /** A TV has no system bars; the forced TV layout on a handheld fills the screen the same way. */
+    /**
+     * A TV has no system bars; the forced TV layout on a handheld fills the screen the same way. Back on Automatic or
+     * Handheld the bars this hid return: the screen recreates itself in its own window, which kept them hidden.
+     */
     private void hideBarsOnForcedTelevision() {
         if (AppTheme.forcedTelevision(this)) AppTheme.hideSystemBars(this);
+        else AppTheme.showSystemBars(this);
     }
 
     @Override

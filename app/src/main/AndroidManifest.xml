@@ -21,6 +21,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only requested when the user taps Scan QR code in Add PC, to read the PC's pairing code. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Steam Controller (2026) over Bluetooth LE: requested only when a Bluetooth Steam Controller is detected. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="com.android.providers.tv.permission.READ_EPG_DATA"/>
     <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA"/>
 
@@ -55,6 +60,9 @@
         android:name="android.hardware.usb.host"
         android:required="false" />
     <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
+    <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
     <!-- The camera permission would otherwise make app stores hide Nightjar on TVs and other devices without one. -->
@@ -81,6 +89,7 @@
 
     <application
         android:name=".NightjarApplication"
+        android:label="@string/app_label"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/backup_rules_s"
@@ -114,14 +123,6 @@
             android:exported="true">
         </provider>
 
-        <!-- Samsung multi-window support -->
-        <uses-library
-            android:name="com.sec.android.app.multiwindow"
-            android:required="false" />
-        <meta-data
-            android:name="com.sec.android.support.multiwindow"
-            android:value="true" />
-
         <!-- Disable Game Mode downscaling since it can break our UI dialogs and doesn't benefit
              performance much for us since we don't use GL/Vulkan for rendering anyway -->
         <meta-data
@@ -138,6 +139,33 @@
 
         <activity android:name=".RemoteSetupActivity" android:exported="false" android:resizeableActivity="true" />
         <activity android:name=".FolderBrowserActivity" android:exported="false" android:resizeableActivity="true" />
+        <!-- Declares the USB devices Nightjar drives, so the permission dialog offers "Always allow" (UsbAttachedActivity). -->
+        <activity
+            android:name=".binding.usb.UsbAttachedActivity"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_device_filter" />
+        </activity>
+        <!-- Any device, while USB forwarding is on: UsbForwarding enables it. -->
+        <activity
+            android:name=".binding.usb.UsbAttachedActivity$Forwarding"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_forwarding_device_filter" />
+        </activity>
         <activity
             android:name=".PcView"
             android:exported="true"
@@ -152,9 +180,7 @@
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
-                <category android:name="android.intent.category.MULTIWINDOW_LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-                <category android:name="tv.ouya.intent.category.APP" />
             </intent-filter>
         </activity>
         <!-- Small hack to support launcher shortcuts without relaunching over and over again when the back button is pressed -->
@@ -290,7 +316,7 @@
             android:exported="false"
             android:theme="@style/AppTheme"
             android:resizeableActivity="true"
-            android:windowSoftInputMode="stateVisible|adjustResize"
+            android:windowSoftInputMode="stateUnchanged|adjustResize"
             android:enableOnBackInvokedCallback="true"
             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|orientation|screenSize|smallestScreenSize|layoutDirection"
             android:label="@string/title_add_pc">
@@ -320,6 +346,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
 
                 <data android:scheme="rubylight" android:host="pair" />
+                <data android:scheme="rubylight" android:host="invite" />
             </intent-filter>
         </activity>
         <activity
@@ -346,6 +373,22 @@
                 android:name="com.nvidia.rawCursorInput"
                 android:value="true" />
         </activity>
+
+        <!-- Dual screen mode: the second screen's stream. A process and a task of its own, because the
+             streaming engines keep one stream's state per process. -->
+        <activity
+            android:name=".GameSecondary"
+            android:process=":screen2"
+            android:taskAffinity="com.butterpollo.client.screen2"
+            android:windowSoftInputMode="stateHidden|adjustNothing"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection|density"
+            android:supportsPictureInPicture="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="false"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:theme="@style/StreamTheme"
+            android:preferMinimalPostProcessing="true" />
 
         <service
             android:name=".discovery.DiscoveryService"

@@ -3,6 +3,11 @@
     <!-- Day colour roles; see values/palette.xml. -->
     <color name="primary">@color/day_primary</color>
     <color name="on_primary">@color/day_on_primary</color>
+    <color name="filled_cta">@color/day_filled_cta</color>
+    <color name="on_filled_cta">@color/day_on_filled_cta</color>
+    <color name="danger_soft_fill">@color/day_danger_soft_fill</color>
+    <color name="danger_border">@color/day_danger_border</color>
+    <color name="danger_text">@color/day_danger_text</color>
     <color name="primary_container">@color/day_primary_container</color>
     <color name="on_primary_container">@color/day_on_primary_container</color>
     <color name="inverse_primary">@color/day_inverse_primary</color>

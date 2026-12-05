@@ -8,6 +8,7 @@ public final class DesktopViewport {
     public float y() { return y; }
     public float width() { return width; }
     public float height() { return height; }
+    public boolean isTransformed() { return scale != 1f || x != 0f || y != 0f; }
     public void resize(float width, float height) {
         if (!(width > 0 && height > 0)) return;
         x *= width / this.width; y *= height / this.height;

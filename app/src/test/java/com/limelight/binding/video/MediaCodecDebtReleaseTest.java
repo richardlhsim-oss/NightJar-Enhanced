@@ -215,8 +215,11 @@ public class MediaCodecDebtReleaseTest {
         }
 
         @Implementation public void releaseOutputBuffer(int index, boolean render) {
-            assertFalse(render);
-            fixture.dropped.add(index);
+            if (render) {
+                fixture.rendered.add(index);
+            } else {
+                fixture.dropped.add(index);
+            }
         }
 
         @Implementation public void releaseOutputBuffer(int index, long timestampNs) {

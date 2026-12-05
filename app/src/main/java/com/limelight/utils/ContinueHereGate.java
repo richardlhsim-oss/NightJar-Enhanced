@@ -8,7 +8,6 @@ import android.widget.Toast;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.app.AlertDialog;
 
-import com.limelight.ContinueHerePolicy;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.PlatformBinding;
@@ -24,6 +23,7 @@ import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.pin.PinGate;
 import com.limelight.pin.PinLockActivity;
+import com.limelight.ui.GlassForm;
 import com.limelight.ui.NavigationDialogBuilder;
 
 import java.util.concurrent.atomic.AtomicReference;
@@ -89,7 +89,8 @@ public final class ContinueHereGate {
     /** Whether {@code move} asks about starting {@code app}. */
     @VisibleForTesting
     static boolean asks(boolean offered, boolean plainStart, StreamMove move, NvApp app) {
-        return move.playingOn != null && ContinueHerePolicy.asksOnSelect(offered, plainStart,
+        return move.playingOn != null && com.limelight.nvstream.jni.NightjarPolicyJni.continueHereAsksOnSelect(
+                offered, plainStart,
                 reachesTheRunningGame(app.getControl()) || app.matchesRunningApp(move.playingAppId, move.playingAppUuid));
     }
 
@@ -112,13 +113,21 @@ public final class ContinueHereGate {
             return false;
         }
         NativeApiClient client = new NativeApiClient(new JniNativeApiTransport(), endpoint);
+        Context appContext = parent.getApplicationContext();
         new Thread(() -> {
             StreamMove read = readWithin(client::streamMove, SELECT_READ_WAIT_MS);
             parent.runOnUiThread(() -> {
-                if (parent.isFinishing() || parent.isDestroyed()) {
+                if (parent.isFinishing() && !parent.isChangingConfigurations()) {
                     return;
                 }
-                if (read != null && asks(true, true, read, app)) {
+                boolean ask = read != null && asks(true, true, read, app);
+                if (parent.isFinishing() || parent.isDestroyed()) {
+                    // Activity was destroyed by configuration change before answer arrived: still start cleanly
+                    // with application context instead of silently dropping the user's launch.
+                    start.accept(appContext);
+                    return;
+                }
+                if (ask) {
                     prompt(parent, computer, client, read, start).show();
                 } else {
                     start.accept(parent);
@@ -130,11 +139,17 @@ public final class ContinueHereGate {
 
     @VisibleForTesting
     static AlertDialog prompt(Activity parent, ComputerDetails computer, NativeApiClient client, StreamMove move, Consumer<Context> start) {
-        AlertDialog dialog = new NavigationDialogBuilder(parent)
+        NavigationDialogBuilder builder = new NavigationDialogBuilder(parent);
+        // A TV's game page has Play, Favourite and Quit game on the line where the prompt's buttons land, and a TV without
+        // blur (a Shield on Android 11) shows them sharp under the dim: Quit game stood just past the panel's edge, as if the
+        // panel cut it. On a TV the prompt stands on the sky instead, as the pairing PIN does.
+        if (GlassForm.of(parent) == GlassForm.TELEVISION) builder.ownSurface();
+        AlertDialog dialog = builder
                 .setMessage(parent.getString(R.string.continue_here_playing_on, move.playingTitle, move.playingOn))
                 .setPositiveButton(R.string.continue_here_action, (shown, which) -> PinLockActivity.runAfterPin(
                         parent, computer.uuid, computer.displayName(), () -> press(parent, client::continueHere, start)))
-                .setNeutralButton(R.string.continue_here_stream_too, (shown, which) -> start.accept(parent))
+                .setNeutralButton(streamTooLabel(NativeCapabilities.offersSessionGuests(KnownCapabilities.of(computer.uuid))),
+                        (shown, which) -> start.accept(parent))
                 .setNegativeButton(android.R.string.cancel, null)
                 .create();
         // A tile reached by touch leaves the dialog in touch mode, where a plain request fails and a pad's A presses nothing.
@@ -143,6 +158,15 @@ public final class ContinueHereGate {
             if (!action.requestFocus()) action.requestFocusFromTouch();
         });
         return dialog;
+    }
+
+    /**
+     * The second stream's button: Join on a PC that makes it a guest of the device playing (which lets it in first),
+     * Stream here too elsewhere.
+     */
+    @VisibleForTesting
+    static int streamTooLabel(boolean sessionGuests) {
+        return sessionGuests ? R.string.guests_join : R.string.continue_here_stream_too;
     }
 
     /**

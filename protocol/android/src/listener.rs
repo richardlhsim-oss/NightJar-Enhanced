@@ -2,9 +2,11 @@
 //! to MoonBridge's `bridgeCl*` callbacks with the arguments `callbacks.c` passes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use jni::objects::GlobalRef;
 use nightjar_core::control::clipboard_sync::{ClipboardItem, Received, Refused};
-use nightjar_core::control::{haptics, ConnectionStatus, ControlEvent};
+use nightjar_core::control::{ConnectionStatus, ControlEvent, haptics};
 use nightjar_core::roaming::RoamEvent;
 use nightjar_core::session::{Listener, Stage};
 use rubylight_protocol::control::{HostTiming, HostTimingExtra, LinkNotice, LinkState};
@@ -13,21 +15,131 @@ use rubylight_protocol::steam_controller::SteamSettings;
 use rubylight_protocol::text_input::{InputType, NoticeKind, TextInputNotice};
 
 use crate::bridge::{self, Bridge};
-use crate::extras::{cursor_shape_message, hdr_metadata_bytes};
+use crate::extras::{self, cursor_shape_message, hdr_metadata_bytes};
 use crate::{engine, platform};
 
+struct TerminationGate {
+    published: bool,
+    held: Option<i32>,
+}
+
+impl TerminationGate {
+    const fn new() -> Self {
+        Self {
+            published: false,
+            held: None,
+        }
+    }
+
+    fn on_terminated(&mut self, error: i32) -> Option<i32> {
+        if !self.published {
+            self.held.get_or_insert(error);
+            None
+        } else {
+            Some(error)
+        }
+    }
+
+    fn publish(&mut self) -> Option<i32> {
+        self.published = true;
+        self.held.take()
+    }
+}
+
+#[derive(Default)]
+struct ScratchByteArray {
+    array: Option<GlobalRef>,
+    len: usize,
+}
+
+/// Target allocation size for a scratch `byte[]`, or `None` when the cached array can be reused.
+/// `exact` requires `current_len == needed` for receivers that inspect `array.length` directly;
+/// grow-only reuses any buffer with `current_len >= needed` for self-delimited payloads.
+fn scratch_alloc_size(
+    needed: usize,
+    current_len: usize,
+    has_array: bool,
+    exact: bool,
+) -> Option<usize> {
+    if exact {
+        if has_array && current_len == needed {
+            None
+        } else {
+            Some(needed.min(i32::MAX as usize))
+        }
+    } else if has_array && current_len >= needed {
+        None
+    } else {
+        Some(
+            needed
+                .max(current_len.saturating_add(current_len / 2))
+                .min(i32::MAX as usize),
+        )
+    }
+}
+
+impl ScratchByteArray {
+    fn fill<'a>(
+        &'a mut self,
+        env: &mut jni::JNIEnv,
+        bytes: &[u8],
+        exact: bool,
+    ) -> jni::errors::Result<&'a GlobalRef> {
+        if let Some(size) = scratch_alloc_size(bytes.len(), self.len, self.array.is_some(), exact) {
+            let array = env.new_byte_array(size as i32)?;
+            self.array = Some(env.new_global_ref(array)?);
+            self.len = size;
+        }
+        let array = self.array.as_ref().expect("allocated above");
+        if !bytes.is_empty() {
+            env.set_byte_array_region(bridge::byte_array(array), 0, bridge::jbytes(bytes))?;
+        }
+        Ok(array)
+    }
+}
+
 pub struct Events {
-    bridge: &'static Bridge,
+    bridge: Arc<Bridge>,
+    session_id: u64,
     /// `connection_started` arrived; forwarded once the session is stored, so Java can use
-    /// it from the callback as with the C engine.
+    /// it from the callback as the former C engine did.
     pub started: AtomicBool,
+    /// Holds any `connection_terminated` that fires before `ENGINE.session` is published and
+    /// `connection_started` has posted, and gates late callbacks against `session_id`.
+    termination: Mutex<TerminationGate>,
+    /// Reusable `byte[]` buffers for high-rate (200-250 Hz / per-frame) control callbacks whose
+    /// Java receivers copy or parse synchronously before returning.
+    haptics_scratch: Mutex<ScratchByteArray>,
+    speaker_scratch: Mutex<ScratchByteArray>,
+    host_timing_scratch: Mutex<ScratchByteArray>,
 }
 
 impl Events {
-    pub fn new(bridge: &'static Bridge) -> Self {
+    pub fn new(bridge: Arc<Bridge>, session_id: u64) -> Self {
         Self {
             bridge,
+            session_id,
             started: AtomicBool::new(false),
+            termination: Mutex::new(TerminationGate::new()),
+            haptics_scratch: Mutex::new(ScratchByteArray::default()),
+            speaker_scratch: Mutex::new(ScratchByteArray::default()),
+            host_timing_scratch: Mutex::new(ScratchByteArray::default()),
+        }
+    }
+
+    /// Marks the session published in `ENGINE` and flushes any termination held during start.
+    pub fn publish_and_flush_termination(&self) {
+        let held = self
+            .termination
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .publish();
+        if let Some(error) = held
+            && engine::is_current_session(self.session_id)
+        {
+            platform::info(&format!("Connection terminated: {error}"));
+            self.bridge
+                .post(self.bridge.m.connection_terminated, &[bridge::int(error)]);
         }
     }
 
@@ -37,12 +149,32 @@ impl Events {
         lead: Option<jni::sys::jvalue>,
         bytes: &[u8],
     ) {
-        let b = self.bridge;
+        let b = &self.bridge;
         b.with_env(|env| {
             let array = env.byte_array_from_slice(bytes)?;
             let mut args = Vec::with_capacity(2);
             args.extend(lead);
             args.push(bridge::object(&array));
+            b.void(env, method, &args);
+            Ok(())
+        });
+    }
+
+    fn scratch_bytes_callback(
+        &self,
+        scratch: &Mutex<ScratchByteArray>,
+        exact: bool,
+        method: jni::objects::JStaticMethodID,
+        lead: &[jni::sys::jvalue],
+        bytes: &[u8],
+    ) {
+        let b = &self.bridge;
+        let mut guard = scratch.lock().unwrap_or_else(|e| e.into_inner());
+        b.with_env(|env| {
+            let array = guard.fill(env, bytes, exact)?;
+            let mut args = Vec::with_capacity(lead.len() + 1);
+            args.extend_from_slice(lead);
+            args.push(bridge::object(array.as_obj()));
             b.void(env, method, &args);
             Ok(())
         });
@@ -170,6 +302,8 @@ impl Listener for Events {
 
     fn host_control_messages(&self, messages: &[u16]) {
         engine::announce_host_messages(messages);
+        // Without 0x5548 the curtain the launch asked for lifts now.
+        crate::launch_curtain::offered(&self.bridge, messages);
     }
 
     fn host_packed444_modes(&self, modes: u8) {
@@ -185,13 +319,24 @@ impl Listener for Events {
     }
 
     fn connection_terminated(&self, error: i32) {
+        let Some(error) = self
+            .termination
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_terminated(error)
+        else {
+            return;
+        };
+        if !engine::is_current_session(self.session_id) {
+            return;
+        }
         platform::info(&format!("Connection terminated: {error}"));
         self.bridge
             .post(self.bridge.m.connection_terminated, &[bridge::int(error)]);
     }
 
     fn control_event(&self, event: ControlEvent) {
-        let b = self.bridge;
+        let b = &self.bridge;
         let m = &b.m;
         match event {
             ControlEvent::Rumble {
@@ -291,30 +436,40 @@ impl Listener for Events {
                 });
             }
             ControlEvent::ControllerHaptics(pcm) => {
-                b.with_env(|env| {
-                    let samples = env.byte_array_from_slice(&pcm.samples)?;
-                    b.void(
-                        env,
-                        m.controller_haptics,
-                        &[
-                            bridge::short(pcm.controller),
-                            bridge::int(pcm.sequence as i32),
-                            bridge::object(&samples),
-                        ],
-                    );
-                    Ok(())
-                });
+                self.scratch_bytes_callback(
+                    &self.haptics_scratch,
+                    true,
+                    m.controller_haptics,
+                    &[
+                        bridge::short(pcm.controller),
+                        bridge::int(pcm.sequence as i32),
+                    ],
+                    &pcm.samples,
+                );
             }
             ControlEvent::ControllerSpeaker(pcm) => {
                 if let Some(payload) = haptics::encode(pcm.controller, pcm.sequence, &pcm.samples) {
-                    self.bytes_callback(m.controller_audio, Some(bridge::int(0x5533)), &payload);
+                    self.scratch_bytes_callback(
+                        &self.speaker_scratch,
+                        true,
+                        m.controller_audio,
+                        &[bridge::int(0x5533)],
+                        &payload,
+                    );
                 }
             }
             ControlEvent::ControllerAudioControl(payload) => {
                 self.bytes_callback(m.controller_audio, Some(bridge::int(0x5535)), &payload);
             }
             ControlEvent::HostTiming(records) => {
-                self.bytes_callback(m.host_timing, None, &host_timing_payload(&records));
+                let payload = host_timing_payload(&records);
+                self.scratch_bytes_callback(
+                    &self.host_timing_scratch,
+                    false,
+                    m.host_timing,
+                    &[],
+                    &payload,
+                );
             }
             ControlEvent::LinkNotice(notice) => {
                 let (state, ceiling_kbps, current_kbps) = link_notice_args(&notice);
@@ -339,8 +494,43 @@ impl Listener for Events {
             ControlEvent::CursorShape(shape) => {
                 self.bytes_callback(m.cursor_shape, None, &cursor_shape_message(&shape));
             }
+            ControlEvent::CursorPosition(pos) => b.post(
+                m.cursor_position,
+                &[
+                    jni::objects::JValue::Bool(u8::from(pos.visible)).as_jni(),
+                    bridge::int(i32::from(pos.x_norm)),
+                    bridge::int(i32::from(pos.y_norm)),
+                    bridge::int(pos.seq as i32),
+                ],
+            ),
+            // Automatic mouse mode: flags (1 visible, 2 clipped, 4 composited), position, clip
+            // (inclusive, 0 without the clipped flag) and seq, normalized like the wire.
+            ControlEvent::CursorState(state) => {
+                let clip = state.clip.unwrap_or_default();
+                let flags = i32::from(state.visible)
+                    | if state.clip.is_some() { 2 } else { 0 }
+                    | if state.composited { 4 } else { 0 };
+                b.post(
+                    m.cursor_state,
+                    &[
+                        bridge::int(flags),
+                        bridge::int(i32::from(state.x_norm)),
+                        bridge::int(i32::from(state.y_norm)),
+                        bridge::int(i32::from(clip[0])),
+                        bridge::int(i32::from(clip[1])),
+                        bridge::int(i32::from(clip[2])),
+                        bridge::int(i32::from(clip[3])),
+                        bridge::int(state.seq as i32),
+                    ],
+                )
+            }
             ControlEvent::CursorShapeRejected(reason) => {
                 platform::warn(&format!("Dropping a cursor shape message: {reason}"));
+            }
+            // The session has already handed the model to the stream's FrameWarp; the renderers
+            // and the overlay read it from there.
+            ControlEvent::FrameWarpModel(model) => {
+                platform::info(&crate::frame_warp::model_line(&model));
             }
             ControlEvent::SteamHaptic(haptic) => {
                 self.bytes_callback(
@@ -431,6 +621,31 @@ impl Listener for Events {
                     "Clipboard sync: dropped a {bytes}-byte message that is not a clipboard frame"
                 ));
                 b.post(m.clipboard_sync_refused, &[bridge::int(2)]);
+            }
+            ControlEvent::QuickSuspend(state) => {
+                let (ints, since_ms) = extras::quick_suspend_args(&state);
+                let mut args: Vec<_> = ints.into_iter().map(bridge::int).collect();
+                args.push(bridge::long(since_ms));
+                b.post(m.quick_suspend, &args);
+            }
+            ControlEvent::StreamDvrState(state) => {
+                let (ints, longs) = extras::dvr_state_args(&state);
+                let mut args: Vec<_> = ints.into_iter().map(bridge::int).collect();
+                args.extend(longs.into_iter().map(bridge::long));
+                b.post(m.dvr_state, &args);
+            }
+            ControlEvent::StreamDvrClip(clip) => {
+                let (ints, bytes) = extras::dvr_clip_args(&clip);
+                let mut args: Vec<_> = ints.into_iter().map(bridge::int).collect();
+                args.push(bridge::long(bytes));
+                b.post(m.dvr_clip, &args);
+            }
+            // The curtain's rules run here (launch_curtain.rs); Java reads the result.
+            ControlEvent::LaunchCurtain(state) => crate::launch_curtain::heard(b, state),
+            ControlEvent::PartyAudio(state) => {
+                if let Some(bytes) = state.encode() {
+                    self.bytes_callback(m.party_audio, None, &bytes);
+                }
             }
             // The session reports terminations through connection_terminated.
             ControlEvent::Terminated { .. } => {}
@@ -629,5 +844,36 @@ mod tests {
             mixed,
             "the middle record is read without an extension, as Java reads it"
         );
+    }
+
+    #[test]
+    fn termination_gate_holds_early_error_until_publish_and_rejects_inactive_sessions() {
+        let mut gate = TerminationGate::new();
+        assert_eq!(gate.on_terminated(-100), None);
+        // Subsequent errors before publish do not overwrite the first held error.
+        assert_eq!(gate.on_terminated(-200), None);
+        assert_eq!(gate.publish(), Some(-100));
+        // Publishing a second time returns nothing; errors after publish pass through directly.
+        assert_eq!(gate.publish(), None);
+        assert_eq!(gate.on_terminated(-300), Some(-300));
+        // Without a published session in ENGINE, no session id is current (id 0 is never current).
+        assert!(!engine::is_current_session(0));
+        assert!(!engine::is_current_session(42));
+    }
+
+    #[test]
+    fn scratch_alloc_size_reuses_exact_for_haptics_and_grows_for_host_timing() {
+        // Exact mode: allocates initially, reuses when length matches, reallocates on size change.
+        assert_eq!(scratch_alloc_size(192, 0, false, true), Some(192));
+        assert_eq!(scratch_alloc_size(192, 192, true, true), None);
+        assert_eq!(scratch_alloc_size(384, 192, true, true), Some(384));
+        assert_eq!(scratch_alloc_size(192, 384, true, true), Some(192));
+
+        // Grow-only mode: reuses when capacity >= needed, grows by 1.5x when exceeded.
+        assert_eq!(scratch_alloc_size(40, 0, false, false), Some(40));
+        assert_eq!(scratch_alloc_size(24, 40, true, false), None);
+        assert_eq!(scratch_alloc_size(40, 40, true, false), None);
+        assert_eq!(scratch_alloc_size(44, 40, true, false), Some(60));
+        assert_eq!(scratch_alloc_size(200, 60, true, false), Some(200));
     }
 }

@@ -10,8 +10,9 @@ use serde_json::Value;
 use crate::stats::{known, Stats};
 use crate::trace::{Args, Subject};
 
-/// The highest bitrate a runtime request may ask for (`StreamConfiguration.MAX_BITRATE_KBPS`).
-pub const MAX_RUNTIME_KBPS: u32 = 2_000_000;
+/// The highest bitrate a runtime request may ask for for PyroWave (8 Gbps).
+/// Standard hardware codecs (H.264/HEVC/AV1) stay capped at [`crate::bitrate::MAX_BITRATE_KBPS`] (2 Gbps).
+pub const MAX_RUNTIME_KBPS: u32 = 8_000_000;
 
 /// Lowers PyroWave's bitrate on congestion or heat and raises it slowly after a healthy stretch.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,7 +97,7 @@ impl BitrateController {
             };
             self.congested_samples = self.congested_samples.saturating_add(1);
             if self.congested_samples >= 2 && since_change >= if congested { 3000 } else { 15000 } {
-                let target = floor.max(self.current_kbps * 85 / 100);
+                let target = floor.max((u64::from(self.current_kbps) * 85 / 100) as u32);
                 return (target < self.current_kbps && target > 0).then_some(target);
             }
         } else {
@@ -115,7 +116,7 @@ impl BitrateController {
                 Some(since) => {
                     if now_ms.saturating_sub(since) >= 20_000 && since_change >= 20_000 {
                         let step = 250.max(self.current_kbps / 50);
-                        let target = self.ceiling_kbps.min(self.current_kbps + step);
+                        let target = self.ceiling_kbps.min(self.current_kbps.saturating_add(step));
                         return (target > self.current_kbps).then_some(target);
                     }
                 }
@@ -148,12 +149,11 @@ impl BitrateController {
     }
 }
 
-/// The lowest bitrate PyroWave still holds together at, in Kbps: the host's severe-detail-loss
-/// floor (`pyrowave::minimum_kbps` in rust/core/src/pyrowave.rs), 2.5 bits per pixel per frame
-/// below 1080 lines and 1.5 from 1080 up, the same for SDR and HDR, 4:2:0 and 4:4:4 (measured on
-/// representative pictures, rust/PERFORMANCE.md). The host lowers PyroWave no further and warns
-/// below it. PyroWave is intra-only, so below this every frame visibly falls apart instead of
-/// just softening.
+/// The level where the project's test scenes kept detail, in Kbps: the host's
+/// `pyrowave::minimum_kbps` (rust/core/src/pyrowave.rs), 2.5 bits per pixel per frame below 1080
+/// lines and 1.5 from 1080 up, the same for SDR and HDR, 4:2:0 and 4:4:4 (measured on
+/// representative pictures, rust/PERFORMANCE.md). The host lowers a PyroWave stream no further and
+/// warns below it; text and textures may lose detail there.
 pub fn minimum_kbps(width: u32, height: u32, fps: u32) -> u32 {
     bitrate_kbps(width, height, fps, if height < 1080 { 25 } else { 15 })
 }
@@ -196,8 +196,52 @@ pub fn start_kbps(
     if automatic {
         default_kbps(width, height, fps, link_mbps)
     } else {
-        configured
+        configured.min(MAX_RUNTIME_KBPS)
     }
+}
+
+/// A link that cannot carry the PyroWave rate its mode asks for: what the player is told before
+/// the stream starts, without blocking it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkNotice {
+    /// What the stream asks for: its chosen bitrate or the automatic default, raised to the mode's
+    /// floor, so the words name the rate the link really has to carry.
+    pub asked_kbps: u32,
+    /// The mode's test-scene detail level.
+    pub minimum_kbps: u32,
+    /// What the link may carry: 90% of a known wired link, or
+    /// [`UNKNOWN_LINK_DEFAULT_CAP_KBPS`] when it is unknown (a wireless or unspecified route).
+    pub cap_kbps: u32,
+}
+
+/// The notice for a PyroWave stream on a link that cannot carry it, or `None` when it can. Call this
+/// only for a stream that will use PyroWave. `link_mbps` is this device's wired link toward the
+/// host, 0 when it is unknown (a wireless route, a VPN or a port that reports nothing): such a link
+/// is assumed to carry [`UNKNOWN_LINK_DEFAULT_CAP_KBPS`]. The stream still starts; lowering the
+/// resolution or frame rate, or HEVC/AV1, is the player's choice.
+pub fn link_notice(
+    width: u32,
+    height: u32,
+    fps: u32,
+    link_mbps: u32,
+    configured_kbps: u32,
+) -> Option<LinkNotice> {
+    let cap_kbps = if link_mbps > 0 {
+        link_mbps.saturating_mul(900)
+    } else {
+        UNKNOWN_LINK_DEFAULT_CAP_KBPS
+    };
+    let minimum_kbps = minimum_kbps(width, height, fps);
+    let start_kbps = if configured_kbps > 0 {
+        configured_kbps
+    } else {
+        default_kbps(width, height, fps, link_mbps)
+    };
+    (start_kbps > cap_kbps || minimum_kbps > cap_kbps).then_some(LinkNotice {
+        asked_kbps: start_kbps.max(minimum_kbps),
+        minimum_kbps,
+        cap_kbps,
+    })
 }
 
 // The host's arithmetic at a whole frame rate: tenths of a bit per pixel per frame, rounded up.
@@ -329,7 +373,7 @@ mod tests {
         assert_eq!(minimum_kbps(3840, 2160, u32::MAX), u32::MAX);
         assert!(minimum_kbps(3840, 2160, 1_000_000) > MAX_RUNTIME_KBPS);
         assert_eq!(default_kbps(3840, 2160, u32::MAX, 0), MAX_RUNTIME_KBPS);
-        assert_eq!(default_kbps(3840, 2160, 120, u32::MAX), MAX_RUNTIME_KBPS);
+        assert_eq!(default_kbps(3840, 2160, 360, u32::MAX), MAX_RUNTIME_KBPS);
         assert_eq!(start_kbps(20_000, true, 3840, 2160, u32::MAX, 0), MAX_RUNTIME_KBPS);
     }
 
@@ -364,8 +408,12 @@ mod tests {
         assert_eq!(default_kbps(3840, 2160, 60, 1000), 900_000);
         assert_eq!(default_kbps(1920, 1080, 60, 300), 270_000);
         assert_eq!(default_kbps(1920, 1080, 60, 100), 186_624);
-        assert_eq!(default_kbps(3840, 2160, 120, 10_000), MAX_RUNTIME_KBPS);
-        // 10G at 4K60 gets the full clean target, 1G at 1440p120 about 900 Mbps.
+        // 10G at 4K120 (3.185 Gbps), 1440p240 (2.831 Gbps), and 4K240 (6.37 Gbps) get their full
+        // clean targets within the 8 Gbps PyroWave ceiling; 4K60 gets 1.59 Gbps, 1G 1440p120 900 Mbps.
+        assert_eq!(default_kbps(3840, 2160, 120, 10_000), 3_185_050);
+        assert_eq!(default_kbps(2560, 1440, 240, 10_000), 2_831_156);
+        assert_eq!(default_kbps(3840, 2160, 240, 10_000), 6_370_100);
+        assert_eq!(default_kbps(3840, 2160, 360, 10_000), MAX_RUNTIME_KBPS);
         assert_eq!(default_kbps(3840, 2160, 60, 10_000), 1_592_525);
         assert_eq!(default_kbps(2560, 1440, 120, 1000), 900_000);
     }
@@ -387,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_cannot_carry_the_mode_is_named_before_the_stream_starts() {
+        // 4K120's floor alone is above the 900 Mbps an unknown (wireless) route is assumed to
+        // carry: the automatic start does not fit, and lowering the bitrate cannot help.
+        let notice = link_notice(3840, 2160, 120, 0, 0).expect("4K120 on an unknown link");
+        assert_eq!((notice.asked_kbps, notice.minimum_kbps, notice.cap_kbps), (1_492_992, 1_492_992, 900_000));
+        // 4K60 and 1440p120 start at the cap and fit; 1080p120 is under it.
+        assert_eq!(link_notice(3840, 2160, 60, 0, 0), None);
+        assert_eq!(link_notice(2560, 1440, 120, 0, 0), None);
+        assert_eq!(link_notice(1920, 1080, 120, 0, 0), None);
+        // A chosen rate above the link is named even where the floor fits, and the message names
+        // the floor when the floor is what cannot fit.
+        let chosen = link_notice(1920, 1080, 60, 0, 1_500_000).expect("a chosen 1.5 Gbps");
+        assert_eq!(chosen.asked_kbps, 1_500_000);
+        let floor = link_notice(3840, 2160, 120, 0, 800_000).expect("a chosen 800 Mbps");
+        assert_eq!(floor.asked_kbps, 1_492_992, "the floor is what this mode needs");
+        assert_eq!(floor.cap_kbps, 900_000);
+        // A known wired link uses 90% of it: 2.5 GbE carries 4K120, gigabit and 100 Mbps do not
+        // carry what their modes start at.
+        assert_eq!(link_notice(3840, 2160, 120, 2_500, 0), None);
+        assert_eq!(link_notice(3840, 2160, 120, 1_000, 0).map(|n| n.cap_kbps), Some(900_000));
+        assert_eq!(link_notice(1920, 1080, 60, 100, 0).map(|n| n.cap_kbps), Some(90_000));
+    }
+
+    #[test]
     fn a_tick_with_nothing_measured_never_raises_the_rate() {
         let mut controller = BitrateController::new(20_000, 10_000, 60, 0);
         assert!((1..=60).all(|second| controller.sample(&tick(second)).is_none()));
@@ -399,5 +471,28 @@ mod tests {
         };
         let raised = (61..=120).find_map(|second| controller.sample(&healthy(second)));
         assert!(raised.is_some_and(|kbps| kbps > 10_000), "{raised:?}");
+    }
+
+    #[test]
+    fn high_bitrate_controller_operates_at_5_to_8_gbps_without_overflow() {
+        let mut controller = BitrateController::new(8_000_000, 8_000_000, 240, 0);
+        // Two congested samples past 3 s cooldown cut by 15% without u32 multiplication overflow.
+        assert_eq!(controller.sample(&Stats { loss_percent: Some(5.0), ..tick(2) }), None);
+        let cut = controller
+            .sample(&Stats { loss_percent: Some(5.0), ..tick(3) })
+            .expect("8 Gbps cut");
+        assert_eq!(cut, 6_800_000);
+        controller.applied(cut, cut, 3_000);
+
+        // 20 healthy seconds step back up by 2% cleanly.
+        let healthy = |second| Stats {
+            loss_percent: Some(0.0),
+            queue_ms: Some(0.0),
+            decode_ms: Some(1.0),
+            jitter_ms: Some(0.5),
+            ..tick(second)
+        };
+        let raised = (4..=30).find_map(|second| controller.sample(&healthy(second)));
+        assert_eq!(raised, Some(6_800_000 + 6_800_000 / 50));
     }
 }

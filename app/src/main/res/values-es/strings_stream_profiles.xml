@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">Perfiles</string>
     <string name="profiles_subtitle">Perfil</string>
-    <string name="profiles_summary_none">Ninguno: las transmisiones usan los ajustes principales</string>
+    <string name="profiles_summary_none">Ninguno (usando ajustes principales)</string>
     <string name="profiles_summary_in_use">En uso: %1$s</string>
     <string name="profiles_summary_auto">Se elige según la red al iniciar la transmisión</string>
     <string name="profiles_section_list">Tus perfiles</string>
@@ -61,13 +61,13 @@
     <string name="profiles_location_continue">Continuar</string>
     <string name="profiles_location_denied">Sin acceso a la ubicación: todas las Wi-Fi cuentan como otra Wi-Fi. Puedes permitirlo más tarde en los ajustes de aplicaciones de Android.</string>
     <string name="profiles_wifi_unreadable">No se puede leer el nombre de la Wi-Fi. Comprueba que este dispositivo esté conectado a una Wi-Fi y que la ubicación esté activada, o escribe el nombre.</string>
-    <string name="profiles_order">Al iniciar una transmisión, cada valor viene del primero de estos que lo fije: este juego, este PC, el perfil y, por último, los ajustes principales. Con datos móviles, Tasa de bits con datos móviles limita después la tasa de bits. Los cambios nunca se aplican a una transmisión en curso.</string>
+    <string name="profiles_order">Los ajustes se aplican en orden: juego, PC, perfil y luego ajustes principales. En datos móviles, Límite de tasa de bits en datos móviles limita la tasa de bits. Los cambios se aplican en la próxima transmisión.</string>
     <string name="profiles_order_no_mobile">Al iniciar una transmisión, cada valor viene del primero de estos que lo fije: este juego, este PC, el perfil y, por último, los ajustes principales. Los cambios nunca se aplican a una transmisión en curso.</string>
     <string name="profiles_privacy">Los nombres de las Wi-Fi de casa se quedan en este dispositivo y nunca se envían ni se registran.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Tasa de bits con datos móviles</string>
-    <string name="summary_mobile_bitrate">Limita la tasa de bits cuando una transmisión empieza con datos móviles o en una Wi-Fi que Android marca como de uso medido, como el punto de acceso de un teléfono. También limita los valores de perfiles, PCs y juegos. Desactivado usa la misma tasa de bits que en otras redes.</string>
+    <string name="title_mobile_bitrate">Límite de tasa de bits en datos móviles</string>
+    <string name="summary_mobile_bitrate">Tasa de bits máxima en datos móviles o puntos de acceso de uso medido para ahorrar datos. Desactivado usa tu tasa normal en todas las redes.</string>
     <string name="mobile_bitrate_off">Desactivado</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -97,7 +97,7 @@
     <string name="layers_from_pc">fijado para este PC</string>
     <string name="layers_from_game">fijado para este juego</string>
     <string name="layers_from_mobile_limit">límite de datos móviles</string>
-    <string name="layers_pacing_vrr">La frecuencia adaptativa está activada, así que la transmisión usa Mínima latencia.</string>
+    <string name="layers_pacing_vrr">La frecuencia de actualización variable está activada, así que la transmisión usa Mínima latencia.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Ajustes: %1$s</string>
@@ -119,7 +119,14 @@
     <string name="game_preset_smoothness">Fluidez</string>
     <string name="game_preset_smoothness_summary">Fija el frame pacing más suave, que retiene fotogramas y añade retraso, y desactiva la frecuencia adaptativa para este juego. La tasa de bits no cambia.</string>
     <string name="game_preset_quality">Calidad</string>
-    <string name="game_preset_quality_summary" formatted="false">Fija la tasa de bits en el 150 % de la del PC, o de los ajustes principales si el PC no tiene ninguna, hasta el límite del host. El frame pacing y la frecuencia adaptativa no cambian; con una conexión débil, los fotogramas más grandes pueden añadir retraso.</string>
+    <string name="game_preset_quality_summary" formatted="false">Fija la tasa de bits en el 150 % de la del PC, o de los ajustes principales si el PC no tiene ninguna, hasta el límite del PC. El frame pacing y la frecuencia adaptativa no cambian; con una conexión débil, los fotogramas más grandes pueden añadir retraso.</string>
     <string name="game_preset_custom">Personalizado</string>
     <string name="game_preset_custom_summary">Tus propios valores, ajustados abajo.</string>
+    <string name="profiles_screen">Perfil para esta pantalla</string>
+    <string name="profiles_screen_none">Ningún perfil para esta pantalla</string>
+    <string name="profiles_screen_summary">Nightjar está en %1$s. Un stream iniciado allí usa este perfil, por delante de la red y del perfil en uso.</string>
+    <string name="profiles_screen_built_in">Pantalla de este dispositivo</string>
+    <string name="profiles_marker_screen">Guardado para %1$s</string>
+    <string name="profiles_screen_forget">Olvidar pantalla</string>
+    <string name="layers_part_profile_screen">perfil %1$s, guardado para esta pantalla</string>
 </resources>

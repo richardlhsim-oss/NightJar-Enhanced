@@ -107,7 +107,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;outlin
 .tabs{display:flex;padding:var(--radius-tabInset);gap:0;height:100%}
 .tab{position:relative;flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border-radius:999px;color:var(--color-labelSecondary);font:600 12px/15px Figtree;min-width:0;z-index:1}
 .tab.on{color:var(--color-onSelected)}
-.tabs .pill{position:absolute;top:var(--radius-tabInset);bottom:var(--radius-tabInset);border-radius:999px;background:var(--tint-selected-fill);box-shadow:inset 0 1px 0 var(--tint-selected-rimTop),inset 0 0 0 1px rgba(255,211,138,.14),0 2px 10px rgba(0,0,0,.25);transition:left 200ms cubic-bezier(.3,1.25,.5,1),width 200ms cubic-bezier(.3,1.25,.5,1)}
+.tabs .pill{position:absolute;top:var(--radius-tabInset);bottom:var(--radius-tabInset);border-radius:999px;background:var(--tint-selected-fill);box-shadow:inset 0 0 0 1px var(--tint-selected-rimTop),0 2px 10px rgba(0,0,0,.25);transition:left 200ms cubic-bezier(.3,1.25,.5,1),width 200ms cubic-bezier(.3,1.25,.5,1)}
 .tab-h{flex-direction:row;gap:8px;padding:0 18px;font:600 15px/20px Figtree;flex:none}
 
 /* Rows */
@@ -122,7 +122,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;outlin
 /* Switch */
 .sw{position:relative;width:52px;height:32px;border-radius:999px;background:var(--tint-track-fill);flex:none}
 .sw::after{content:"";position:absolute;left:3px;top:3px;width:26px;height:26px;border-radius:50%;background:linear-gradient(180deg,#fff,#dfe0e8);box-shadow:0 2px 6px rgba(0,0,0,.4);transition:left 170ms cubic-bezier(.3,1.35,.5,1)}
-.sw.on{background:linear-gradient(180deg,var(--play-fillTop),var(--play-fillBottom));box-shadow:0 0 14px rgba(242,169,59,.35)}
+.sw.on{background:linear-gradient(180deg,var(--play-fillTop),var(--play-fillBottom));box-shadow:0 0 14px var(--play-glow)}
 .sw.on::after{left:23px}
 [data-hc="1"] .sw{background:#000;box-shadow:inset 0 0 0 2px var(--color-rim)}
 [data-hc="1"] .sw.on{background:var(--color-moon);box-shadow:none}

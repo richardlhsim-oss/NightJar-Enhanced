@@ -7,15 +7,30 @@
 // The renderer holds its slot mutex for every call, including the fence predicate.
 class PyroWaveSchedule {
 public:
-    static constexpr int SLOT_COUNT = 3;
+    static constexpr int SLOT_COUNT = 5;
     static constexpr int MAX_IN_FLIGHT = 2;
+    static constexpr int MAX_READY_FIFO = SLOT_COUNT - MAX_IN_FLIGHT;
+
+    explicit PyroWaveSchedule(bool fifoReady = false)
+        : maxReady_(fifoReady ? MAX_READY_FIFO : 1) {}
+
+    // Lowest-latency mode keeps single-slot replace-with-latest semantics (maxReady_ == 1).
+    // Paced modes enqueue completed frames into a bounded FIFO so normal paced holds do not
+    // silently discard intermediate frames before the presenter wakes up.
+    void setFifoReady(bool enabled) {
+        assert(readyCount_ == 0);
+        maxReady_ = enabled ? MAX_READY_FIFO : 1;
+    }
 
     template<class DrawFinished>
     int reserve(DrawFinished drawFinished) {
         if (inFlight_ >= MAX_IN_FLIGHT) return -1;
         for (int offset = 1; offset <= SLOT_COUNT; ++offset) {
             const int index = (lastReserved_ + offset) % SLOT_COUNT;
-            if (decoding_[index] || index == ready_ || index == drawing_ || !drawFinished(index)) continue;
+            if (decoding_[index] || isReady(index) || index == drawing_ || !drawFinished(index)) continue;
+            // The picture on screen stays for Frame Warp's redraws until a newer one is ready
+            if (index == held_ && readyCount_ == 0) continue;
+            if (index == held_) held_ = -1;
             decoding_[index] = true;
             ++inFlight_;
             lastReserved_ = index;
@@ -33,8 +48,11 @@ public:
         decoding_[index] = false;
         --inFlight_;
         if (!display) return -1;
-        const int replaced = ready_;
-        ready_ = index;
+        int replaced = -1;
+        if (readyCount_ >= maxReady_) {
+            replaced = popReady();
+        }
+        pushReady(index);
         return replaced;
     }
 
@@ -49,19 +67,18 @@ public:
 
     int beginPresent() {
         assert(drawing_ < 0);
-        if (drawing_ >= 0 || ready_ < 0) return -1;
-        drawing_ = ready_;
-        ready_ = -1;
+        if (drawing_ >= 0 || readyCount_ == 0) return -1;
+        drawing_ = popReady();
+        held_ = -1;
         return drawing_;
     }
 
-    // After the swapchain image becomes available, use the newest completed frame.
+    // After the swapchain image becomes available, advance to the next completed frame.
     // The caller records the returned old frame as dropped.
     int replaceDrawingWithReady() {
-        if (drawing_ < 0 || ready_ < 0) return -1;
+        if (drawing_ < 0 || readyCount_ == 0) return -1;
         const int replaced = drawing_;
-        drawing_ = ready_;
-        ready_ = -1;
+        drawing_ = popReady();
         return replaced;
     }
 
@@ -69,17 +86,60 @@ public:
     // renderer's draw fence to be signaled before returning the slot for another decode.
     void finishPresent() { drawing_ = -1; }
 
-    int ready() const { return ready_; }
+    // Frame Warp only: keeps the picture just shown, `index`, to draw again with a newer shift
+    // (beginRedraw()) until a newer picture is ready. reserve() takes it for a decode only then,
+    // and beginPresent() lets it go. Without hold() the schedule is as it was.
+    void hold(int index) {
+        if (index >= 0 && index < SLOT_COUNT && !decoding_[index] && !isReady(index)) held_ = index;
+    }
+
+    // The held picture to draw again, as drawing() until finishPresent(); -1 while a newer picture
+    // is ready, another draw is under way, or nothing is held.
+    int beginRedraw() {
+        if (drawing_ >= 0 || readyCount_ > 0 || held_ < 0 || decoding_[held_]) return -1;
+        drawing_ = held_;
+        return drawing_;
+    }
+
+    int ready() const { return readyCount_ > 0 ? readyQueue_[readyHead_] : -1; }
+    int readyCount() const { return readyCount_; }
+    bool fifoReady() const { return maxReady_ > 1; }
     int drawing() const { return drawing_; }
+    int held() const { return held_; }
     int inFlight() const { return inFlight_; }
     bool isDecoding(int index) const {
         return index >= 0 && index < SLOT_COUNT && decoding_[index];
     }
 
 private:
+    bool isReady(int index) const {
+        for (int i = 0; i < readyCount_; ++i) {
+            if (readyQueue_[(readyHead_ + i) % MAX_READY_FIFO] == index) return true;
+        }
+        return false;
+    }
+
+    int popReady() {
+        assert(readyCount_ > 0);
+        const int index = readyQueue_[readyHead_];
+        readyHead_ = (readyHead_ + 1) % MAX_READY_FIFO;
+        --readyCount_;
+        return index;
+    }
+
+    void pushReady(int index) {
+        assert(readyCount_ < MAX_READY_FIFO);
+        readyQueue_[(readyHead_ + readyCount_) % MAX_READY_FIFO] = index;
+        ++readyCount_;
+    }
+
     std::array<bool, SLOT_COUNT> decoding_{};
     int inFlight_ = 0;
-    int ready_ = -1;
+    std::array<int, MAX_READY_FIFO> readyQueue_{};
+    int readyHead_ = 0;
+    int readyCount_ = 0;
+    int maxReady_ = 1;
     int drawing_ = -1;
+    int held_ = -1;
     int lastReserved_ = SLOT_COUNT - 1;
 };

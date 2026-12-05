@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Кнопки контролера</string>
-    <string name="controller_mapping_summary">Перепризначення кнопок для кожної моделі контролера</string>
+    <string name="controller_mapping_title">Перепризначення кнопок</string>
+    <string name="controller_mapping_summary">Перепризначте кнопки й стіки або змініть тип контролера для ПК, коли ігри показують неправильні значки кнопок.</string>
     <string name="controller_mapping_intro">Торкніться «Призначити кнопку», потім натисніть кнопку контролера, яку потрібно перепризначити.\nЗміни застосуються до наступної трансляції.</string>
     <string name="controller_mapping_waiting">Підключіть контролер, потім торкніться «Призначити кнопку».</string>
     <string name="controller_mapping_unnamed">Контролер</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Підключати як</string>
     <string name="controller_connect_as_automatic">Автоматично</string>
     <string name="controller_connect_as_xbox_summary">Xbox (без датчиків руху й тачпада)</string>
-    <string name="pc_tap_to_pair">%1$s\nТоркніться, щоб сполучити</string>
+    <string name="controller_button_scan">Додаткова кнопка %1$s</string>
 </resources>

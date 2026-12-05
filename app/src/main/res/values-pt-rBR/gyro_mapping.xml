@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Ajustes › Controles › Mapeamento do giroscópio (GyroProfileEditor) -->
+    <string name="title_gyro_mapping">Mapeamento do giroscópio</string>
+    <string name="summary_gyro_mapping">Ajusta eixos e sensibilidade da mira por movimento por controle. Deixe em Padrão a menos que a mira vá para o lado errado ou pareça rápida ou lenta demais.</string>
+    <string name="gyro_mapping_device_row">%1$s: %2$s</string>
+    <string name="gyro_mapping_choice_title">Giroscópio de %1$s</string>
+    <string name="gyro_choice_standard">Padrão</string>
+    <string name="gyro_choice_flydigi">Flydigi Apex 4 e Vader 4 Pro (modo Switch)</string>
+    <string name="gyro_choice_custom">%1$s (personalizado)</string>
+    <string name="gyro_choice_new">Novo perfil personalizado…</string>
+    <string name="gyro_mapping_saved">Salvo. Vale a partir da próxima transmissão.</string>
+    <string name="gyro_profiles_title">Perfis personalizados</string>
+    <string name="gyro_profile_new">Novo perfil…</string>
+    <string name="gyro_profile_edit">Editar</string>
+    <string name="gyro_profile_duplicate">Duplicar</string>
+    <string name="gyro_profile_delete">Excluir</string>
+    <string name="gyro_profile_copy_name">Cópia de %1$s</string>
+    <string name="gyro_profile_delete_title">Excluir este perfil?</string>
+    <string name="gyro_profile_delete_message">Os controles que usam %1$s voltam para Padrão.</string>
+    <string name="gyro_profile_deleted">Perfil excluído</string>
+    <string name="gyro_profile_create_title">Novo perfil de giroscópio</string>
+    <string name="gyro_profile_edit_title">Editar perfil de giroscópio</string>
+    <string name="gyro_profile_help">Para cada direção que o jogo lê, escolha o eixo do controle que a comanda e o inverta se ela girar para o lado errado. Use cada eixo uma vez. As sensibilidades aceleram ou desaceleram a mira por movimento.</string>
+    <string name="gyro_profile_name">Nome do perfil</string>
+    <string name="gyro_profile_name_required">Digite um nome</string>
+    <string name="gyro_profile_axes_unique">Use X, Y e Z uma vez cada.</string>
+    <string name="gyro_profile_axis_x">Para cima e para baixo (X)</string>
+    <string name="gyro_profile_axis_y">Esquerda e direita (Y)</string>
+    <string name="gyro_profile_axis_z">Inclinação (Z)</string>
+    <string name="gyro_profile_source_axis">%1$s com %2$s</string>
+    <string name="gyro_profile_invert">Inverter</string>
+    <string name="gyro_profile_horizontal">Sensibilidade esquerda e direita</string>
+    <string name="gyro_profile_vertical">Sensibilidade para cima e para baixo</string>
+    <string name="gyro_profile_saved">Perfil salvo. Vale a partir da próxima transmissão.</string>
+
+    <!-- Ajustes › Avançado › Diagnóstico › Mostrar leituras de movimento (GyroDiagnosticOverlay) -->
+    <string name="title_show_gyro_diagnostics">Mostrar leituras de movimento</string>
+    <string name="summary_show_gyro_diagnostics">Sobrepõe leituras ao vivo do giroscópio do controle com gravação CSV no canto superior esquerdo. Ative apenas ao diagnosticar a mira por movimento.</string>
+    <string name="gyro_diag_title">Leituras de movimento</string>
+    <string name="gyro_diag_waiting">Aguardando o movimento do controle…</string>
+    <string name="gyro_diag_record">Gravar</string>
+    <string name="gyro_diag_stop">Parar</string>
+    <string name="gyro_diag_recording">Gravando</string>
+    <string name="gyro_diag_mapping_settings">Mapeamento: configurações</string>
+    <string name="gyro_diag_mapping_flydigi">Mapeamento: Flydigi</string>
+    <string name="gyro_diag_identify">Controles</string>
+    <string name="gyro_diag_devices">Controles conectados</string>
+    <string name="gyro_diag_share">Compartilhar CSV</string>
+    <string name="gyro_diag_share_title">Compartilhar leituras de movimento</string>
+    <string name="gyro_diag_hide">Ocultar</string>
+    <string name="gyro_diag_show">Mostrar</string>
+    <string name="gyro_diag_cap_reached">Gravação interrompida em %1$d linhas.</string>
+</resources>

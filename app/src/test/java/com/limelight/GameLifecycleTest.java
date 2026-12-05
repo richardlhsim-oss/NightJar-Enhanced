@@ -251,7 +251,7 @@ public class GameLifecycleTest {
             assertEquals(0, (long) ReflectionHelpers.getField(activity, "adaptiveBitrateRetryAt"));
             com.limelight.nvstream.AdaptiveBitrateController controller = ReflectionHelpers.getField(activity, "adaptiveBitrate");
             assertNotSame(waiting, controller);
-            assertEquals(45000, (int) ReflectionHelpers.getField(controller, "ceilingKbps"));
+            assertEquals(45000, controller.ceilingKbps());
             assertEquals(2, connection.reads);
             assertEquals(1, connection.writes);
             assertEquals(45000, connection.lastWrite);
@@ -280,9 +280,9 @@ public class GameLifecycleTest {
         awaitBitrateRequest(activity);
         com.limelight.nvstream.AdaptiveBitrateController controller = ReflectionHelpers.getField(activity, "adaptiveBitrate");
         // No minimum or maximum any more: the bitrate the stream started at is the ceiling, the floor the built-in one.
-        assertEquals(38988, (int) ReflectionHelpers.getField(controller, "ceilingKbps"));
+        assertEquals(38988, controller.ceilingKbps());
         assertEquals(com.limelight.nvstream.AdaptiveBitrateController.DEFAULT_FLOOR_KBPS,
-                (int) ReflectionHelpers.getField(controller, "floorKbps"));
+                controller.floorKbps());
     }
 
     @Test
@@ -308,28 +308,28 @@ public class GameLifecycleTest {
             ReflectionHelpers.setField(activity, "streamFps", 60);
             ReflectionHelpers.setField(activity, "conn", connection);
             ReflectionHelpers.setField(activity, "connected", true);
-            String store = pyroWave ? "PyroWaveBitrate" : "AdaptiveBitrate";
             android.preference.PreferenceManager.getDefaultSharedPreferences(activity).edit()
-                    .putBoolean("checkbox_auto_bitrate", true).commit();
-            // The Settings switch is the default; the menu's toggle then chooses for this PC alone.
-            assertTrue(AutoBitrateChoice.isOn(activity, store, "pc"));
+                    .putString(com.limelight.preferences.AutoBitrateChoice.SETTINGS_KEY, com.limelight.preferences.AutoBitrateChoice.SOONER).commit();
+            // The Settings value is the default; the menu's toggle then chooses for this PC alone, for every codec.
+            assertTrue(AutoBitrateChoice.isOn(activity, "pc"));
             try {
                 ReflectionHelpers.callInstanceMethod(activity.adaptation, "setAdaptiveBitrateEnabled",
                         ReflectionHelpers.ClassParameter.from(boolean.class, false),
                         ReflectionHelpers.ClassParameter.from(boolean.class, true));
-                assertFalse(AutoBitrateChoice.isOn(activity, store, "pc"));
-                assertTrue(AutoBitrateChoice.isOn(activity, store, "other"));
+                assertFalse(AutoBitrateChoice.isOn(activity, "pc"));
+                assertEquals(com.limelight.preferences.AutoBitrateChoice.PC, AutoBitrateChoice.forPc(activity, "pc"));
+                assertTrue(AutoBitrateChoice.isOn(activity, "other"));
                 ReflectionHelpers.callInstanceMethod(activity.adaptation, "setAdaptiveBitrateEnabled",
                         ReflectionHelpers.ClassParameter.from(boolean.class, true),
                         ReflectionHelpers.ClassParameter.from(boolean.class, true));
                 awaitBitrateRequest(activity);
-                assertTrue(AutoBitrateChoice.isOn(activity, store, "pc"));
+                assertTrue(AutoBitrateChoice.isOn(activity, "pc"));
             } finally {
                 ReflectionHelpers.callInstanceMethod(activity.adaptation, "setAdaptiveBitrateEnabled",
                         ReflectionHelpers.ClassParameter.from(boolean.class, false),
                         ReflectionHelpers.ClassParameter.from(boolean.class, false));
                 android.preference.PreferenceManager.getDefaultSharedPreferences(activity).edit().clear().commit();
-                activity.getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear().commit();
+                activity.getSharedPreferences(com.limelight.preferences.AutoBitrateChoice.PC_STORE, Context.MODE_PRIVATE).edit().clear().commit();
             }
         }
     }
@@ -357,28 +357,25 @@ public class GameLifecycleTest {
             ReflectionHelpers.setField(activity, "app", new com.limelight.nvstream.http.NvApp());
             ReflectionHelpers.setField(activity, "conn", connection);
             ReflectionHelpers.setField(activity, "decoderRenderer", renderer);
-            String store = pyroWave ? "PyroWaveBitrate" : "AdaptiveBitrate";
-            String other = pyroWave ? "AdaptiveBitrate" : "PyroWaveBitrate";
+            android.content.SharedPreferences own =
+                    activity.getSharedPreferences(com.limelight.preferences.AutoBitrateChoice.PC_STORE, Context.MODE_PRIVATE);
             android.content.SharedPreferences settings =
                     android.preference.PreferenceManager.getDefaultSharedPreferences(activity);
             try {
                 assertFalse("off by default", activity.adaptation.autoBitrateAtStart());
-                settings.edit().putBoolean("checkbox_auto_bitrate", true).commit();
-                assertTrue("the switch is the default", activity.adaptation.autoBitrateAtStart());
-                // This PC chose off in the stream menu.
-                activity.getSharedPreferences(store, Context.MODE_PRIVATE).edit().putBoolean("pc", false).commit();
+                settings.edit().putString(com.limelight.preferences.AutoBitrateChoice.SETTINGS_KEY, com.limelight.preferences.AutoBitrateChoice.SOONER).commit();
+                assertTrue("the Settings value is the default", activity.adaptation.autoBitrateAtStart());
+                // This PC chose The PC decides in the stream menu.
+                own.edit().putString("pc", com.limelight.preferences.AutoBitrateChoice.PC).commit();
                 assertFalse("the PC's own choice wins", activity.adaptation.autoBitrateAtStart());
-                // Only the store of the stream's codec counts.
-                activity.getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear().commit();
-                activity.getSharedPreferences(other, Context.MODE_PRIVATE).edit().putBoolean("pc", false).commit();
+                own.edit().clear().commit();
                 assertTrue(activity.adaptation.autoBitrateAtStart());
                 // A host without runtime bitrate support never starts it.
                 details.encoderBitrateSupported = false;
                 assertFalse(activity.adaptation.autoBitrateAtStart());
             } finally {
                 settings.edit().clear().commit();
-                activity.getSharedPreferences("AdaptiveBitrate", Context.MODE_PRIVATE).edit().clear().commit();
-                activity.getSharedPreferences("PyroWaveBitrate", Context.MODE_PRIVATE).edit().clear().commit();
+                own.edit().clear().commit();
             }
         }
     }
@@ -407,7 +404,7 @@ public class GameLifecycleTest {
                 new com.limelight.nvstream.AdaptiveBitrateController(20000, 20000, 60, 0));
         android.content.SharedPreferences settings =
                 android.preference.PreferenceManager.getDefaultSharedPreferences(activity);
-        settings.edit().putBoolean("checkbox_auto_bitrate", true).commit();
+        settings.edit().putString(com.limelight.preferences.AutoBitrateChoice.SETTINGS_KEY, com.limelight.preferences.AutoBitrateChoice.SOONER).commit();
         ReflectionHelpers.callInstanceMethod(activity.adaptation, "showBitrateDialog");
         androidx.appcompat.app.AlertDialog dialog = ReflectionHelpers.getField(activity, "streamMenu");
         try {
@@ -429,7 +426,7 @@ public class GameLifecycleTest {
             awaitBitrateRequest(activity);
             assertEquals(30000, connection.lastWrite);
             assertNull("automatic bitrate stops for this session", ReflectionHelpers.getField(activity, "adaptiveBitrate"));
-            assertTrue("the choice stays on", AutoBitrateChoice.isOn(activity, "AdaptiveBitrate", "pc"));
+            assertTrue("the choice stays on", AutoBitrateChoice.isOn(activity, "pc"));
         } finally {
             dialog.dismiss();
             settings.edit().clear().commit();
@@ -507,6 +504,42 @@ public class GameLifecycleTest {
         assertEquals(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER, activity.getRequestedOrientation());
     }
 
+    /**
+     * On a squarish phone a custom size keeps the shape it was asked in, as before, although it no longer follows the
+     * screen during the stream; a preset may turn with the phone.
+     */
+    @Test
+    @Config(qualifiers = "w520dp-h480dp-land-mdpi", shadows = PcViewLifecycleTest.NoNativeMoonBridge.class,
+            instrumentedPackages = "com.limelight.nvstream.jni")
+    public void onASquarishScreenACustomSizeKeepsItsShape() {
+        Context context = org.robolectric.RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(context);
+        String[][] cases = {{"1600x900", "" + android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE},
+                {"900x1200", "" + android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT},
+                {"1280x720", "" + android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER}};
+        try {
+            for (String[] stream : cases) {
+                prefs.edit().putInt(preferenceKey("PREFS_VERSION_PREF_STRING"),
+                                ReflectionHelpers.getStaticField(PreferenceConfiguration.class, "PROFILE_NATIVE_VERSION"))
+                        .putString(preferenceKey("RESOLUTION_PREF_STRING"), stream[0])
+                        .putBoolean(preferenceKey("RESOLUTION_FOLLOWS_SCREEN_PREF_STRING"), false)
+                        .putBoolean(preferenceKey("ONSCREEN_CONTROLLER_PREF_STRING"), false).commit();
+                Intent intent = new Intent(context, Game.class).putExtra(Game.EXTRA_HOST, "192.0.2.1")
+                        .putExtra(Game.EXTRA_UNIQUEID, "device").putExtra(Game.EXTRA_APP_ID, 11);
+                Game activity = Robolectric.buildActivity(Game.class, intent).create().get();
+                assertFalse(stream[0], ReflectionHelpers.<Boolean>getField(activity, "nativeResolutionStream"));
+                assertEquals(stream[0], Integer.parseInt(stream[1]), activity.getRequestedOrientation());
+                activity.finish();
+            }
+        } finally {
+            prefs.edit().clear().commit();
+        }
+    }
+
+    private static String preferenceKey(String constant) {
+        return ReflectionHelpers.getStaticField(PreferenceConfiguration.class, constant);
+    }
+
     @Test
     public void offUsesStreamSizedCompositorBuffersWithoutLosingLetterboxing() {
         Game activity = Robolectric.buildActivity(Game.class).get();
@@ -554,6 +587,8 @@ public class GameLifecycleTest {
             assertNotNull(launched);
             assertEquals("192.0.2.2", launched.getStringExtra(Game.EXTRA_HOST));
             assertEquals(42, launched.getIntExtra(Game.EXTRA_APP_ID, 0));
+            assertEquals("full screen keeps finishing first into a task of its own", 0,
+                    launched.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TASK);
             assertTrue(controller.get().isFinishing());
         } finally {
             controller.destroy();
@@ -561,21 +596,35 @@ public class GameLifecycleTest {
     }
 
     @Test
-    public void rootKeyboardCallbacksUseTheMainThread() throws Exception {
-        Game activity = Robolectric.buildActivity(Game.class).get();
-        AtomicReference<Thread> callbackThread = new AtomicReference<>();
-        ReflectionHelpers.setField(activity, "keyboardTranslator", new KeyboardTranslator() {
-            @Override public short translate(int keycode, int deviceId) {
-                callbackThread.set(Thread.currentThread());
-                return 0;
-            }
-        });
-        Thread inputThread = new Thread(() -> activity.keyboardEvent(true, (short) 29));
-        inputThread.start();
-        inputThread.join(2000);
-        assertFalse(inputThread.isAlive());
-        org.robolectric.shadows.ShadowLooper.idleMainLooper();
-        assertSame(Looper.getMainLooper().getThread(), callbackThread.get());
+    public void inSplitScreenANewLaunchReplacesAStreamAloneInItsTaskInThatTask() {
+        ActivityController<Game> controller = Robolectric.buildActivity(Game.class).create();
+        org.robolectric.Shadows.shadowOf(controller.get()).setIsTaskRoot(true);
+        org.robolectric.Shadows.shadowOf(controller.get()).setInMultiWindowMode(true);
+        Intent nextStream = new Intent(controller.get(), Game.class).putExtra(Game.EXTRA_APP_ID, 42);
+        try {
+            controller.newIntent(nextStream);
+            Intent launched = org.robolectric.Shadows.shadowOf(controller.get()).getNextStartedActivity();
+            assertEquals(42, launched.getIntExtra(Game.EXTRA_APP_ID, 0));
+            int inPlace = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK;
+            assertEquals(inPlace, launched.getFlags() & inPlace);
+            assertTrue(controller.get().isFinishing());
+        } finally {
+            controller.destroy();
+        }
+    }
+
+    @Test
+    public void aStreamStartedInPlaceKeepsNoClearTaskForTheStartsItMakes() {
+        Intent start = new Intent(org.robolectric.RuntimeEnvironment.getApplication(), Game.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        ActivityController<Game> controller = Robolectric.buildActivity(Game.class, start).create();
+        try {
+            int flags = controller.get().getIntent().getFlags();
+            assertEquals(0, flags & Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK, flags & Intent.FLAG_ACTIVITY_NEW_TASK);
+        } finally {
+            controller.destroy();
+        }
     }
 
     @Test

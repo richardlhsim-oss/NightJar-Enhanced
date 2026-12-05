@@ -30,11 +30,11 @@
     <string name="files_no_upload_permission">Este dispositivo não pode enviar arquivos a este PC. No PC, abra a página “Devices” da interface web e permita “Upload files” para ele.</string>
     <string name="files_no_download_permission">Este dispositivo não pode baixar os arquivos deste PC. No PC, abra a página “Devices” da interface web e permita “Download files” para ele.</string>
     <string name="files_off">A transferência de arquivos está desativada neste PC. Ative-a na interface web do PC, em “File transfer”.</string>
-    <string name="files_unavailable">O host deste PC não tem transferência de arquivos.</string>
+    <string name="files_unavailable">O app de transmissão deste PC não tem transferência de arquivos.</string>
     <string name="files_no_library">Esta versão do Nightjar não pode transferir arquivos.</string>
     <string name="files_offline">O PC não está online.</string>
     <string name="files_pick_pc">Enviar para qual PC?</string>
-    <string name="files_no_pc">Nenhum PC pareado está online. Primeiro acorde ou pareie um na lista de PCs.</string>
+    <string name="files_no_pc">Nenhum PC pareado está online. Primeiro desperte um com “Despertar” ou pareie um na lista de PCs.</string>
     <string name="files_waiting_to_send">Arquivos aguardando envio: %1$d. Eles vão assim que este dispositivo puder enviar arquivos.</string>
     <plurals name="files_share_refused">
         <item quantity="one">%1$d item compartilhado não foi enviado: só arquivos de outro app podem ser enviados.</item>
@@ -56,4 +56,7 @@
     <string name="files_problem_host">O PC respondeu com um erro.</string>
     <string name="files_save_lost">O download se perdeu enquanto a caixa de salvar estava aberta, então nada foi salvo. Toque em Baixar de novo.</string>
     <string name="files_partial_left">Não foi possível excluir um download incompleto: %1$s ainda está onde você o salvou e não é o arquivo completo. Exclua-o lá.</string>
+    <string name="files_running">Transferências de arquivos em andamento: %1$d</string>
+    <string name="files_busy_other_pc">Ainda há arquivos sendo transferidos com outro PC. Aguarde ou cancele-os na página Arquivos desse PC e tente novamente.</string>
+    <string name="files_failed">Transferências de arquivos com falha: %1$d</string>
 </resources>

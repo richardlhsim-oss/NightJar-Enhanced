@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">프로필</string>
     <string name="profiles_subtitle">프로필</string>
-    <string name="profiles_summary_none">없음: 스트림에 기본 설정 사용</string>
+    <string name="profiles_summary_none">없음 (기본 설정 사용)</string>
     <string name="profiles_summary_in_use">사용 중: %1$s</string>
     <string name="profiles_summary_auto">스트림 시작 시 네트워크에 따라 선택</string>
     <string name="profiles_section_list">내 프로필</string>
@@ -60,13 +60,13 @@
     <string name="profiles_location_continue">계속</string>
     <string name="profiles_location_denied">위치 권한이 없어 모든 Wi-Fi가 기타 Wi-Fi로 간주됩니다. 나중에 Android 앱 설정에서 허용할 수 있습니다.</string>
     <string name="profiles_wifi_unreadable">Wi-Fi 이름을 읽을 수 없습니다. 이 기기가 Wi-Fi에 연결되어 있고 위치가 켜져 있는지 확인하거나 이름을 직접 입력하세요.</string>
-    <string name="profiles_order">스트림이 시작될 때 각 값은 이 게임, 이 PC, 프로필, 기본 설정 순으로 처음 설정된 곳에서 가져옵니다. 모바일 데이터에서는 이후 “모바일 데이터 비트레이트”가 비트레이트를 제한합니다. 변경 사항은 이미 실행 중인 스트림에는 적용되지 않습니다.</string>
+    <string name="profiles_order">설정은 게임, PC, 프로필, 기본 설정 순서로 적용됩니다. 모바일 데이터에서는 ‘모바일 데이터 비트레이트 상한’이 비트레이트를 제한합니다. 변경 사항은 다음 스트림부터 적용됩니다.</string>
     <string name="profiles_order_no_mobile">스트림이 시작될 때 각 값은 이 게임, 이 PC, 프로필, 기본 설정 순으로 처음 설정된 곳에서 가져옵니다. 변경 사항은 이미 실행 중인 스트림에는 적용되지 않습니다.</string>
     <string name="profiles_privacy">집 Wi-Fi 이름은 이 기기에만 저장되며 전송되거나 기록되지 않습니다.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">모바일 데이터 비트레이트</string>
-    <string name="summary_mobile_bitrate">모바일 데이터 또는 휴대전화 핫스팟처럼 Android가 데이터 사용량 제한 네트워크로 표시한 Wi-Fi에서 스트림을 시작할 때 비트레이트를 제한합니다. 프로필, PC, 게임 값도 모두 이 한도를 넘지 않습니다. 사용 안함으로 두면 다른 네트워크와 같은 비트레이트를 사용합니다.</string>
+    <string name="title_mobile_bitrate">모바일 데이터 비트레이트 상한</string>
+    <string name="summary_mobile_bitrate">모바일 데이터나 데이터 제한 핫스팟에서 데이터를 절약하기 위한 최대 비트레이트입니다. 끄면 모든 네트워크에서 기본 비트레이트를 사용합니다.</string>
     <string name="mobile_bitrate_off">사용 안함</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -95,7 +95,7 @@
     <string name="layers_from_pc">이 PC에 설정됨</string>
     <string name="layers_from_game">이 게임에 설정됨</string>
     <string name="layers_from_mobile_limit">모바일 데이터 한도</string>
-    <string name="layers_pacing_vrr">적응형 주사율이 켜져 있어 스트림에 최저 지연 시간을 사용합니다.</string>
+    <string name="layers_pacing_vrr">가변 주사율이 켜져 있어 스트림에 최저 지연 시간을 사용합니다.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">설정: %1$s</string>
@@ -117,7 +117,14 @@
     <string name="game_preset_smoothness">부드러움</string>
     <string name="game_preset_smoothness_summary">프레임을 붙잡아 지연이 늘어나는 가장 부드러운 프레임 페이싱으로 설정하고, 이 게임의 적응형 주사율을 끕니다. 비트레이트는 바뀌지 않습니다.</string>
     <string name="game_preset_quality">화질</string>
-    <string name="game_preset_quality_summary" formatted="false">비트레이트를 PC의 값(PC에 값이 없으면 기본 설정의 값)의 150%로 설정합니다. 호스트 한도까지입니다. 프레임 페이싱과 적응형 주사율은 바뀌지 않으며, 연결이 약하면 커진 프레임 때문에 지연이 늘 수 있습니다.</string>
+    <string name="game_preset_quality_summary" formatted="false">비트레이트를 PC의 값(PC에 값이 없으면 기본 설정의 값)의 150%로 설정합니다. PC 한도까지입니다. 프레임 페이싱과 적응형 주사율은 바뀌지 않으며, 연결이 약하면 커진 프레임 때문에 지연이 늘 수 있습니다.</string>
     <string name="game_preset_custom">사용자 지정</string>
     <string name="game_preset_custom_summary">아래에서 직접 설정한 값입니다.</string>
+    <string name="profiles_screen">이 화면의 프로필</string>
+    <string name="profiles_screen_none">이 화면용 프로필 없음</string>
+    <string name="profiles_screen_summary">Nightjar가 %1$s에 있습니다. 여기서 시작한 스트림은 네트워크와 사용 중인 프로필보다 우선하여 이 프로필을 사용합니다.</string>
+    <string name="profiles_screen_built_in">이 기기의 화면</string>
+    <string name="profiles_marker_screen">%1$s용</string>
+    <string name="profiles_screen_forget">화면 지정 해제</string>
+    <string name="layers_part_profile_screen">프로필 %1$s(이 화면용)</string>
 </resources>

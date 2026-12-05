@@ -1,0 +1,2 @@
+• AV1 Dolby Vision on Android. Passes the AV1 codec configuration record alongside Dolby Vision metadata when opening Profile 10.1 decoders so AV1 Dolby Vision initializes cleanly on devices like Lenovo Y700 (nightjar#249).
+• Steam Controller (2026) keeps working after closing Nightjar. Restores default settings, lizard mode, and the firmware watchdog on exit over USB/puck and Bluetooth LE so it stays responsive in Android UI and Samsung DeX (nightjar#261).

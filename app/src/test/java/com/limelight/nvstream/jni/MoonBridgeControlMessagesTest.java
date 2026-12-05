@@ -28,8 +28,11 @@ public class MoonBridgeControlMessagesTest {
         java.put("CONTROL_MESSAGE_PIPELINE_RATES", MoonBridge.CONTROL_MESSAGE_PIPELINE_RATES);
         java.put("CONTROL_MESSAGE_KEYBOARD_LAYOUT", MoonBridge.CONTROL_MESSAGE_KEYBOARD_LAYOUT);
         java.put("CONTROL_MESSAGE_CURSOR_SHAPE_REQUEST", MoonBridge.CONTROL_MESSAGE_CURSOR_SHAPE_REQUEST);
+        java.put("CONTROL_MESSAGE_CURSOR_POSITION", MoonBridge.CONTROL_MESSAGE_CURSOR_POSITION);
         java.put("CONTROL_MESSAGE_CLIPBOARD_SYNC", MoonBridge.CONTROL_MESSAGE_CLIPBOARD_SYNC);
         java.put("CONTROL_MESSAGE_FEC_SUMMARY", MoonBridge.CONTROL_MESSAGE_FEC_SUMMARY);
+        java.put("CONTROL_MESSAGE_STREAM_DVR", MoonBridge.CONTROL_MESSAGE_STREAM_DVR);
+        java.put("CONTROL_MESSAGE_PARTY_AUDIO", MoonBridge.CONTROL_MESSAGE_PARTY_AUDIO);
 
         Map<String, Integer> listed = new TreeMap<>();
         try (InputStream input = getClass().getResourceAsStream("/protocol/control-messages.txt")) {
@@ -47,5 +50,13 @@ public class MoonBridgeControlMessagesTest {
             }
         }
         assertEquals(listed, java);
+    }
+
+    @Test
+    public void bridgeCallbackFieldsAreVolatile() throws Exception {
+        for (String name : new String[] {"audioRenderer", "videoRenderer", "connectionListener", "connectionCancelled"}) {
+            java.lang.reflect.Field field = MoonBridge.class.getDeclaredField(name);
+            assertTrue(name + " must be volatile", java.lang.reflect.Modifier.isVolatile(field.getModifiers()));
+        }
     }
 }

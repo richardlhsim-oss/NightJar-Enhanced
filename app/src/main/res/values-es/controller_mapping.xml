@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Botones del mando</string>
-    <string name="controller_mapping_summary">Reasigna los botones para cada modelo de mando</string>
+    <string name="controller_mapping_title">Reasignación de botones</string>
+    <string name="controller_mapping_summary">Reasigna botones y sticks o cambia el tipo de mando comunicado al PC cuando los juegos muestren iconos incorrectos.</string>
     <string name="controller_mapping_intro">Toca «Asignar un botón» y pulsa el botón del mando que quieras reasignar.\nLos cambios se aplican a la próxima transmisión.</string>
     <string name="controller_mapping_waiting">Conecta un mando y toca «Asignar un botón».</string>
     <string name="controller_mapping_unnamed">Mando</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Conectar como</string>
     <string name="controller_connect_as_automatic">Automático</string>
     <string name="controller_connect_as_xbox_summary">Xbox (sin sensores de movimiento ni panel táctil)</string>
-    <string name="pc_tap_to_pair">%1$s\nToca para vincular</string>
+    <string name="controller_button_scan">Botón adicional %1$s</string>
 </resources>

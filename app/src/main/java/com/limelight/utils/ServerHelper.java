@@ -2,6 +2,7 @@ package com.limelight.utils;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
+import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.view.View;
@@ -9,16 +10,16 @@ import android.widget.Toast;
 
 import com.limelight.AppView;
 import com.limelight.Game;
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.ShortcutTrampoline;
 import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.nativeapi.ConsoleRepository;
 import com.limelight.nativeapi.HostEndpoint;
 import com.limelight.nativeapi.JniNativeApiTransport;
 import com.limelight.nativeapi.NativeApiClient;
 import com.limelight.nativeapi.NativeApiException;
-import com.limelight.nativeapi.PreferencesRecentsStore;
-import com.limelight.nativeapi.RecentsStore;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.pin.PinGate;
 import com.limelight.pin.PinLockActivity;
@@ -33,11 +34,11 @@ import org.xmlpull.v1.XmlPullParserException;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.StringReader;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.security.cert.CertificateEncodingException;
 import java.util.List;
-
-import okhttp3.HttpUrl;
 
 public class ServerHelper {
     public static final String CONNECTION_TEST_SERVER = "android.conntest.moonlight-stream.org";
@@ -49,7 +50,7 @@ public class ServerHelper {
         return computer.activeAddress;
     }
 
-    public static HttpUrl getHostSettingsUrl(ComputerDetails computer) {
+    public static String getHostSettingsUrl(ComputerDetails computer) {
         if (computer.state != ComputerDetails.State.ONLINE || !computer.caps.mayHave(HostCapabilities.Feature.WEB_UI) ||
                 computer.activeAddress == null || computer.httpsPort < 0 || computer.httpsPort > 65529) {
             return null;
@@ -60,10 +61,27 @@ public class ServerHelper {
         if (port <= 0 || port > 65535) {
             return null;
         }
+        String rawHost = computer.activeAddress.address;
+        if (rawHost == null || rawHost.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < rawHost.length(); i++) {
+            char c = rawHost.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || c == '/' || c == '\\' || c == '?' || c == '#' || c == '@') {
+                return null;
+            }
+        }
+        String host = rawHost;
+        if (host.indexOf(':') >= 0 && !(host.startsWith("[") && host.endsWith("]"))) {
+            host = "[" + host + "]";
+        }
         try {
-            return new HttpUrl.Builder().scheme("https").host(computer.activeAddress.address)
-                    .port(port).build();
-        } catch (IllegalArgumentException e) {
+            URI uri = new URI("https", null, host, port, "/", null, null);
+            if (uri.getHost() == null || uri.getPort() != port) {
+                return null;
+            }
+            return uri.toASCIIString();
+        } catch (URISyntaxException e) {
             return null;
         }
     }
@@ -77,6 +95,10 @@ public class ServerHelper {
     }
 
     public static Intent createAppShortcutIntent(Activity parent, ComputerDetails computer, NvApp app) {
+        return createAppShortcutIntent(parent, computer, app, null);
+    }
+
+    public static Intent createAppShortcutIntent(Activity parent, ComputerDetails computer, NvApp app, String artKey) {
         Intent i = new Intent(parent, ShortcutTrampoline.class);
         i.putExtra(AppView.NAME_EXTRA, computer.displayName());
         i.putExtra(AppView.UUID_EXTRA, computer.uuid);
@@ -85,6 +107,11 @@ public class ServerHelper {
         i.putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported());
         i.putExtra(Game.EXTRA_APP_UUID, app.getAppUuid());
         i.putExtra(Game.EXTRA_MONITOR_RESUME, app.getRole() == NvApp.Role.REMOTE_MONITOR);
+        String resolvedArtKey = com.limelight.grid.assets.DiskAssetLoader.isValidCacheKey(artKey) ? artKey
+                : (!app.getArtVersion().isEmpty() ? app.getAssetCacheKey() : null);
+        if (resolvedArtKey != null) {
+            i.putExtra(Game.EXTRA_APP_ART_KEY, resolvedArtKey);
+        }
         i.setAction(Intent.ACTION_DEFAULT);
         return i;
     }
@@ -134,8 +161,7 @@ public class ServerHelper {
                                             String source) {
         if (record && app.getRole() == NvApp.Role.STREAM) {
             // Every start goes through here, so this is the list "Continue playing" reads.
-            new PreferencesRecentsStore(parent).record(
-                    RecentsStore.Recent.of(computer, app, System.currentTimeMillis()));
+            ConsoleRepository.recordLaunch(parent, computer, app);
         }
         Intent intent = new Intent(parent, Game.class);
         intent.putExtra(Game.EXTRA_HOST, computer.activeAddress.address);
@@ -246,6 +272,24 @@ public class ServerHelper {
         });
     }
 
+    /**
+     * What a failed quit tells the player: what happened and what to try, in their language. {@code error} is null when
+     * the PC answered but did not quit the game.
+     */
+    static String quitFailure(Context context, String appName, Exception error) {
+        if (error instanceof HostHttpResponseException && ((HostHttpResponseException) error).getErrorCode() == 599) {
+            // The host lets only the device that started the session end it.
+            return context.getString(R.string.applist_quit_other_device);
+        }
+        if (error instanceof UnknownHostException) {
+            return context.getString(R.string.error_unknown_host);
+        }
+        if (error instanceof FileNotFoundException) {
+            return context.getString(R.string.error_404);
+        }
+        return context.getString(R.string.applist_quit_fail_check, appName);
+    }
+
     /** Like the plain quit, but {@code onDone} learns whether the host closed the game; it runs on any thread. */
     public static void doQuitReporting(final Activity parent,
                               final ComputerDetails computer,
@@ -283,27 +327,13 @@ public class ServerHelper {
                             quit = true;
                             message = parent.getResources().getString(R.string.applist_quit_success) + " " + app.getAppName();
                         } else {
-                            message = parent.getResources().getString(R.string.applist_quit_fail) + " " + app.getAppName();
+                            message = quitFailure(parent, app.getAppName(), null);
                         }
                     }
-                } catch (NativeApiException e) {
-                    message = e.getMessage();
-                } catch (HostHttpResponseException e) {
-                    if (e.getErrorCode() == 599) {
-                        message = "This session wasn't started by this device," +
-                                " so it cannot be quit. End streaming on the original " +
-                                "device or the PC itself. (Error code: "+e.getErrorCode()+")";
-                    }
-                    else {
-                        message = e.getMessage();
-                    }
-                } catch (UnknownHostException e) {
-                    message = parent.getResources().getString(R.string.error_unknown_host);
-                } catch (FileNotFoundException e) {
-                    message = parent.getResources().getString(R.string.error_404);
-                } catch (IOException | XmlPullParserException e) {
-                    message = e.getMessage();
-                    e.printStackTrace();
+                } catch (NativeApiException | IOException | XmlPullParserException e) {
+                    // The error's own wording is for the log; the player is told what happened and what to try.
+                    LimeLog.warning("Quit failed: " + e);
+                    message = quitFailure(parent, app.getAppName(), e);
                 } finally {
                     onDone.accept(quit);
                 }

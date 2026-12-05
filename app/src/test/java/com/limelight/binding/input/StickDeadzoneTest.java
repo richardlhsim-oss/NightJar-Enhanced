@@ -67,4 +67,32 @@ public class StickDeadzoneTest {
         assertEquals(0.02f, v.getX(), 1e-6);
         assertEquals(0.5f, v.getY(), 1e-6);
     }
+
+    private static Vector2d applyRange(float x, float y, float inner, float outer) {
+        Vector2d v = new Vector2d();
+        v.initialize(x, y);
+        ControllerHandler.applyStickDeadzone(v, inner, outer);
+        return v;
+    }
+
+    @Test
+    public void outerDeadzoneSaturatesBeforePhysicalEdgeAndPreservesDiagonals() {
+        // 0% outer matches existing behavior.
+        Vector2d zero = applyRange(0.3f, 0.4f, 0.1f, 0f);
+        assertEquals(0.3f, zero.getX(), 1e-6);
+        assertEquals(0.4f, zero.getY(), 1e-6);
+
+        // 20% outer saturates magnitude 0.80 -> 1.00 and preserves 3:4 diagonal.
+        Vector2d sat = applyRange(0.48f, -0.64f, 0f, 0.2f);
+        assertEquals(0.6f, sat.getX(), 1e-5);
+        assertEquals(-0.8f, sat.getY(), 1e-5);
+
+        // Combined inner 10% + outer 20%: midpoint 0.45 maps to 0.50.
+        Vector2d mid = applyRange(0.45f, 0f, 0.1f, 0.2f);
+        assertEquals(0.5f, mid.getX(), 1e-5);
+
+        // Combined anti-deadzone -20% + outer 20%: 0.80 saturates to 1.00.
+        Vector2d antiSat = applyRange(0.8f, 0f, -0.2f, 0.2f);
+        assertEquals(1.0f, antiSat.getX(), 1e-5);
+    }
 }

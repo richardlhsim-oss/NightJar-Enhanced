@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_rumble_feel">Vibration</string>
+    <string name="summary_list_rumble_feel">Adjusts rumble intensity. Standard uses the game\'s original vibration; Strong boosts weak rumble for small motors, Subtle softens harsh rumble.</string>
+    <string name="rumble_feel_standard">Standard</string>
+    <string name="rumble_feel_strong">Strong</string>
+    <string name="rumble_feel_subtle">Subtle</string>
+    <string-array name="rumble_feel_names" translatable="false">
+        <item>@string/settings_choice_off</item>
+        <item>@string/rumble_feel_subtle</item>
+        <item>@string/rumble_feel_standard</item>
+        <item>@string/rumble_feel_strong</item>
+    </string-array>
+    <string-array name="rumble_feel_values" translatable="false">
+        <item>off</item>
+        <item>subtle</item>
+        <item>standard</item>
+        <item>strong</item>
+    </string-array>
+</resources>

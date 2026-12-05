@@ -6,7 +6,6 @@ use proptest::sample::{select, Index};
 
 use super::describe::{self, DescribeInfo};
 use super::message::{parse_response, RtspResponse};
-use crate::control::negotiation;
 use crate::fuzz_tests::{mutated, text};
 
 fn response() -> impl Strategy<Value = RtspResponse> {
@@ -106,9 +105,8 @@ proptest! {
         channels in prop_oneof![select(vec![2u8, 6, 8, 12]), any::<u8>()],
     ) {
         let info = DescribeInfo::parse(&sdp);
-        prop_assert!(info.control_messages.len() <= negotiation::MAX_CONTROL_MESSAGES);
-        prop_assert!(describe::parse_control_messages(&sdp).len() <= negotiation::MAX_CONTROL_MESSAGES);
-        prop_assert!(negotiation::parse_control_messages(&sdp).len() <= negotiation::MAX_CONTROL_MESSAGES);
+        prop_assert!(info.control_messages.len() <= describe::MAX_CONTROL_MESSAGES);
+        prop_assert!(describe::parse_control_messages(&sdp).len() <= describe::MAX_CONTROL_MESSAGES);
         let _ = describe::sdp_attribute_u32(&sdp, "x-ss-general.featureFlags");
         let _ = super::parse_app_version(&sdp);
         if let Ok(configs) = describe::parse_opus_configs(&sdp, channels) {
@@ -130,11 +128,10 @@ proptest! {
         let sdp = format!("a=x-rl-control:{}\r\n", listed.join(","));
         let mut expected = Vec::new();
         for id in ids {
-            if !expected.contains(&id) && expected.len() < negotiation::MAX_CONTROL_MESSAGES {
+            if !expected.contains(&id) && expected.len() < describe::MAX_CONTROL_MESSAGES {
                 expected.push(id);
             }
         }
         prop_assert_eq!(&describe::parse_control_messages(&sdp), &expected);
-        prop_assert_eq!(&negotiation::parse_control_messages(&sdp), &expected);
     }
 }

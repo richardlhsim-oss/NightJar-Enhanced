@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">配置</string>
     <string name="profiles_subtitle">配置</string>
-    <string name="profiles_summary_none">无：串流使用主设置</string>
+    <string name="profiles_summary_none">无（使用主设置）</string>
     <string name="profiles_summary_in_use">正在使用：%1$s</string>
     <string name="profiles_summary_auto">串流开始时按网络选择</string>
     <string name="profiles_section_list">你的配置</string>
@@ -60,13 +60,13 @@
     <string name="profiles_location_continue">继续</string>
     <string name="profiles_location_denied">没有位置信息权限：所有 Wi-Fi 都视为其他 Wi-Fi。你可以稍后在 Android 的应用设置中允许。</string>
     <string name="profiles_wifi_unreadable">无法读取 Wi-Fi 名称。请检查此设备是否已连接 Wi-Fi 且位置信息已开启，或手动输入名称。</string>
-    <string name="profiles_order">串流开始时，每个值取自以下顺序中第一个设置了它的来源：此游戏、此电脑、配置，然后是主设置。使用移动数据时，“移动数据码率”随后会限制码率。更改不会应用于正在进行的串流。</string>
+    <string name="profiles_order">设置按以下顺序生效：游戏、电脑、配置、主设置。使用移动数据时，“移动数据码率上限”会限制码率。更改将在下次串流时生效。</string>
     <string name="profiles_order_no_mobile">串流开始时，每个值取自以下顺序中第一个设置了它的来源：此游戏、此电脑、配置，然后是主设置。更改不会应用于正在进行的串流。</string>
     <string name="profiles_privacy">家庭 Wi-Fi 名称只保留在此设备上，绝不会被发送或记录。</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">移动数据码率</string>
-    <string name="summary_mobile_bitrate">在移动数据或被 Android 标记为按流量计费的 Wi-Fi（例如手机热点）上开始串流时限制码率。配置、电脑和游戏的值也同样受此限制。关闭时使用与其他网络相同的码率。</string>
+    <string name="title_mobile_bitrate">移动数据码率上限</string>
+    <string name="summary_mobile_bitrate">在移动数据或按流量计费的热点上限制最高码率以节省流量。关闭则在所有网络下使用常规码率。</string>
     <string name="mobile_bitrate_off">关闭</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -95,7 +95,7 @@
     <string name="layers_from_pc">为此电脑设置</string>
     <string name="layers_from_game">为此游戏设置</string>
     <string name="layers_from_mobile_limit">移动数据限制</string>
-    <string name="layers_pacing_vrr">自适应刷新已开启，因此串流使用“最低延迟”。</string>
+    <string name="layers_pacing_vrr">可变刷新率已开启，因此串流使用“最低延迟”。</string>
 
     <!-- In the stream -->
     <string name="layers_applied">设置：%1$s</string>
@@ -117,7 +117,14 @@
     <string name="game_preset_smoothness">流畅</string>
     <string name="game_preset_smoothness_summary">将帧调度设为最流畅（会暂存帧并增加延迟），并为这个游戏关闭自适应刷新率。码率不变。</string>
     <string name="game_preset_quality">画质</string>
-    <string name="game_preset_quality_summary" formatted="false">将码率设为电脑码率的 150%（电脑未设置时取主设置的码率），上限为主机限制。帧调度和自适应刷新率不变；连接较弱时，更大的帧可能增加延迟。</string>
+    <string name="game_preset_quality_summary" formatted="false">将码率设为电脑码率的 150%（电脑未设置时取主设置的码率），上限为电脑的限制。帧调度和自适应刷新率不变；连接较弱时，更大的帧可能增加延迟。</string>
     <string name="game_preset_custom">自定义</string>
     <string name="game_preset_custom_summary">你在下方设置的自定义值。</string>
+    <string name="profiles_screen">此屏幕的配置</string>
+    <string name="profiles_screen_none">此屏幕无配置</string>
+    <string name="profiles_screen_summary">Nightjar 位于 %1$s。在此开始的串流会使用此配置，优先于网络和当前配置。</string>
+    <string name="profiles_screen_built_in">本设备的屏幕</string>
+    <string name="profiles_marker_screen">用于 %1$s</string>
+    <string name="profiles_screen_forget">忘记屏幕</string>
+    <string name="layers_part_profile_screen">配置 %1$s（用于此屏幕）</string>
 </resources>

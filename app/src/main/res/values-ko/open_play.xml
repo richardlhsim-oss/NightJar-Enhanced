@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">Nightjar를 열 때</string>
-    <string name="summary_open_on_start">내 PC 또는 3초 카운트다운 후 게임.</string>
+    <string name="title_open_on_start">시작 화면</string>
+    <string name="summary_open_on_start">앱을 열 때 표시할 화면을 선택합니다: 홈, PC 목록, 또는 마지막·즐겨찾기 게임을 실행하는 취소 가능한 3초 카운트다운.</string>
     <string name="open_play_menu">Nightjar 시작 시 열기</string>
     <string name="open_play_menu_stop">Nightjar 시작 시 열지 않기</string>
     <string name="open_play_countdown">%1$s에서 %2$d초 후 시작</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">네트워크가 없어 Nightjar가 평소처럼 열렸습니다.</string>
     <string name="open_play_waiting_network">네트워크를 기다리는 중…</string>
     <string name="open_play_no_answer">%1$s이(가) 제시간에 응답하지 않았습니다.</string>
-    <string-array name="open_on_start_names">
-        <item>내 PC 표시</item>
-        <item>마지막 게임 계속하기</item>
-        <item>선택한 게임</item>
-    </string-array>
 </resources>

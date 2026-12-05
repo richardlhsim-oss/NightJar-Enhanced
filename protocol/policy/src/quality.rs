@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+pub use rubylight_protocol::control::LinkState;
 use serde_json::Value;
 
 use crate::stats::{known, Stats};
@@ -15,6 +16,22 @@ use crate::trace::{Args, Subject};
 pub const DOWN_INTERVAL_MS: u64 = 15_000;
 pub const RECOVER_MS: u64 = 30_000;
 const STEP_RATES: [u32; 5] = [120, 90, 60, 45, 30];
+
+/// "Minimum resolution": the floors both clients offer, as the picture's shorter side in pixels
+/// (Android's `adaptive_quality_min_resolution`, desktop's `quality_min_short_edge`).
+pub const MIN_SHORT_EDGE_CHOICES: [u32; 5] = [360, 540, 720, 1080, 1440];
+/// "Minimum frame rate": the floors both clients offer (Android's `adaptive_quality_min_fps`,
+/// desktop's `quality_min_fps`).
+pub const MIN_FPS_CHOICES: [u32; 5] = [30, 45, 60, 90, 120];
+/// Both clients' defaults.
+pub const DEFAULT_MIN_SHORT_EDGE: u32 = 720;
+pub const DEFAULT_MIN_FPS: u32 = 30;
+
+/// The choice a stored floor reads as: the nearest one offered, a tie taking the lower floor,
+/// which leaves Automatic quality more room.
+pub fn nearest_floor(choices: &[u32], stored: u32) -> u32 {
+    choices.iter().copied().min_by_key(|&c| (c.abs_diff(stored), c)).unwrap_or(stored)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -89,6 +106,67 @@ pub fn decode_budget_ms(fps: u32) -> f64 {
     2000.0 / f64::from(fps.max(1))
 }
 
+/// Whether Automatic quality turns on this device's HTTP `/bitrate` controller for its session:
+/// only when no bitrate lock (`held`), manual rate (`manual_bitrate`) or other bitrate controller
+/// (`busy_on`, `hint_on`) holds the stream, runtime bitrate is `supported`, and the PC does not
+/// already steer and report network bitrate over `0x5538` (`host_link_notice`).
+pub fn quality_takes_bitrate(
+    held: bool,
+    supported: bool,
+    busy_on: bool,
+    hint_on: bool,
+    manual_bitrate: bool,
+    host_link_notice: bool,
+) -> bool {
+    !held && supported && !busy_on && !hint_on && !manual_bitrate && !host_link_notice
+}
+
+/// Whether a stream starts this device's HTTP `/bitrate` controller at launch: for Lower it
+/// sooner (`adaptive_bitrate`), or for Automatic quality on a PC that does not advertise `0x5538`
+/// (`!host_link_notice`), and never under Never (`keep_bitrate`) or after a bitrate the player
+/// chose (`manual_bitrate`).
+pub fn own_lowering_at_start(
+    manual_bitrate: bool,
+    keep_bitrate: bool,
+    adaptive_bitrate: bool,
+    automatic_quality: bool,
+    host_link_notice: bool,
+) -> bool {
+    !manual_bitrate
+        && !keep_bitrate
+        && (adaptive_bitrate || (automatic_quality && !host_link_notice))
+}
+
+/// Whether the PC's own `0x5538` link-rate and congestion controllers steer this stream's
+/// bitrate: the host offered `0x5538` and has not yielded to a client bitrate write
+/// (`host_link_notice`), bitrate lowering is not held (`!held`), neither Keep my bitrate (`kept`)
+/// nor a manual bitrate (`manual_bitrate`) locked the rate, and no client bitrate controller
+/// (`busy_on`, `hint_on`) is currently running.
+pub fn host_steers_link_bitrate(
+    host_link_notice: bool,
+    held: bool,
+    kept: bool,
+    manual_bitrate: bool,
+    busy_on: bool,
+    hint_on: bool,
+) -> bool {
+    host_link_notice && !held && !kept && !manual_bitrate && !busy_on && !hint_on
+}
+
+/// Whether a PC's own `0x5538` link-rate / congestion controller still has bitrate headroom to
+/// spend before [`AdaptiveQualityController`] lowers resolution or frame rate: `true` before any
+/// notice (`Full`) and while `Limited` above 65% of `ceiling_kbps`, and `false` once at `Floor`
+/// or cut to 65% of `ceiling_kbps` or below.
+pub fn host_link_has_room(state: LinkState, current_kbps: u32, ceiling_kbps: u32) -> bool {
+    match state {
+        LinkState::Full => true,
+        LinkState::Limited => {
+            ceiling_kbps > 0 && u64::from(current_kbps) > u64::from(ceiling_kbps) * 65 / 100
+        }
+        LinkState::Floor => false,
+    }
+}
+
 /// The user's floors and the decoder's size alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -129,13 +207,22 @@ pub struct AdaptiveQualityController {
     healthy_since_ms: Option<u64>,
     device_pressure_samples: u32,
     network_pressure_samples: u32,
+    lossless_network_samples: u32,
     tail_pressure_samples: u32,
     timing_generation: i64,
     timing_window_end_ns: i64,
     timing_tick_ms: Option<u64>,
+    /// The step the stream before an automatic reconnect had reached ([`Self::resume_at`]).
+    resume_level: Option<usize>,
 }
 
 impl AdaptiveQualityController {
+    /// After an automatic reconnect: the first decision returns to `target`, the step the stream
+    /// before had reached, when it is a step down on this ladder; the ladder may climb back.
+    pub fn resume_at(&mut self, target: Target) {
+        self.resume_level = self.levels.iter().position(|t| *t == target).filter(|&level| level > self.level);
+    }
+
     /// The ladder starts at `width`x`height`@`fps`. Floors below 240 lines, 15 FPS or an
     /// alignment of 2 are raised to them.
     pub fn new(
@@ -161,11 +248,13 @@ impl AdaptiveQualityController {
             healthy_since_ms: None,
             device_pressure_samples: 0,
             network_pressure_samples: 0,
+            lossless_network_samples: 0,
             tail_pressure_samples: 0,
             // Java's Long.MIN_VALUE: no generation seen yet.
             timing_generation: i64::MIN,
             timing_window_end_ns: 0,
             timing_tick_ms: None,
+            resume_level: None,
         };
         controller.rebuild(width, height, fps)?;
         Ok(controller)
@@ -256,6 +345,10 @@ impl AdaptiveQualityController {
         self.levels[self.level]
     }
 
+    pub fn levels(&self) -> &[Target] {
+        &self.levels
+    }
+
     /// A fold or window change keeps the current degradation level and the chosen user floors.
     /// Returns the new current target, or `None` when the ceiling did not change.
     pub fn resize_ceiling(
@@ -303,6 +396,12 @@ impl AdaptiveQualityController {
             self.suspend();
             return None;
         }
+        if let Some(level) = self.resume_level.take()
+            && level > self.level
+            && level < self.levels.len()
+        {
+            return Some(self.levels[level]);
+        }
         let fps = self.current().fps;
         let frame_ms = 1000.0f32 / fps as f32;
         let budget_ms = decode_budget_ms(fps);
@@ -327,9 +426,17 @@ impl AdaptiveQualityController {
             || loss.is_some_and(|loss| loss >= 3.0)
             || s.queue_ms
                 .is_some_and(|queue| queue >= 20f32.max(frame_ms * 2.0));
+        // Loss-only bitrate controllers (`LinkRate`, `client_hint::Bitrate`) never cut on
+        // lossless standing queues or `poor_connection` (`loss <= 0.5%`), so after 8 unanswered
+        // seconds Automatic quality stops waiting on bitrate headroom that will not be spent.
+        let lossless_network = network_pressure && loss.is_none_or(|l| l <= 0.5);
+        self.lossless_network_samples = count(
+            lossless_network && bitrate_has_room,
+            self.lossless_network_samples,
+        );
         self.device_pressure_samples = count(device_pressure, self.device_pressure_samples);
         self.network_pressure_samples = count(
-            network_pressure && !bitrate_has_room,
+            network_pressure && (!bitrate_has_room || self.lossless_network_samples > 8),
             self.network_pressure_samples,
         );
         let battery_step = self.level < self.battery_ceiling;
@@ -355,7 +462,7 @@ impl AdaptiveQualityController {
             && decode_ms.is_some_and(|decode| f64::from(decode) < budget_ms * 0.75)
             && jitter_ms.is_some_and(|jitter| jitter < 5f32.max(frame_ms * 0.25))
             && s.queue_ms
-                .map_or(true, |queue| queue < 4f32.max(frame_ms / 2.0));
+                .is_none_or(|queue| queue < 4f32.max(frame_ms / 2.0));
         match self.healthy_since_ms {
             _ if !healthy => self.healthy_since_ms = None,
             None => self.healthy_since_ms = Some(s.now_ms),
@@ -433,6 +540,7 @@ impl AdaptiveQualityController {
         self.healthy_since_ms = None;
         self.device_pressure_samples = 0;
         self.network_pressure_samples = 0;
+        self.lossless_network_samples = 0;
         self.tail_pressure_samples = 0;
     }
 }
@@ -589,104 +697,4 @@ impl Subject for Traced {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BOUNDS: Bounds = Bounds {
-        min_short_edge: 720,
-        min_fps: 30,
-        align_width: 2,
-        align_height: 2,
-    };
-
-    fn hot(quality: &mut AdaptiveQualityController, now_ms: u64) -> Option<Target> {
-        (0..4)
-            .map(|i| {
-                let stats = Stats {
-                    now_ms: now_ms + i * 1000,
-                    recent_video: true,
-                    decode_ms: Some(2.0),
-                    thermal_level: 2,
-                    ..Stats::default()
-                };
-                quality.sample(&stats, true)
-            })
-            .last()
-            .flatten()
-    }
-
-    #[test]
-    fn a_tick_with_nothing_measured_never_recovers() {
-        let mut quality =
-            AdaptiveQualityController::new(Mode::Motion, 1920, 1080, 120, BOUNDS, 0).unwrap();
-        let lower = hot(&mut quality, 15_000).unwrap();
-        quality.applied(lower, 18_000).unwrap();
-        let tick = |second: u64| Stats {
-            now_ms: second * 1000,
-            recent_video: true,
-            ..Stats::default()
-        };
-        assert!((19..120).all(|second| quality.sample(&tick(second), true).is_none()));
-        // Measured health recovers within the same time.
-        let healthy = |second: u64| Stats {
-            loss_percent: Some(0.0),
-            decode_ms: Some(2.0),
-            jitter_ms: Some(1.0),
-            queue_ms: Some(0.0),
-            ..tick(second)
-        };
-        let recovered = (120..240).find_map(|second| quality.sample(&healthy(second), true));
-        assert_eq!(recovered, Some(quality.ceiling()));
-    }
-
-    #[test]
-    fn invalid_streams_are_refused() {
-        for (width, height, fps) in [(0, 1080, 60), (1920, 0, 60), (1920, 1080, 0)] {
-            let result =
-                AdaptiveQualityController::new(Mode::Motion, width, height, fps, BOUNDS, 0);
-            assert_eq!(result.err(), Some(QualityError::InvalidStream));
-        }
-        let mut quality =
-            AdaptiveQualityController::new(Mode::Motion, 1920, 1080, 120, BOUNDS, 0).unwrap();
-        let lower = hot(&mut quality, 15_000).unwrap();
-        quality.applied(lower, 18_000).unwrap();
-        // A refused resize leaves the ladder and the level alone.
-        assert_eq!(
-            quality.resize_ceiling(0, 904, 120, 20_000),
-            Err(QualityError::InvalidStream)
-        );
-        assert_eq!(quality.current(), lower);
-        assert!(quality.ceiling().matches(1920, 1080, 120));
-    }
-
-    #[test]
-    fn targets_off_the_ladder_are_refused() {
-        let mut quality =
-            AdaptiveQualityController::new(Mode::Motion, 1920, 1080, 120, BOUNDS, 0).unwrap();
-        let foreign = Target {
-            width: 1000,
-            height: 1000,
-            fps: 120,
-        };
-        assert_eq!(
-            quality.applied(foreign, 1000),
-            Err(QualityError::ForeignTarget)
-        );
-        assert!(quality.current().matches(1920, 1080, 120));
-    }
-
-    #[test]
-    fn requests_use_millihertz_and_modes_round_trip() {
-        let target = Target {
-            width: 1280,
-            height: 720,
-            fps: 60,
-        };
-        assert_eq!(target.request(), [1280, 720, 60_000]);
-        assert_eq!(parse_target(&target.to_string()), Some(target));
-        for mode in [Mode::Off, Mode::Motion, Mode::Detail, Mode::Battery] {
-            assert_eq!(Mode::parse(Some(mode.preference())), mode);
-        }
-        assert_eq!(Mode::parse(None), Mode::Off);
-    }
-}
+mod tests;

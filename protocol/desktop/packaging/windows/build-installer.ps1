@@ -1,10 +1,12 @@
 # Builds the Windows installer from the release zip that package-windows.ps1 made, so the installer
 # carries exactly the zip's files:
 #
-#   .\build-installer.ps1 -Zip <nightjar-desktop-<version>-windows-x86_64.zip> [-Out <folder>]
+#   .\build-installer.ps1 -Zip <nightjar-desktop-<version>-windows-<x86_64 or arm64>.zip> [-Out <folder>]
 #       [-Iscc <ISCC.exe>] [-SignCommand <command>] [-Smoke]
 #
-# The result is nightjar-desktop-<version>-windows-x86_64-setup.exe beside the zip (or in -Out).
+# The result is nightjar-desktop-<version>-windows-<arch>-setup.exe beside the zip (or in -Out). The
+# arm64 setup installs on ARM64 Windows only; the x86_64 one on x64 Windows and, emulated, on ARM64
+# Windows 11 too. Both have the same AppId, so either replaces the other's install in place.
 # Needs Inno Setup 6 (ISCC.exe): -Iscc, $env:ISCC, or a usual install folder. The release workflow
 # installs a pinned, hash-checked Inno Setup first.
 #
@@ -39,8 +41,9 @@ $ErrorActionPreference = 'Stop'
 
 $Zip = (Resolve-Path $Zip).Path
 $zipName = [IO.Path]::GetFileNameWithoutExtension($Zip)
-if ($zipName -notmatch '^nightjar-desktop-(.+)-windows-x86_64$') { throw "$Zip is not named nightjar-desktop-<version>-windows-x86_64.zip" }
+if ($zipName -notmatch '^nightjar-desktop-(.+)-windows-(x86_64|arm64)$') { throw "$Zip is not named nightjar-desktop-<version>-windows-<x86_64 or arm64>.zip" }
 $version = $Matches[1]
+$arch = $Matches[2]
 # Windows wants four numbers in the file version: 4.0.0-rc.1 becomes 4.0.0.0.
 if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)') { throw "version $version does not start with <major>.<minor>.<patch>" }
 $numeric = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
@@ -66,7 +69,7 @@ function Build-Setup([string]$outDir, [string[]]$defines) {
         Expand-Archive -Path $Zip -DestinationPath $stage
         if (-not (Test-Path (Join-Path $stage 'nightjar.exe'))) { throw "$Zip has no nightjar.exe at its top" }
         $iscArgs = @('/Q', "/DAppVersion=$version", "/DNumericVersion=$numeric", "/DSourceDir=$stage",
-            "/DOutputDir=$outDir", "/DOutputBaseName=$zipName-setup") + $defines
+            "/DOutputDir=$outDir", "/DOutputBaseName=$zipName-setup", "/DArch=$arch") + $defines
         & $Iscc @iscArgs (Join-Path $PSScriptRoot 'nightjar.iss')
         if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
     } finally {
@@ -195,6 +198,28 @@ function New-TestFile([string]$path) {
     New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
     Set-Content -NoNewline -Path $path -Value "nightjar smoke: $([IO.Path]::GetFileName($path))"
 }
+
+# The uninstaller's temporary copy can still be removing settings after the install folder goes.
+# Wait for the full expected set; a directory disappearing during enumeration is transient too.
+function Wait-SettingsFiles([string]$path, [string[]]$expected, [int]$TimeoutSeconds = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $wanted = ($expected | Sort-Object) -join ', '
+    do {
+        try {
+            $left = @(Get-ChildItem -LiteralPath $path -Recurse -File -ErrorAction Stop |
+                ForEach-Object { $_.FullName.Substring($path.Length + 1) } | Sort-Object)
+        } catch {
+            $missing = $_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound -or
+                $_.Exception -is [IO.DirectoryNotFoundException]
+            if (-not $missing) { throw }
+            $left = @('<settings cleanup is still running>')
+        }
+        if (($left -join ', ') -eq $wanted) { return }
+        if ((Get-Date) -ge $deadline) { break }
+        Start-Sleep -Milliseconds 250
+    } while ($true)
+    throw "/REMOVESETTINGS left $path with: $($left -join ', '); expected: $wanted"
+}
 # Every file of the zip is installed, byte for byte.
 function Assert-MatchesZip {
     $unpacked = "$dir.zip"
@@ -289,7 +314,13 @@ try {
         $abortLog = "$dir.abort.log"
         Remove-Item -Force $abortLog -ErrorAction SilentlyContinue
         $abortArguments = @('/NOCLOSEAPPLICATIONS', "/LOG=`"$abortLog`"")
-        $locked = [IO.File]::Open((Join-Path $dir $lockedName), 'Open', 'Read', 'None')
+        # The exe was just rewritten and hashed: a virus scanner may still hold it for a moment
+        # (seen on the ARM64 runner), so the exclusive open is tried for up to ten seconds.
+        $locked = $null
+        foreach ($try in 1..20) {
+            try { $locked = [IO.File]::Open((Join-Path $dir $lockedName), 'Open', 'Read', 'None'); break }
+            catch [IO.IOException] { if ($try -eq 20) { throw }; Start-Sleep -Milliseconds 500 }
+        }
         try {
             $code = if ($lockedName -eq 'nightjar.exe') { Get-SilentExit $setup $abortArguments $updateFlags } else { Get-RelaunchExit $abortArguments }
         } finally {
@@ -359,8 +390,7 @@ try {
     # /REMOVESETTINGS (the box in the dialog) removes the client's files and keeps the user's own.
     Invoke-Silent $dataSetup @("/DIR=`"$dir`"")
     Remove-Install @('/REMOVESETTINGS')
-    $left = @(Get-ChildItem $config -Recurse -File | ForEach-Object { $_.FullName.Substring($config.Length + 1) } | Sort-Object)
-    if (($left -join ', ') -ne (($userFiles | Sort-Object) -join ', ')) { throw "/REMOVESETTINGS left $config with: $($left -join ', ')" }
+    Wait-SettingsFiles $config $userFiles
     # Without files of the user's own, the folder goes as a whole.
     Remove-Item -Recurse -Force (Join-Path $config 'screenshots'), (Join-Path $config 'statistics')
     New-TestFile $settings

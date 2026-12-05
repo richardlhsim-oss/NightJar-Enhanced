@@ -23,7 +23,7 @@ final class VendorLowLatencyKeys {
     // The MediaTek preset for the first configure try: the same keys with shorter queues and waits, no preload.
     static final Map<String, Integer> MEDIATEK_SHORT;
     // The MediaTek preset for AV1: the low-latency, boost and clock switches only, no queue,
-    // wait, preload or skip keys.
+    // wait or preload keys.
     static final Map<String, Integer> MEDIATEK_AV1;
     // The Samsung Exynos preset, set on Exynos decoders by name. Experimental: no Exynos device here.
     static final Map<String, Integer> EXYNOS;
@@ -43,6 +43,14 @@ final class VendorLowLatencyKeys {
     static final Collection<String> QUALCOMM_DECLARED_ONLY = Collections.unmodifiableList(Arrays.asList(
             "vendor.qti-ext-dec-info-misr.disable", "vendor.qti-ext-dec-instant-decode.enable",
             "vendor.qti-ext-dec-error-correction.conceal"));
+    // Qualcomm's extension keys apply only to its own decoders, matched by codec-name prefix. A
+    // decoder of another vendor can list them (the Dolby Vision decoder on the Lenovo Legion Tab
+    // Y700 declares picture-order and the output-fence pair) but does not implement them: those
+    // keys there broke the picture into white line segments (issue 129).
+    private static final String QUALCOMM_EXT_PREFIX = "vendor.qti-ext";
+    // The prefixes of MediaCodecHelper.qualcommDecoderPrefixes, repeated here so the filter is
+    // independent of that class's initialization.
+    private static final String[] QUALCOMM_DECODER_PREFIXES = {"omx.qcom", "c2.qti", "c2.qcom"};
 
     static {
         Map<String, Integer> known = new LinkedHashMap<>();
@@ -69,12 +77,13 @@ final class VendorLowLatencyKeys {
         // MediaTek Codec2.
         known.put("vendor.mtk.vdec.low-latency.mode", 1);
         known.put("vendor.mtk.vdec.low-latency.mode.value", 1);
-        // The boost level is 2 ("moderate") as in the derflacco fork; Artemis sends 1.
-        known.put("vendor.mtk.vdec.cpu.boost.mode", 2);
-        known.put("vendor.mtk.vdec.cpu.boost.mode.value", 2);
+        // Boost and clock level 1, the mild one: Artemis and the derflacco fork both send 1 (the
+        // fork withdrew its stronger profile, which used 2).
+        known.put("vendor.mtk.vdec.cpu.boost.mode", 1);
+        known.put("vendor.mtk.vdec.cpu.boost.mode.value", 1);
         // Keep the clocks up and let the app pace output; both from Artemis's MediaTek preset.
-        known.put("vendor.mtk.vdec.dvfs.mode", 2);
-        known.put("vendor.mtk.vdec.dvfs.level", 2);
+        known.put("vendor.mtk.vdec.dvfs.mode", 1);
+        known.put("vendor.mtk.vdec.dvfs.level", 1);
         known.put("vendor.mtk.vdec.disable-idle", 1);
         known.put("vendor.mtk.vdec.vsync.adjust.enable", 0);
         // NVIDIA Tegra.
@@ -91,9 +100,16 @@ final class VendorLowLatencyKeys {
         tegra.put("vendor.nvidia.disable-output-reorder", 1);
         TEGRA = Collections.unmodifiableMap(tegra);
 
-        // The MediaTek preset of Artemis (ClassicOldSong) with the values of the derflacco
-        // moonlight-noir fork (GPL-3.0): moderate boost, light prebuffering, short queues, output
-        // paced by the app, only NVOP skipped, nothing dropped.
+        // The MediaTek preset of Artemis (ClassicOldSong) with the key list of the derflacco
+        // fork's Artemide_Experimental_Async branch at 32e38f0e (GPL-3.0, whose "Artemide"
+        // releases are built from it): mild boost and clock level 1, queues, waits, preload,
+        // output paced by the app, and the ".value" twins of the two waits, which some MediaTek
+        // builds read instead of the plain names. The frame skip and drop keys (nvop.skip,
+        // skip.mode, drop.nonref.frame, frame-drop.policy) are not sent: that branch removed them
+        // in its 359f83c3. The picture-quality key pq is not sent either: it never existed on
+        // that branch. The values below (level 1, preload 1, depth 3, 4 ms) are those of the one
+        // preset its 8dc03f3f put in place of a stronger and a milder one; the fork's first try
+        // sends the MEDIATEK_SHORT values.
         Map<String, Integer> mtk = new LinkedHashMap<>();
         for (Map.Entry<String, Integer> entry : known.entrySet()) {
             if (entry.getKey().startsWith("vendor.mtk.")) {
@@ -103,14 +119,11 @@ final class VendorLowLatencyKeys {
         MEDIATEK_AV1 = Collections.unmodifiableMap(new LinkedHashMap<>(mtk));
         mtk.put("vendor.mtk.vdec.preload.frame.count", 1);
         mtk.put("vendor.mtk.vdec.buffer.fetch.timeout.ms", 4);
+        mtk.put("vendor.mtk.vdec.buffer.fetch.timeout.ms.value", 4);
         mtk.put("vendor.mtk.vdec.bq.guard.interval.time", 4);
+        mtk.put("vendor.mtk.vdec.bq.guard.interval.time.value", 4);
         mtk.put("vendor.mtk.vdec.input.max.queue.depth", 3);
         mtk.put("vendor.mtk.vdec.output.max.queue.depth", 3);
-        mtk.put("vendor.mtk.vdec.pq", 0);
-        mtk.put("vendor.mtk.vdec.nvop.skip", 1);
-        mtk.put("vendor.mtk.vdec.skip.mode", 0);
-        mtk.put("vendor.mtk.vdec.drop.nonref.frame", 0);
-        mtk.put("vendor.mtk.vdec.frame-drop.policy", 0);
         MEDIATEK = Collections.unmodifiableMap(mtk);
 
         // Moonlight V+ (qiin2333/moonlight-vplus, GPL-3.0) tiers this preset by configure try, not
@@ -121,7 +134,9 @@ final class VendorLowLatencyKeys {
         Map<String, Integer> mtkShort = new LinkedHashMap<>(mtk);
         mtkShort.put("vendor.mtk.vdec.preload.frame.count", 0);
         mtkShort.put("vendor.mtk.vdec.buffer.fetch.timeout.ms", 2);
+        mtkShort.put("vendor.mtk.vdec.buffer.fetch.timeout.ms.value", 2);
         mtkShort.put("vendor.mtk.vdec.bq.guard.interval.time", 2);
+        mtkShort.put("vendor.mtk.vdec.bq.guard.interval.time.value", 2);
         mtkShort.put("vendor.mtk.vdec.input.max.queue.depth", 2);
         mtkShort.put("vendor.mtk.vdec.output.max.queue.depth", 2);
         MEDIATEK_SHORT = Collections.unmodifiableMap(mtkShort);
@@ -141,21 +156,44 @@ final class VendorLowLatencyKeys {
 
     /**
      * Keys to set for a decoder exposing these integer vendor parameters: every known key it
-     * declares, plus any other integer switch whose name says it enables low latency.
+     * declares, plus any other integer switch whose name says it enables low latency. Qualcomm's
+     * extension keys are left out unless the decoder name is Qualcomm's, even when the decoder
+     * declares them (issue 129).
      */
-    static Map<String, Integer> forSupported(Collection<String> integerParams) {
+    static Map<String, Integer> forSupported(String decoderName, Collection<String> integerParams) {
+        boolean qualcomm = isQualcommDecoder(decoderName);
         Map<String, Integer> keys = new LinkedHashMap<>();
         for (Map.Entry<String, Integer> known : KNOWN.entrySet()) {
-            if (containsIgnoreCase(integerParams, known.getKey())) {
+            if ((qualcomm || !isQualcommExt(known.getKey())) &&
+                    containsIgnoreCase(integerParams, known.getKey())) {
                 keys.put(known.getKey(), known.getValue());
             }
         }
         for (String param : integerParams) {
-            if (!containsIgnoreCase(keys.keySet(), param) && looksLikeLowLatencySwitch(param)) {
+            if ((qualcomm || !isQualcommExt(param)) && !containsIgnoreCase(keys.keySet(), param)
+                    && looksLikeLowLatencySwitch(param)) {
                 keys.put(param, 1);
             }
         }
         return keys;
+    }
+
+    /** Whether a codec name is one of Qualcomm's, matched by prefix like the rest of the code. */
+    static boolean isQualcommDecoder(String decoderName) {
+        if (decoderName == null) {
+            return false;
+        }
+        String lower = decoderName.toLowerCase(Locale.ROOT);
+        for (String prefix : QUALCOMM_DECODER_PREFIXES) {
+            if (lower.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isQualcommExt(String key) {
+        return key.toLowerCase(Locale.ROOT).startsWith(QUALCOMM_EXT_PREFIX);
     }
 
     /**
@@ -184,14 +222,36 @@ final class VendorLowLatencyKeys {
     }
 
     /**
+     * Whether this MediaTek configure target is AV1, including Dolby Vision Profile 10 decoders
+     * ({@code c2.mtk.dvav1*}) whose MIME type is {@code video/dolby-vision} rather than
+     * {@code video/av01}.
+     */
+    static boolean isMediaTekAv1(String mimeType, String decoderName) {
+        if ("video/av01".equals(mimeType)) {
+            return true;
+        }
+        if (decoderName == null) {
+            return false;
+        }
+        String lower = decoderName.toLowerCase(Locale.ROOT);
+        return (lower.startsWith("c2.mtk.") || lower.startsWith("omx.mtk."))
+                && (lower.contains("av1") || lower.contains("dvav1"));
+    }
+
+    /**
      * The whole MediaTek preset for a configure try, set by name whether or not the decoder lists
-     * it: the shorter queues on try 0, the full preset after that. AV1 gets only the switches
-     * (MEDIATEK_AV1) on every try: a MediaTek AV1 decoder on a Fire TV showed rainbow colours for
-     * whole streams with the shorter queues and again with the full preset, without reporting a
-     * single error and with no loss on the PC's side, so no fallback try ran (issue 56).
+     * it: the shorter queues on try 0, the full preset after that. AV1 (and AV1 Dolby Vision) gets
+     * only the switches (MEDIATEK_AV1) on every try: a MediaTek AV1 decoder on a Fire TV showed
+     * rainbow colours for whole streams with the shorter queues and again with the full preset,
+     * without reporting a single error and with no loss on the PC's side, so no fallback try ran
+     * (issue 56).
      */
     static Map<String, Integer> mediaTekKeys(int tryNumber, String mimeType) {
-        if ("video/av01".equals(mimeType)) {
+        return mediaTekKeys(tryNumber, mimeType, null);
+    }
+
+    static Map<String, Integer> mediaTekKeys(int tryNumber, String mimeType, String decoderName) {
+        if (isMediaTekAv1(mimeType, decoderName)) {
             return MEDIATEK_AV1;
         }
         return tryNumber == 0 ? MEDIATEK_SHORT : MEDIATEK;

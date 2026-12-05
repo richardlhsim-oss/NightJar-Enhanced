@@ -1,0 +1,5 @@
+• Added Local mouse cursor for USB/Bluetooth mice and touchpads on Android.
+• Restored LB/RB Control Center shortcuts (LT/RT switch tabs) and double-tap Win on the PC keyboard for Start.
+• Fixed 90/120 fps streams capping to 60 fps and stuttering on Android TVs reporting 60 Hz.
+• Hardened USB forwarding for composite controllers and fixed extra gamepad buttons (8BitDo L4/R4).
+• Steam Deck announces as Steam Deck for automatic usbip-win2 passthrough.

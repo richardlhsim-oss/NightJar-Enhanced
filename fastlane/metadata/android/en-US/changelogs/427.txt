@@ -1,0 +1,3 @@
+• Fixed trackpad axis swap and sensitivity scaling on relative-mouse, scroll, and native touchpad input.
+• Fixed high-resolution/high-refresh streams (e.g. 3200x2880@120) skipping valid decoders and improved AV1 Dolby Vision Profile 10 setup.
+• Fixed async MediaCodec input/flush races, softened PC keyboard key opacity, guarded empty-vibrator rumble crashes, and fixed recovery dialog repeats.

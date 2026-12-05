@@ -35,7 +35,7 @@ public class MediaCodecOutputFormatTest {
     }
 
     @Test
-    @Config(sdk = {23, 28, 29})
+    @Config(sdk = {28, 29})
     public void packedSamplesBypassDecoderColorConversion() {
         MediaFormat format = MediaFormat.createVideoFormat("video/hevc", 2560, 2880);
         format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
@@ -50,7 +50,7 @@ public class MediaCodecOutputFormatTest {
     }
 
     @Test
-    public void packedChromaRequiresOptInAndTheRustEngine() {
+    public void packedChromaRequiresOptIn() {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
@@ -58,9 +58,7 @@ public class MediaCodecOutputFormatTest {
             MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
                     null, 0, false, false, "", null);
             assertEquals(-1, renderer.setChromaPacking(1, 2560, 1440, 1, 0));
-            prefs.experimentalPacked444 = true;
-            assertEquals(-1, renderer.setChromaPacking(1, 2560, 1440, 1, 0));
-            prefs.rustEngine = true;
+            prefs.packed444 = true;
             assertEquals(-1, renderer.setChromaPacking(3, 2560, 1440, 1, 0));
             assertEquals(0, renderer.setChromaPacking(2, 2560, 1440, 1, 0));
             assertEquals(2, ((Packed444) ReflectionHelpers.getField(renderer, "packing")).version);
@@ -79,8 +77,7 @@ public class MediaCodecOutputFormatTest {
                 ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
                 PreferenceConfiguration prefs = new PreferenceConfiguration();
                 prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
-                prefs.experimentalPacked444 = true;
-                prefs.rustEngine = true;
+                prefs.packed444 = true;
                 final int probed = modes;
                 MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
                         null, 0, false, true, "", null) {
@@ -123,21 +120,20 @@ public class MediaCodecOutputFormatTest {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
-            prefs.rustEngine = true;
             java.util.concurrent.atomic.AtomicInteger probes = new java.util.concurrent.atomic.AtomicInteger();
             MediaCodecDecoderRenderer renderer = packedRenderer(activity.get(), prefs, fps -> {
                 probes.incrementAndGet();
                 return 0b0011;
             });
             // A session reconnected without packed chroma: no probe, no modes, the PC is not asked for them.
-            prefs.experimentalPacked444 = false;
+            prefs.packed444 = false;
             assertEquals(0, renderer.preparePacked444Modes(hevc10, 1920, 1080, 120));
             assertEquals(0, probes.get());
             assertEquals(hevc10, renderer.prepareVideoFormats(hevc10, 1920, 1080, 120));
             assertNull(renderer.packedHdrDropReason());
             assertEquals(0, probes.get());
 
-            prefs.experimentalPacked444 = true;
+            prefs.packed444 = true;
             // The launch asks, then the connection: one decode, not two.
             assertEquals(0b0011, renderer.preparePacked444Modes(hevc10, 1920, 1080, 120));
             assertEquals(0b0011, renderer.preparePacked444Modes(hevc10, 1920, 1080, 120));
@@ -163,8 +159,7 @@ public class MediaCodecOutputFormatTest {
                 ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
                 PreferenceConfiguration prefs = new PreferenceConfiguration();
                 prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
-                prefs.experimentalPacked444 = true;
-                prefs.rustEngine = true;
+                prefs.packed444 = true;
                 MediaCodecDecoderRenderer[] holder = new MediaCodecDecoderRenderer[1];
                 holder[0] = packedRenderer(activity.get(), prefs, fps -> {
                     // What the real probe leaves behind: 8-bit verified, 10-bit not, and why.
@@ -204,14 +199,13 @@ public class MediaCodecOutputFormatTest {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
-            prefs.experimentalPacked444 = true;
-            prefs.rustEngine = true;
+            prefs.packed444 = true;
             MediaCodecDecoderRenderer renderer = packedRenderer(activity.get(), prefs, fps -> 0b0011);
             renderer.prepareVideoFormats(hevc | hevc10, 1920, 1080, 60);
             assertNull(renderer.packedHdrDropReason());
             assertEquals(true, ReflectionHelpers.getField(renderer, "packedTenBitOffered"));
             // A session without packed chroma offers none.
-            prefs.experimentalPacked444 = false;
+            prefs.packed444 = false;
             renderer.prepareVideoFormats(hevc | hevc10, 1920, 1080, 60);
             assertEquals(false, ReflectionHelpers.getField(renderer, "packedTenBitOffered"));
         }
@@ -241,8 +235,7 @@ public class MediaCodecOutputFormatTest {
                 ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
                 PreferenceConfiguration prefs = new PreferenceConfiguration();
                 prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
-                prefs.experimentalPacked444 = true;
-                prefs.rustEngine = true;
+                prefs.packed444 = true;
                 int device = (int) c[0];
                 MediaCodecDecoderRenderer renderer = packedRenderer(activity.get(), prefs, fps -> device);
                 renderer.setHostPacked444Modes((int) c[1]);

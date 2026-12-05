@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_gamepad_menu_combo">Кнопки для показа/скрытия Центра управления</string>
+    <string name="summary_list_gamepad_menu_combo">Удерживайте эти кнопки вместе, чтобы открыть Центр управления с контроллера, и ещё раз, чтобы закрыть его. Выберите сочетание, которое не используют ваши игры; сочетание для выхода из трансляции выбрать нельзя.</string>
+    <string name="gamepad_menu_combo_unset">Не задано</string>
+    <string name="gamepad_menu_combo_reset">Сбросить</string>
+</resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="pin_lock_title">Khóa bằng PIN</string>
-    <string name="pin_lock_summary">Yêu cầu mã PIN khi mở Nightjar hoặc bắt đầu một luồng phát. Mã PIN đã quên chỉ có thể đặt lại bằng cách xóa dữ liệu ứng dụng Nightjar trong phần cài đặt Android, thao tác này cũng xóa các PC đã ghép nối.</string>
+    <string name="pin_lock_summary">Yêu cầu mã PIN để mở Nightjar hoặc bắt đầu truyền phát.</string>
     <string name="pin_set">Đặt mã PIN</string>
     <string name="pin_change">Đổi mã PIN</string>
     <string name="pin_remove">Xóa mã PIN</string>
@@ -48,4 +48,6 @@
     <string name="pin_key_delete">Xóa</string>
     <string name="pin_key_confirm">Xác nhận</string>
     <string name="pin_dots_description">Đã nhập %1$d trên %2$d chữ số</string>
+    <string name="pin_pcs_none_off">Chưa chọn PC nào; đã tắt khóa.</string>
+    <string name="pin_save_failed">Không thể lưu mã PIN. Hãy thử lại.</string>
 </resources>

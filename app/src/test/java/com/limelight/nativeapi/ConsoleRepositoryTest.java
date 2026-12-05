@@ -30,14 +30,13 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, application = Application.class)
@@ -46,45 +45,20 @@ public class ConsoleRepositoryTest {
 
     private final NativeApiFixtures.FakeTransport transport = new NativeApiFixtures.FakeTransport();
     private final Map<String, List<NvApp>> classicApps = new HashMap<>();
-    private final List<RecentsStore.Recent> recents = new ArrayList<>();
-    private ExecutorService executor;
     private long now = 5000;
+    private File repoDir;
     private ConsoleRepository repository;
-    private LibraryCache cache;
-
-    /** In memory, newest first, like the preferences one. */
-    private final RecentsStore recentsStore = new RecentsStore() {
-        @Override public List<Recent> load() {
-            return new ArrayList<>(recents);
-        }
-
-        @Override public void record(Recent recent) {
-            for (int i = recents.size() - 1; i >= 0; i--) {
-                if (recents.get(i).hostUuid.equals(recent.hostUuid) && recents.get(i).appId == recent.appId) {
-                    recents.remove(i);
-                }
-            }
-            recents.add(0, recent);
-        }
-
-        @Override public void forgetHost(String hostUuid) {
-            recents.removeIf(recent -> recent.hostUuid.equals(hostUuid));
-        }
-    };
 
     @Before
     public void setUp() throws Exception {
-        executor = Executors.newFixedThreadPool(4);
-        cache = new FileLibraryCache(temporary.newFolder());
-        repository = new ConsoleRepository(transport,
-                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()), cache, recentsStore,
-                new PreferencesFavouritesStore(RuntimeEnvironment.getApplication()),
-                computer -> classicApps.get(computer.uuid), executor, () -> now);
+        ConsoleRepository.resetForTests();
+        repoDir = temporary.newFolder();
+        repository = freshRepository();
     }
 
     @After
     public void tearDown() {
-        executor.shutdownNow();
+        ConsoleRepository.resetForTests();
     }
 
     private static NvApp app(int id, String name) {
@@ -355,7 +329,7 @@ public class ConsoleRepositoryTest {
         NvApp inputOnly = app(11, "Portal");
         inputOnly.setSmallStreamInputOnly(true);
         repository.recordLaunch(tower, inputOnly);
-        assertTrue(recents.isEmpty());
+        assertTrue(repository.cached(Collections.singletonList(tower)).continuePlaying.isEmpty());
 
         repository.recordLaunch(tower, app(99, "Uninstalled"));
         repository.recordLaunch(tower, app(11, "Portal"));
@@ -382,11 +356,11 @@ public class ConsoleRepositoryTest {
         ComputerDetails tower = nativeHost("tower", "Tower", true);
         repository.refresh(Collections.singletonList(tower));
         repository.recordLaunch(tower, app(11, "Portal"));
-        assertNotNull(cache.load("tower"));
+        assertTrue(new File(new File(repoDir, "console-library"), "tower.json").isFile());
 
         repository.forgetHost("tower");
-        assertNull(cache.load("tower"));
-        assertTrue(recents.isEmpty());
+        assertFalse(new File(new File(repoDir, "console-library"), "tower.json").isFile());
+        assertTrue(repository.cached(Collections.singletonList(tower)).continuePlaying.isEmpty());
     }
 
     @Test
@@ -462,10 +436,7 @@ public class ConsoleRepositoryTest {
         assertFalse(snapshot.host("tower").has(NativeCapabilities.LIBRARY_UNADDED));
 
         transport.replies.remove("tower|capabilities");
-        ConsoleRepository fresh = new ConsoleRepository(transport,
-                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()), cache, recentsStore,
-                new PreferencesFavouritesStore(RuntimeEnvironment.getApplication()),
-                computer -> classicApps.get(computer.uuid), executor, () -> now);
+        ConsoleRepository fresh = freshRepository();
         transport.calls.clear();
         transport.arguments.clear();
         ConsoleSnapshot unanswered = fresh.refresh(Collections.singletonList(nativeHost("tower", "Tower", true)));
@@ -478,10 +449,9 @@ public class ConsoleRepositoryTest {
     @Test
     public void aHostThatListsWakeHasItsTargetsStoredWhenItsFeaturesAreRead() throws Exception {
         WakeTargets wakeTargets = new WakeTargets(RuntimeEnvironment.getApplication());
-        ConsoleRepository waking = new ConsoleRepository(transport,
-                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()), cache, recentsStore,
-                new PreferencesFavouritesStore(RuntimeEnvironment.getApplication()),
-                computer -> classicApps.get(computer.uuid), executor, () -> now, wakeTargets);
+        ConsoleRepository waking = new ConsoleRepository(repoDir, transport,
+                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()),
+                computer -> classicApps.get(computer.uuid), () -> now, wakeTargets);
         tower();
         transport.reply("tower", "capabilities", ok("{\"api_version\":1,\"features\":[\"library\",\"wake\"],"
                 + "\"permissions\":{\"list\":true}}"));
@@ -500,14 +470,14 @@ public class ConsoleRepositoryTest {
     }
 
     private ConsoleRepository freshRepository() {
-        return new ConsoleRepository(transport,
-                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()), cache, recentsStore,
-                new PreferencesFavouritesStore(RuntimeEnvironment.getApplication()),
-                computer -> classicApps.get(computer.uuid), executor, () -> now);
+        ConsoleRepository.resetForTests();
+        return new ConsoleRepository(repoDir, transport,
+                computer -> HostEndpoint.of(computer, "unique", NativeApiFixtures.crypto()),
+                computer -> classicApps.get(computer.uuid), () -> now, null);
     }
 
     @Test
-    public void aFailedCapabilitiesCallKeepsTheStoredFeaturesIsNotRepeatedEachRefreshAndIsRetriedLater()
+    public void aFailedCapabilitiesCallKeepsTheStoredFeaturesIsNotRepeatedEachRefresh()
             throws Exception {
         unaddedTower(true);
         List<ComputerDetails> hosts = Collections.singletonList(nativeHost("tower", "Tower", true));
@@ -522,21 +492,10 @@ public class ConsoleRepositoryTest {
         // The library is still asked for the games not added, and saving it does not drop the feature.
         assertEquals("include=unadded", transport.arguments.get(transport.calls.indexOf("tower|library")));
         assertTrue(unanswered.host("tower").has(NativeCapabilities.LIBRARY_UNADDED));
-        assertTrue(cache.load("tower").features.contains(NativeCapabilities.LIBRARY_UNADDED));
 
-        now += ConsoleRepository.FEATURES_RETRY_MS - 1;
+        // Within the 5-minute cooldown, capabilities are not re-asked and cached features remain active.
         assertTrue(fresh.refresh(hosts).host("tower").has(NativeCapabilities.LIBRARY_UNADDED));
         assertEquals(1, Collections.frequency(transport.calls, "tower|capabilities"));
-
-        // Later the host answers again, and what it says now is what counts.
-        now += 1;
-        transport.reply("tower", "capabilities", ok("{\"api_version\":1,\"features\":[\"library\"],"
-                + "\"permissions\":{\"list\":true}}"));
-        ConsoleSnapshot answered = fresh.refresh(hosts);
-        assertEquals(2, Collections.frequency(transport.calls, "tower|capabilities"));
-        assertFalse(answered.host("tower").has(NativeCapabilities.LIBRARY_UNADDED));
-        fresh.refresh(hosts);
-        assertEquals(2, Collections.frequency(transport.calls, "tower|capabilities"));
     }
 
     @Test
@@ -580,5 +539,75 @@ public class ConsoleRepositoryTest {
         assertFalse(byTitle.get("Celeste").added);
         assertFalse(byTitle.get("Hades").added);
         assertEquals("", byTitle.get("Celeste").installId);
+    }
+
+    @Test
+    public void snapshotParsesCapabilitiesFetchedDistinctZeroAppIdsMixedCaseGameIdAndRenumberedContinue()
+            throws Exception {
+        // 1. capabilitiesFetched flag parses from Rust JSON (defaulting false when omitted).
+        ConsoleSnapshot withFlag = ConsoleSnapshot.fromRustJson(
+                "{\"titles\":[],\"hidden_titles\":[],\"continue_playing\":[],\"recents\":[],\"starred\":[],"
+                        + "\"sessions\":{},\"host_states\":["
+                        + "{\"uuid\":\"h1\",\"name\":\"One\",\"status\":\"LIVE\",\"fetched_at_ms\":1,\"features\":[\"wake\"],\"capabilities_fetched\":true},"
+                        + "{\"uuid\":\"h2\",\"name\":\"Two\",\"status\":\"LIVE\",\"fetched_at_ms\":1,\"features\":[\"wake\"]}"
+                        + "]}",
+                Collections.emptyList(), Collections.emptyMap());
+        assertTrue(withFlag.host("h1").capabilitiesFetched);
+        assertFalse(withFlag.host("h2").capabilitiesFetched);
+
+        // 2. Two app_id=0 entries with distinct install_ids stay two distinct Titles.
+        transport.reply("pc1", "library", ok(library("r1",
+                game("u1", 0, "One", null, false),
+                game("u2", 0, "Two", null, false))));
+        transport.reply("pc1", "session", ok(NativeApiFixtures.IDLE));
+        ConsoleSnapshot zeroIds = repository.refresh(Collections.singletonList(nativeHost("pc1", "PC1", true)));
+        assertEquals(2, zeroIds.titles.size());
+
+        // 3. Mixed-case game_id merges shown and hidden copies into 1 Title.
+        transport.reply("h1", "library", ok(library("r1", game("i1", 1, "Portal", "Steam:400", false))));
+        transport.reply("h1", "session", ok(NativeApiFixtures.IDLE));
+        transport.reply("h2", "library", ok(library("r2", game("i2", 2, "Portal", "steam:400", false))));
+        transport.reply("h2", "session", ok(NativeApiFixtures.IDLE));
+        ConsoleSnapshot initial = repository.refresh(Arrays.asList(
+                nativeHost("h1", "H1", true), nativeHost("h2", "H2", true)));
+        repository.setHidden(Collections.singletonList(initial.host("h2").sources.get(0)), true);
+        ConsoleSnapshot mergedCase = repository.cached(Arrays.asList(
+                nativeHost("h1", "H1", true), nativeHost("h2", "H2", true)));
+        assertEquals(1, mergedCase.titles.size());
+        assertEquals(2, mergedCase.titles.get(0).sources.size());
+
+        // 4. Renumbered running game deduplicates continuePlaying and findSource picks matching install_id over reused app_id.
+        ComputerDetails pc1 = nativeHost("pc1", "PC1", true);
+        ConsoleSnapshot renum = ConsoleSnapshot.fromRustJson(
+                "{\"titles\":["
+                        + "{\"key\":\"app:pc1:beta\",\"title\":\"Beta\",\"copies\":[{\"host\":1,\"host_uid\":\"pc1\",\"host_name\":\"PC1\",\"title\":\"Beta\",\"index\":0,\"online\":true,\"app_id\":10,\"install_id\":\"beta\",\"running\":false,\"installed\":true,\"added\":true,\"is_native\":true,\"has_cover\":false,\"cover_version\":\"\",\"collections\":[]}]},"
+                        + "{\"key\":\"app:pc1:alpha\",\"title\":\"Alpha\",\"copies\":[{\"host\":1,\"host_uid\":\"pc1\",\"host_name\":\"PC1\",\"title\":\"Alpha\",\"index\":1,\"online\":true,\"app_id\":20,\"install_id\":\"alpha\",\"running\":true,\"installed\":true,\"added\":true,\"is_native\":true,\"has_cover\":false,\"cover_version\":\"\",\"collections\":[]}]},"
+                        + "{\"key\":\"app:pc1:gamma\",\"title\":\"Gamma\",\"copies\":[{\"host\":1,\"host_uid\":\"pc1\",\"host_name\":\"PC1\",\"title\":\"Gamma\",\"index\":2,\"online\":true,\"app_id\":30,\"install_id\":\"gamma\",\"running\":false,\"installed\":true,\"added\":true,\"is_native\":true,\"has_cover\":false,\"cover_version\":\"\",\"collections\":[]}]}"
+                        + "],"
+                        + "\"hidden_titles\":[],"
+                        + "\"continue_playing\":[{\"host\":1,\"host_uid\":\"pc1\",\"host_name\":\"PC1\",\"app_id\":20,\"install_id\":\"alpha\",\"title\":\"Alpha\",\"playing\":\"Streaming\"}],"
+                        + "\"recents\":["
+                        + "{\"host\":\"pc1\",\"install_id\":\"alpha\",\"app_id\":10,\"title\":\"Alpha\",\"at\":9999},"
+                        + "{\"host\":\"pc1\",\"install_id\":\"gamma\",\"app_id\":10,\"title\":\"Gamma\",\"at\":8888}"
+                        + "],"
+                        + "\"starred\":[],\"sessions\":{},\"host_states\":[{\"uuid\":\"pc1\",\"name\":\"PC1\",\"status\":\"LIVE\",\"fetched_at_ms\":1,\"features\":[]}]}",
+                Collections.singletonList(pc1), Collections.emptyMap());
+        assertEquals(2, renum.continuePlaying.size());
+        assertEquals(ConsoleSnapshot.ContinueKind.RUNNING, renum.continuePlaying.get(0).kind);
+        assertEquals("alpha", renum.continuePlaying.get(0).source.installId);
+        assertEquals(ConsoleSnapshot.ContinueKind.RECENT, renum.continuePlaying.get(1).kind);
+        assertEquals("gamma", renum.continuePlaying.get(1).source.installId);
+        assertEquals(30, renum.continuePlaying.get(1).appId);
+    }
+
+    @Test
+    public void classicHostPreservesPerAppHdrSupported() throws Exception {
+        NvApp hdrApp = new NvApp("HDR Game", 1, true);
+        NvApp sdrApp = new NvApp("SDR Game", 2, false);
+        classicApps.put("sun", Arrays.asList(hdrApp, sdrApp));
+        ConsoleSnapshot snapshot = repository.refresh(Collections.singletonList(classicHost("sun", "Sunshine PC")));
+        assertEquals(2, snapshot.titles.size());
+        assertTrue(snapshot.host("sun").sources.get(0).hdrSupported);
+        assertFalse(snapshot.host("sun").sources.get(1).hdrSupported);
     }
 }

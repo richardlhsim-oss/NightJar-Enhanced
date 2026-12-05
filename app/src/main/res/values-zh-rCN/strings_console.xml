@@ -16,7 +16,7 @@
     <string name="console_badge_running">运行中</string>
     <string name="console_badge_suspended">已暂停</string>
     <string name="console_card_on_host">位于 %1$s</string>
-    <string name="console_card_on_hosts">位于 %1$d 台主机</string>
+    <string name="console_card_on_hosts">位于 %1$d 台电脑</string>
     <string name="console_host_games">游戏：%1$d</string>
     <string name="console_host_saved_games">已离线。已保存的游戏：%1$d</string>
     <string name="console_host_offline">已离线</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">%1$s 正在运行。开始此游戏会将其关闭。</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">主要设置</string>
-    <string name="console_home_setting_title">在主页打开</string>
-    <string name="console_home_setting_summary">从可继续的游戏和游戏库开始。关闭后从 PC 列表开始。</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">最近玩过</string>
     <string name="console_row_other">其他应用</string>
@@ -65,4 +63,6 @@
     <string name="pc_status_online">在线</string>
     <string name="pc_status_not_paired">未配对</string>
     <string name="pc_action_wake">唤醒</string>
+    <string name="console_filter_only_pc">只显示此 PC 的游戏</string>
+    <string name="console_filter_all_pcs">显示所有 PC 的游戏</string>
 </resources>

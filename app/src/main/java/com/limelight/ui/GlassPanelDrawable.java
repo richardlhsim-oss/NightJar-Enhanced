@@ -39,6 +39,8 @@ public final class GlassPanelDrawable extends Drawable {
     private int baseFill;
     /** The user's opacity for the fill, or below 0 for the recipe's own. */
     private float fillOpacity = -1f;
+    /** What the whole panel's alpha is scaled by: fill, sheen, rim and hairline (1 leaves the recipe as it is). */
+    private float opacityScale = 1f;
 
     private GlassPanelDrawable(Context context, float[] radii) {
         this.radii = radii;
@@ -95,8 +97,10 @@ public final class GlassPanelDrawable extends Drawable {
     }
 
     /**
-     * A user's opacity setting for the panel (0 to 1): the fill's own alpha, so 1 is opaque and the recipe's colour stays.
-     * Only the fill: what stands on the panel keeps its own.
+     * A user's opacity setting for the panel (0 to 1): scales the recipe fill's own alpha so 1 keeps the recipe
+     * and lower values let more of the stream through while keeping its colour. High Contrast ({@link GlassTier#SOLID})
+     * ignores reductions so its solid panel never drops below its contrast floor. Only the fill: what stands on the
+     * panel keeps its own.
      */
     public void setFillOpacity(float opacity) {
         fillOpacity = Math.max(0f, Math.min(1f, opacity));
@@ -106,7 +110,38 @@ public final class GlassPanelDrawable extends Drawable {
 
     private void setFill(int color) {
         baseFill = color;
-        fill.setColor(fillOpacity < 0f ? color : ColorUtils.setAlphaComponent(color, Math.round(255 * fillOpacity)));
+        int shown = (fillOpacity < 0f || (spec != null && spec.solid)) ? color
+                : ColorUtils.setAlphaComponent(color, Math.round(android.graphics.Color.alpha(color) * fillOpacity));
+        fill.setColor(scaled(shown));
+    }
+
+    /**
+     * Scales the whole panel's alpha, its fill, sheen, rim and hairline, by {@code scale} (0 to 1), so a HUD the player keeps
+     * on can let more of the game through. 1 draws the recipe as it is. High Contrast ({@link GlassTier#SOLID}) ignores
+     * reductions so its solid panel never drops below its 7:1 contrast floor.
+     */
+    public void setOpacityScale(float scale) {
+        opacityScale = Math.max(0f, Math.min(1f, scale));
+        applyOpacityScale();
+        invalidateSelf();
+    }
+
+    private float effectiveOpacityScale() {
+        return spec != null && spec.solid ? 1f : opacityScale;
+    }
+
+    private void applyOpacityScale() {
+        setFill(baseFill);
+        int alpha = Math.round(255 * effectiveOpacityScale());
+        sheen.setAlpha(alpha);
+        rim.setAlpha(alpha);
+        if (spec != null) hairline.setColor(scaled(spec.hairline));
+    }
+
+    private int scaled(int color) {
+        float effective = effectiveOpacityScale();
+        return effective >= 1f ? color
+                : ColorUtils.setAlphaComponent(color, Math.round(android.graphics.Color.alpha(color) * effective));
     }
 
     /**
@@ -128,13 +163,19 @@ public final class GlassPanelDrawable extends Drawable {
     private void useMenuRecipe(boolean overBlur) {
         spec = AppTheme.isHighContrast(menuContext) ? GlassSpec.of(menuContext, "menu", GlassTier.SOLID, false)
                 : overBlur ? GlassSpec.menuWindow(menuContext) : GlassSpec.of(menuContext, "menu", GlassTier.BAKED, false);
-        setFill(spec.fill);
+        baseFill = spec.fill;
+        applyOpacityScale();
         rim.setStrokeWidth(spec.rimWidth);
     }
 
     /** What the panel is filled with now. */
     int fillColor() {
         return fill.getColor();
+    }
+
+    /** The rim paint's alpha now. */
+    int rimAlpha() {
+        return rim.getAlpha();
     }
 
     /** All corners round: a dialog. */

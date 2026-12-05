@@ -1,16 +1,18 @@
 # Building Nightjar
 
-[Documentation](index.md)
+[Nightjar docs](index.md) › [For developers](index.md#for-developers)
 
 ## Install a published or development build
 
-Get published APKs from [Nightjar releases](https://github.com/RamazanKara/nightjar/releases), or build one yourself as described below. Open the APK on Android 5.0 or newer and allow installation from the app opening it; no root is needed. With USB debugging enabled, `adb install -r app-nonRoot-debug.apk` also installs it.
+This page covers the Android app and the release workflow. The desktop client for Windows, Linux and macOS has its own [install](../protocol/desktop/README.md#installing) and [build](../protocol/desktop/README.md#building) steps, with the Mac's [build and verification](../protocol/desktop/README.md#macos) in the same guide.
+
+Get published APKs from [Nightjar releases](https://github.com/RamazanKara/nightjar/releases), or build one yourself as described below. Open the APK on Android 7.1 or newer and allow installation from the app opening it; no root is needed. With USB debugging enabled, `adb install -r app-debug.apk` also installs it.
 
 Updates require the same signing key. Debug APKs built on different machines use different keys; changing keys requires uninstalling the old app, which removes settings and pairing identity. The normal package ID remains `com.butterpollo.client`; debug builds use `com.butterpollo.client.debug` and a `(Debug)` label.
 
 ## Toolchain and source
 
-Use JDK 21 and the Android SDK/NDK already installed on your machine. Android 16 Robolectric tests require JDK 21. The repository pins compile SDK 37, target SDK 36, minimum SDK 21, NDK `29.0.14206865`, Android Gradle Plugin `9.4.0` and Gradle `9.7.1`. Check [app/build.gradle](../app/build.gradle), [build.gradle](../build.gradle) and the [wrapper configuration](../gradle/wrapper/gradle-wrapper.properties) when updating the toolchain.
+Use JDK 21 and the Android SDK/NDK already installed on your machine. Android 16 Robolectric tests require JDK 21. The repository pins compile SDK 37, target SDK 36, minimum SDK 25, NDK `29.0.14206865`, Android Gradle Plugin `9.4.0` and Gradle `9.7.1`. Check [app/build.gradle](../app/build.gradle), [build.gradle](../build.gradle) and the [wrapper configuration](../gradle/wrapper/gradle-wrapper.properties) when updating the toolchain.
 
 The SDK Manager package for compile SDK 37 is `platforms;android-37.0`, not `platforms;android-37`. Install it together with `build-tools;36.0.0`, `platform-tools` and `ndk;29.0.14206865` when preparing a clean build environment.
 
@@ -34,20 +36,20 @@ git submodule update --init --recursive --jobs 2
 From the repository root in PowerShell:
 
 ```powershell
-.\gradlew.bat --no-daemon --max-workers=2 :app:assembleNonRootDebug :app:lintNonRootDebug :app:testNonRootDebugUnitTest
+.\gradlew.bat --no-daemon --max-workers=2 :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 ```
 
 On Linux/macOS:
 
 ```sh
-bash gradlew --no-daemon --max-workers=2 :app:assembleNonRootDebug :app:lintNonRootDebug :app:testNonRootDebugUnitTest
+bash gradlew --no-daemon --max-workers=2 :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 ```
 
-`--no-daemon` avoids retaining a build daemon and `--max-workers=2` limits Gradle workers. Native make and unit-test forks are also capped at two in the app build. Add `--offline` only when the wrapper distribution and dependencies are cached; it does not supply missing artifacts. For a smaller arm64-only APK, add `-PabiFilters=arm64-v8a`; comma-separated ABI values are also accepted.
+`--no-daemon` avoids retaining a build daemon and `--max-workers=2` limits Gradle workers. Native make and unit-test forks are also capped at two in the app build (`-PunitTestForks=N` changes the forks; each takes up to 2 GB, and on CI's four cores four forks were slower than two). Add `--offline` only when the wrapper distribution and dependencies are cached; it does not supply missing artifacts. For a smaller arm64-only APK, add `-PabiFilters=arm64-v8a`; comma-separated ABI values are also accepted.
 
 With the local build cache on (`org.gradle.caching=true` in `~/.gradle/gradle.properties`), another checkout or a clean build takes compiled classes and the Rust engine from the cache. A cold arm64 debug build and unit-test run in a second checkout dropped from 139 to 58 s.
 
-The JVM suite includes Robolectric tests. Reports go to `app/build/reports/tests/testNonRootDebugUnitTest/index.html` and `app/build/reports/lint-results-nonRootDebug.html`. A failed lint/test task is a failed check even when assembly succeeds.
+The JVM suite includes Robolectric tests. Reports go to `app/build/reports/tests/testDebugUnitTest/index.html` and `app/build/reports/lint-results-debug.html`. A failed lint/test task is a failed check even when assembly succeeds.
 
 CI rebuilds the Rust protocol libraries from source and runs all native regression tests on Linux, including ASan/UBSan and the production Rust parser:
 
@@ -55,7 +57,7 @@ CI rebuilds the Rust protocol libraries from source and runs all native regressi
 bash scripts/test-native.sh
 ```
 
-This requires a C/C++ compiler, OpenSSL development headers and Rust. Gradle and the native runner apply the checked-in native fixes before compiling and fail if the patches do not apply. [The Android workflow](../.github/workflows/android.yml) also builds both release flavors, runs both flavors' unit tests and uploads the non-root debug APK as the `nightjar-debug` artifact. The optional [emulator smoke script](../scripts/emulator-smoke.py) requires an already configured Android SDK, Python and its expected AVD.
+This requires a C/C++ compiler, OpenSSL development headers and Rust. Gradle and the native runner apply the checked-in native fixes before compiling and fail if the patches do not apply. [The Android workflow](../.github/workflows/android.yml) runs in parallel jobs: the documentation checks below; the desktop client's tests and Clippy on Linux; a build of the debug and release APKs, uploading the debug APK as the `nightjar-debug` artifact; lint of debug and release; unit tests; and `scripts/test-native.sh`. Run by hand with a `prerelease_tag`, it also runs the emulator smoke test below and publishes a debug-signed arm64 APK as that prerelease. [The macOS workflow](../.github/workflows/macos.yml) builds, tests and packages the desktop client on Apple Silicon and Intel. The optional [emulator smoke script](../scripts/emulator-smoke.py) requires an already configured Android SDK, Python and its expected AVD.
 
 ### UI smoke captures
 
@@ -63,7 +65,7 @@ This requires a C/C++ compiler, OpenSSL development headers and Rust. Gradle and
 
 | Option | Effect |
 | --- | --- |
-| `--apk PATH` | Install another APK (default: the non-root debug build). |
+| `--apk PATH` | Install another APK (default: the debug build). |
 | `--avd NAME` or `NIGHTJAR_AVD` | Use another rootable Google APIs AVD. |
 | `--port 5556` | Use another even console port from 5554 to 5682. The script refuses to replace an emulator already on its port and stops only its own. |
 | `NIGHTJAR_EMULATOR_GPU`, `NIGHTJAR_BOOT_TIMEOUT` | Emulator GPU mode (default `swiftshader`) and boot timeout in seconds (default 180). |
@@ -76,17 +78,14 @@ The viewport matrix covers 393 dp and 412 dp at the default font size, and 393 d
 
 Emulator runs verify layout and navigation. Decoder, custom GPU driver and latency behavior need a live stream on the target device.
 
-## Flavors and outputs
+## Variants and outputs
 
-| Flavor / task | Package / output |
+| Task | Package / output |
 | --- | --- |
-| `nonRoot` | `com.butterpollo.client`; normal Android build, no root required. |
-| `root` | `com.butterpollo.client.root`; older root mouse-capture path, with maximum SDK 25. |
-| `:app:assembleNonRootDebug` | `app/build/outputs/apk/nonRoot/debug/app-nonRoot-debug.apk` |
-| `:app:assembleNonRootRelease` | `app/build/outputs/apk/nonRoot/release/app-nonRoot-release.apk` |
-| `:app:assembleRootRelease` | `app/build/outputs/apk/root/release/app-root-release.apk` |
-| `:app:bundleNonRootRelease` | `app/build/outputs/bundle/nonRootRelease/app-nonRoot-release.aab` |
-| Root equivalents | Replace `NonRoot` with `Root` in task names and `nonRoot` with `root` in output paths. |
+| `:app:assembleDebug` | `app/build/outputs/apk/debug/app-debug.apk` (`com.butterpollo.client.debug`) |
+| `:app:assembleRelease` | `app/build/outputs/apk/release/app-release.apk` (`com.butterpollo.client`) |
+| `:app:bundleRelease` | `app/build/outputs/bundle/release/app-release.aab` (`com.butterpollo.client`) |
+| `protocol/build-webos.sh` | `protocol/target/webos/com.butterpollo.nightjar_<version>_arm.ipk`, the LG webOS app; needs rustup and zig ([Nightjar on LG webOS TVs](webos.md)). |
 
 For Google Play or another store that updates the app itself, add `-PgithubUpdates=false` to the release build: it hides the in-app updater and removes `REQUEST_INSTALL_PACKAGES` from the manifest (`app/src/store`). Every release build checks its merged manifest: the GitHub build must keep that permission, the store build must not have it.
 
@@ -127,35 +126,42 @@ See Android's [APK signing instructions](https://developer.android.com/tools/apk
 Build the release APK and bundle directly:
 
 ```powershell
-.\gradlew.bat --no-daemon --max-workers=2 :app:assembleNonRootRelease :app:assembleRootRelease :app:bundleNonRootRelease :app:lintNonRootRelease :app:lintRootRelease :app:testNonRootDebugUnitTest :app:testRootDebugUnitTest
+.\gradlew.bat --no-daemon --max-workers=2 :app:assembleRelease :app:bundleRelease :app:lintRelease :app:testDebugUnitTest
 ```
 
-Or use the artifact helper, which runs release lint and both flavors' unit tests before building:
+Or use the artifact helper, which runs release lint and unit tests before building:
 
 ```powershell
 .\scripts\build-release.ps1
 ```
 
-The Linux helper is `bash scripts/build-release.sh`. Both helpers lint and build the universal non-root APK, legacy root APK, and non-root bundle with all four default ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), then print SHA-256 hashes and byte sizes for all three artifacts. They stop on validation/build failure and do not publish. Single-ABI builds are for explicit device testing, not the default downloadable release. Preserve `app/build/outputs/mapping/nonRootRelease/mapping.txt` and native debug symbols for the matching release.
+The Linux helper is `bash scripts/build-release.sh`. Both helpers lint and build the universal APK and Play bundle with all four default ABIs (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`), then print SHA-256 hashes and byte sizes for both artifacts. They stop on validation/build failure and do not publish. Single-ABI builds are for explicit device testing, not the default downloadable release. Preserve `app/build/outputs/mapping/release/mapping.txt` and native debug symbols for the matching release.
 
 Releases are built and signed by [`release.yml`](../.github/workflows/release.yml) when a `v*` tag is pushed (see below); publishing locally with `gh release create` and the release key also works. Test prereleases carry a debug-signed arm64 APK, `nightjar-arm64-debug.apk`, with the separate debug package ID and are never marked Latest.
 
+### Release candidates
+
+Rubylight's CI mirrors `client/` here once Nightjar's checks passed on its main (`nightjar-mirror.yml` in RamazanKara/Rubylight) and starts a release candidate (`rc.yml`, `.github/scripts/rc.mjs`): the prerelease `v<X.Y.Z>-rc.<N>`, where `X.Y.Z` is `versionName`, or the patch after it once that is released, and `N` counts the commits since the latest full release, so Rubylight's RC of the same commit has the same version. A push without app changes (docs, notes, `.github`) gets no RC. Its tag points at a commit outside `main` that only sets `versionName` to the RC's version, so the apps report it, and `release.yml` builds, signs and publishes it like any release, with the commits since the previous release, RC or full, as its text. When commits land close together, only the newest one's RC is built. In-app updates and Google Play never take a prerelease. RCs stay until the next full release, whose run removes them and their tags. Full releases stay manual.
+
 ### Releasing from CI
 
-Pushing a tag such as `v4.0.1` first checks that the tag equals `v` plus `versionName` in `app/build.gradle`, then runs three jobs:
+Pushing a tag such as `v4.0.1` first checks that the tag equals `v` plus `versionName` in `app/build.gradle`, then runs five jobs:
 
-- **`desktop-windows` and `desktop-linux`** build the desktop client with `protocol/desktop/package-windows.ps1` and `package-linux.sh`, including the PyroWave SDK (`scripts/build-pyrowave-sdk.*`, pinned by `protocol/desktop/pyrowave-sdk.pin`; patch 0002 and the Windows build script come from the public Rubylight repository at the `RUBYLIGHT_SHA` in `release.yml`), and check that each unpacked package loads it. The Linux job installs and starts the `.deb`, `.rpm` and AppImage in clean distributions.
-- **`release`** waits for both desktop jobs, so a failed desktop build publishes nothing. It builds the non-root APK, the root APK and the non-root bundle with the release key, and checks that all three are signed with the Nightjar certificate (SHA-256 `312ed322c7c29d1aec4fae4a3979ebcb557af44d821d7f4746c0968548eb630b`) and that the APKs' IDs are `com.butterpollo.client` and `com.butterpollo.client.root`.
+- **`desktop-windows` and `desktop-linux`** build the desktop client with `protocol/desktop/package-windows.ps1` and `package-linux.sh`, including the PyroWave SDK (`scripts/build-pyrowave-sdk.*`, pinned by `protocol/desktop/pyrowave-sdk.pin`; patch 0002 and the Windows build script come from the public Rubylight repository at the `RUBYLIGHT_SHA` in `release.yml`), and check that each unpacked package loads it. The Windows job runs natively for x86_64 (`windows-latest`, MSYS2 UCRT64 and Rust's GNU toolchain) and ARM64 (`windows-11-arm`, MSYS2 CLANGARM64 and Rust's gnullvm toolchain); both packages and installers must pass. The Linux job runs for x86_64 and aarch64 and installs and starts the packages in clean distributions; a failed aarch64 leg leaves a warning and the release ships without it.
+- **`desktop-macos`** builds the release `Nightjar.app` with `protocol/desktop/package-macos.py --zip` on an Apple Silicon and an Intel runner, and checks and launches the unpacked zip on each. The app carries an ad-hoc signature and is not notarized. A failed Mac leg, like a failed Linux aarch64 leg, leaves a warning and the release ships without it.
+- **`android`**, beside the desktop jobs, builds the APK and the Google Play bundle with the release key, and checks that both are signed with the Nightjar certificate (SHA-256 `312ed322c7c29d1aec4fae4a3979ebcb557af44d821d7f4746c0968548eb630b`) and that the APK's ID is `com.butterpollo.client`. It hands them to `release` as an artifact kept for one day.
+- **`release`** waits for the other four, so a failed build publishes nothing, and publishes their files.
 
 The release then receives these assets:
 
 | Asset | Contents |
 | --- | --- |
-| `nightjar.apk`, `nightjar-<version>.apk` | The non-root APK, also under a fixed name so `releases/latest/download/nightjar.apk` always serves the latest release |
-| `nightjar-<version>-root.apk`, `nightjar-<version>.aab` | The root APK and the non-root bundle |
-| `nightjar-<version>-mapping.txt`, `nightjar-<version>-native-debug-symbols.zip` | R8 mapping and native symbols of the non-root build, for reading crash traces |
-| `nightjar-desktop-<version>-windows-x86_64-setup.exe`, `…-windows-x86_64.zip` | The Windows installer and portable archive |
+| `nightjar.apk`, `nightjar-<version>.apk` | The universal Android APK, also under a fixed name so `releases/latest/download/nightjar.apk` always serves the latest release |
+| `nightjar-<version>.aab` | The Android bundle for Google Play (built with `-PgithubUpdates=false`: no in-app updater, no install permission) |
+| `nightjar-<version>-mapping.txt`, `nightjar-<version>-play-mapping.txt`, `nightjar-<version>-native-debug-symbols.zip` | R8 mappings of the APK and of the bundle, and their native symbols, for reading crash traces |
+| `nightjar-desktop-<version>-windows-<x86_64 or arm64>-setup.exe`, `…-windows-<x86_64 or arm64>.zip` | The Windows installer and portable archive, for x64 and ARM64 PCs |
 | `nightjar-desktop-<version>-linux-<x86_64 or aarch64>.deb`, `.rpm`, `.tar.gz`, `nightjar-desktop-<version>-<x86_64 or aarch64>.AppImage`, `.flatpak` | The Linux packages |
+| `nightjar-desktop-<version>-macos-arm64.zip`, `…-macos-x86_64.zip` | `Nightjar.app` for Apple Silicon and Intel Macs |
 | `SHA256SUMS-<version>.txt` | SHA-256 of every file above |
 
 A tag with a `-` suffix publishes a prerelease that is not marked Latest. CI replaces assets only on a draft release; on a published release it refuses to overwrite an existing asset. If the release does not exist, the workflow creates it with placeholder text; replace that with `gh release edit <tag> --notes-file <file>`. The release job does not run tests, so tag a commit whose `android.yml` run on main is green. Running the workflow by hand with `dry_run` (the default) builds and verifies everything without publishing; do that before the first real tag of a release.
@@ -182,7 +188,26 @@ The workflow passes them to Gradle as the `BP_*` variables above, so local build
 
 **Dry run first.** Before the first real tag (and after changing the secrets or the workflow), start the workflow by hand from main: `gh workflow run release.yml -R RamazanKara/nightjar -f dry_run=true`, or Actions, Release, Run workflow. It checks the secrets, decodes the keystore, builds, verifies the signatures and app IDs and deletes the keystore, but publishes nothing. Only a tag push (or a manual run on a tag with `dry_run` off) publishes.
 
-**Defender scan before the tag.** Download the dry run's `desktop-windows` artifact as one zip (`gh api repos/RamazanKara/nightjar/actions/artifacts/<artifact id>/zip > desktop-windows.zip` from cmd; `gh run download` unpacks it and writes the setup exe to disk) and run `scripts\defender-scan.ps1 <zip>` on a Windows PC with Microsoft Defender. It scans report-only and exits 2 on a threat; don't tag until it is clean. It sees the PC's signatures and already-flagged files, not the cloud's verdict on a first launch (Nightjar 4.4.0's first build passed it and was flagged when started), so start the unpacked build once on that PC as well. That verdict belonged to the one file: a rebuild of the same commit and the same exe with a new PE timestamp both started clean, so a build flagged on first launch is rebuilt and checked again, and goes to Microsoft as a false positive if it stays flagged.
+**Signing the Windows files.** With the repository variable `CERTUM_SIGNING` set to `true`, the `sign-windows` job signs both Windows builds with the maintainer's Certum certificate before `release` writes the hashes: on one x64 runner it logs in to SimplySign (`scripts/certum-login.ps1`, with the `release-signing` environment's secrets), signs `nightjar.exe` in each zip and rebuilds both installers signed (`scripts/sign-windows-release.ps1 -From`), and runs the install test on the signed x86_64 one. A dry run signs too, so it tests the login. If signing fails, nothing is published. By hand, on a PC where SimplySign Desktop is connected, `.\scripts\sign-windows-release.ps1 -Tag v<version>` signs an unsigned draft's Windows files and replaces them and `SHA256SUMS-<version>.txt`.
+
+**Defender scan before the tag.** Download the dry run's `windows-release` artifact (the files the release ships, signed when `CERTUM_SIGNING` is on) as one zip (`gh api repos/RamazanKara/nightjar/actions/artifacts/<artifact id>/zip > desktop-windows.zip` from cmd; `gh run download` unpacks it and writes the setup exe to disk) and run `scripts\defender-scan.ps1 <zip>` on a Windows PC with Microsoft Defender. It scans report-only and exits 2 on a threat; don't tag until it is clean. It sees the PC's signatures and already-flagged files, not the cloud's verdict on a first launch (Nightjar 4.4.0's first build passed it and was flagged when started), so start the unpacked build once on that PC as well. That verdict belonged to the one file: a rebuild of the same commit and the same exe with a new PE timestamp both started clean, so a build flagged on first launch is rebuilt and checked again, and goes to Microsoft as a false positive if it stays flagged.
+
+### Google Play
+
+Publishing a GitHub release (directly from `.github/workflows/release.yml` via `workflow_call`, or making a draft public by hand; prereleases and release candidates are skipped) runs `.github/workflows/play.yml`. It downloads that release's `nightjar-<version>.aab`, the bundle's mapping and the native symbols and runs `scripts/play_upload.py`, which uploads them to Google Play and sets the release on one track with the notes from `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt` (`de` becomes `de-DE`; Play allows 500 characters per language). The track is the `PLAY_TRACK` repository variable (`production` when unset; set `alpha` for closed testing). Committing the upload sends it, with any other pending Play Console changes, for review straight away (managed publishing is off). If Play accepts only a draft release, the script uploads a draft and says so, and the release is rolled out in Play Console. To upload a release again or to another track, run the workflow by hand with the tag and track.
+
+It needs the `PLAY_SERVICE_ACCOUNT_JSON` secret: the JSON key of a Google Cloud service account with the Google Play Android Developer API enabled in its project, invited in Play Console (Users and permissions) with release rights for Nightjar. Without it the run only leaves a notice. Set it from the key file and delete the file afterwards:
+
+```powershell
+Get-Content -Raw C:\path\to\key.json | gh secret set PLAY_SERVICE_ACCOUNT_JSON -R RamazanKara/nightjar
+```
+
+To check the key and its Play Console access without uploading anything, run the workflow by hand with `check_only`: it opens an edit, lists the tracks and discards it. To push updated store listing copy and screenshots from `fastlane/metadata/android` without uploading a bundle, run it with `sync_listing=true`.
+
+```sh
+gh workflow run play.yml -R RamazanKara/nightjar -f check_only=true
+gh workflow run play.yml -R RamazanKara/nightjar -f sync_listing=true
+```
 
 ## Documentation checks
 
@@ -191,6 +216,8 @@ Use Python 3.10+ and Node.js 18+; these scripts use only standard libraries and 
 ```sh
 python scripts/generate-settings.py
 git diff --exit-code -- docs/settings.md
+python scripts/test_gen_design_tokens.py
+python scripts/test_play_upload.py
 node --test scripts/check-doc-links.test.mjs scripts/build-release.test.mjs scripts/add-device-results.test.mjs scripts/device-docs.test.mjs scripts/device-results-issue.test.mjs
 node scripts/check-doc-links.mjs
 node scripts/device-docs.mjs --check

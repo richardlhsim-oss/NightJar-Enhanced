@@ -14,7 +14,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 
-import androidx.annotation.RequiresApi;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -188,7 +187,6 @@ public class EchoProbeActivity extends Activity {
     }
 
     private static String routeOf(AudioRecord record) {
-        if (Build.VERSION.SDK_INT < 24) return "?";
         AudioDeviceInfo device = record.getRoutedDevice();
         return device == null ? "none" : device.getType() + "/" + device.getProductName();
     }
@@ -225,7 +223,7 @@ public class EchoProbeActivity extends Activity {
                 return;
             case "aaudio": {
                 Class.forName("com.limelight.nvstream.jni.MoonBridge");
-                Method open = AndroidAudioRenderer.class.getDeclaredMethod("nativeOpenAudio", int.class, long.class);
+                Method open = AndroidAudioRenderer.class.getDeclaredMethod("nativeOpenAudio", int.class, int.class, int.class, long.class);
                 Method write = AndroidAudioRenderer.class.getDeclaredMethod("nativeWriteAudio", long.class, short[].class, int.class);
                 Method queued = AndroidAudioRenderer.class.getDeclaredMethod("nativeAudioQueued", long.class);
                 Method close = AndroidAudioRenderer.class.getDeclaredMethod("nativeCloseAudio", long.class);
@@ -233,7 +231,7 @@ public class EchoProbeActivity extends Activity {
                 write.setAccessible(true);
                 queued.setAccessible(true);
                 close.setAccessible(true);
-                long handle = (long) open.invoke(null, RATE, 0L);
+                long handle = (long) open.invoke(null, RATE, 2, 0x3, 0L);
                 if (handle == 0) throw new IllegalStateException("AAudio did not open");
                 short[] part = new short[chunk];
                 for (int offset = 0; offset < stereo.length; offset += chunk) {
@@ -251,12 +249,10 @@ public class EchoProbeActivity extends Activity {
             }
             default:
                 // The AudioTrack arms use AudioTrack.Builder; minSdk is 21.
-                if (Build.VERSION.SDK_INT < 23) throw new IllegalStateException("the " + play + " arm needs Android 6 or newer");
                 playTrack(play.equals("voice"), stereo, chunk);
         }
     }
 
-    @RequiresApi(23)
     private static void playTrack(boolean voice, short[] stereo, int chunk) throws InterruptedException {
         AudioAttributes.Builder attributes = new AudioAttributes.Builder()
                 .setUsage(voice ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_GAME);

@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="host_update_available">Update auf Rubylight %1$s verfügbar</string>
-    <string name="host_update_stream_notice">Rubylight %1$s ist verfügbar. Aktualisiere es im Bereich „Wartung“ des Hosts.</string>
+    <string name="host_update_stream_notice">Rubylight %1$s ist verfügbar. Aktualisiere es im Bereich „Wartung“ von Rubylight.</string>
     <string name="update_stream_notice">Nightjar %1$s ist verfügbar. Öffne zum Aktualisieren die Nightjar-Einstellungen.</string>
     <string name="title_check_updates">Automatisch nach Updates suchen</string>
-    <string name="summary_check_updates">Sucht beim Öffnen der App nach einer neuen Version, höchstens zweimal täglich. Ohne Zustimmung wird nichts installiert.</string>
+    <string name="summary_check_updates">Prüft beim Start automatisch auf Updates, ohne selbst etwas zu installieren.</string>
     <string name="title_check_updates_now">Jetzt nach Updates suchen</string>
-    <string name="summary_check_updates_now">Nach einer neueren Version suchen</string>
+    <string name="summary_check_updates_now">Prüft sofort, ob eine neuere Nightjar-Version verfügbar ist.</string>
     <string name="update_checking">Suche nach Updates…</string>
     <string name="update_up_to_date">Die neueste Version ist installiert</string>
     <string name="update_check_failed">Updates konnten nicht geprüft werden</string>
@@ -30,4 +30,10 @@
     <string name="update_error_install_start">Das Update konnte nicht gestartet werden.</string>
     <string name="update_error_install">Das Update konnte nicht installiert werden: %1$s</string>
     <string name="update_error_install_blocked">Android hat den Installationsdialog nicht geöffnet. Versuche das Update erneut.</string>
+    <string name="host_update_pill">Update %1$s</string>
+    <string name="host_update_pill_a11y">Streaming-App auf %1$s auf %2$s aktualisieren</string>
+    <string name="host_update_stream_notice_in_app">Rubylight %1$s ist verfügbar. Über das Kontrollzentrum oder die PC-Karte aktualisieren.</string>
+    <string name="host_update_stream_action">Host auf %1$s aktualisieren</string>
+    <string name="host_update_stream_detail">Beendet den Stream und startet die Streaming-App des PCs neu</string>
+    <string name="host_update_stream_confirm">Dadurch wird dein Stream beendet und die Streaming-App des PCs neu gestartet, um Version %1$s zu installieren.</string>
 </resources>

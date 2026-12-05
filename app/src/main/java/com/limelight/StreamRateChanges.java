@@ -36,10 +36,19 @@ final class StreamRateChanges {
         STALE,
         // No request of this stream has the serial.
         UNKNOWN,
+        // The one request of "Never: keep my bitrate" ran; it says nothing to the player.
+        TAKEOVER,
         // A request from the menu got no answer in ANSWER_MS: say so.
         MANUAL_NO_ANSWER,
         // Automatic bitrate's request got no answer in ANSWER_MS, so it stopped for this stream.
         AUTOMATIC_NO_ANSWER,
+        // Keep my bitrate's request got no answer in ANSWER_MS: the PC may still lower the bitrate.
+        TAKEOVER_NO_ANSWER,
+        // The PC's answer to the query: the stream's bitrate in the unit the PC takes requests in.
+        // It changed nothing and says nothing to the player.
+        QUERY,
+        // The query got no answer in ANSWER_MS: the stream goes on from the setting's bitrate.
+        QUERY_NO_ANSWER,
     }
 
     // What became of one result.
@@ -58,12 +67,26 @@ final class StreamRateChanges {
 
     private static final class Request {
         final boolean manual;
+        // "Never: keep my bitrate": the stream's own bitrate, sent once so the PC stops lowering it.
+        final boolean takeover;
+        // The query: asks for nothing, so the PC answers with the stream's bitrate in its own unit.
+        final boolean query;
         final long sentMs;
         // This stream's requests in the order they went out.
         final long order;
 
         Request(boolean manual, long sentMs, long order) {
+            this(manual, false, sentMs, order);
+        }
+
+        Request(boolean manual, boolean takeover, long sentMs, long order) {
+            this(manual, takeover, false, sentMs, order);
+        }
+
+        Request(boolean manual, boolean takeover, boolean query, long sentMs, long order) {
             this.manual = manual;
+            this.takeover = takeover;
+            this.query = query;
             this.sentMs = sentMs;
             this.order = order;
         }
@@ -100,29 +123,59 @@ final class StreamRateChanges {
         return true;
     }
 
+    // "Never: keep my bitrate": the stream's own bitrate as a bitrate change, so the PC's controllers stand
+    // back for this stream. False when it could not be sent.
+    boolean sendTakeover(int bitrateKbps, long nowMs) {
+        int serial = nextSerial();
+        if (!sender.send(serial, bitrateKbps, 0)) return false;
+        outstanding.put(serial, new Request(false, true, nowMs, ++lastOrder));
+        return true;
+    }
+
+    // The query (bitrate and rate 0): every PC that takes rate changes answers it without changing
+    // anything, with the stream's bitrate as it counts it. Rubylight 6.0.1 and older count in the
+    // encoder's unit, newer ones in the launch's, so what Nightjar keeps or steers starts from the
+    // answer. False when it could not be sent.
+    boolean sendQuery(long nowMs) {
+        int serial = nextSerial();
+        if (!sender.send(serial, 0, 0)) return false;
+        outstanding.put(serial, new Request(false, false, true, nowMs, ++lastOrder));
+        return true;
+    }
+
     void startAutomatic(int initialKbps, long nowMs) {
         startAutomatic(initialKbps, 0, nowMs);
     }
 
     // limitKbps is this client's cap on the range (see clientLimitKbps), 0 for none.
     void startAutomatic(int initialKbps, int limitKbps, long nowMs) {
+        if (automatic != null) automatic.close();
         automatic = new ClientHintBitrateController(initialKbps, limitKbps, nowMs);
         automaticSerial = 0;
     }
 
     // Automatic bitrate's own cap: the mobile data limit on a mobile network, none elsewhere, as
-    // on desktop (Profiles::bitrate_limit). Its range otherwise reaches twice the start.
+    // on desktop (Profiles::bitrate_limit). Its range never exceeds the stream's own bitrate.
     static int clientLimitKbps(StreamLayers.Network network, int mobileLimitKbps) {
         return network == StreamLayers.Network.MOBILE && mobileLimitKbps > 0 ? mobileLimitKbps : 0;
     }
 
     void stopAutomatic() {
+        if (automatic != null) automatic.close();
         automatic = null;
         automaticSerial = 0;
     }
 
     boolean automaticOn() {
         return automatic != null;
+    }
+
+    boolean hasRoomBeforeQualityReduction() {
+        return automatic != null && automatic.hasRoomBeforeQualityReduction();
+    }
+
+    void setThermalLevel(int level) {
+        if (automatic != null) automatic.setThermalLevel(level);
     }
 
     ClientHintBitrateController automatic() {
@@ -150,6 +203,8 @@ final class StreamRateChanges {
         if (request == null) return new Outcome(Answer.UNKNOWN, false);
         boolean takesBitrate = result.bitrateKbps > 0 && request.order > bitrateOrder;
         if (takesBitrate) bitrateOrder = request.order;
+        if (request.query) return new Outcome(Answer.QUERY, takesBitrate);
+        if (request.takeover) return new Outcome(Answer.TAKEOVER, takesBitrate);
         if (request.manual) {
             manualOutstanding--;
             if (automatic != null && takesBitrate && result.bitrateChanged()) {
@@ -193,7 +248,11 @@ final class StreamRateChanges {
             int serial = entry.getKey();
             LimeLog.warning("Rate change: serial " + Integer.toUnsignedString(serial) + " got no answer in " +
                     ANSWER_MS + " ms");
-            if (request.manual) {
+            if (request.query) {
+                expired.add(Answer.QUERY_NO_ANSWER);
+            } else if (request.takeover) {
+                expired.add(Answer.TAKEOVER_NO_ANSWER);
+            } else if (request.manual) {
                 manualOutstanding--;
                 expired.add(Answer.MANUAL_NO_ANSWER);
             } else if (automatic != null && serial == automaticSerial) {

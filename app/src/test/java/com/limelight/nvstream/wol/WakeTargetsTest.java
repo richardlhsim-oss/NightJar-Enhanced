@@ -13,6 +13,7 @@ import com.limelight.nativeapi.HostEndpoint;
 import com.limelight.nativeapi.NativeApiClient;
 import com.limelight.nativeapi.NativeApiFixtures;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -40,6 +41,11 @@ public class WakeTargetsTest {
     @Before
     public void setUp() {
         targets = new WakeTargets(RuntimeEnvironment.getApplication());
+    }
+
+    @After
+    public void tearDown() {
+        WakeTargets.closeForTests(RuntimeEnvironment.getApplication().getFilesDir());
     }
 
     private NativeApiClient client() {
@@ -129,5 +135,72 @@ public class WakeTargetsTest {
 
         targets.forget("pc");
         assertSame(WakeTargets.Targets.NONE, targets.load("pc"));
+    }
+
+    @Test
+    public void typedMacsAreReadInEveryUsualFormOnce() {
+        assertEquals(Arrays.asList("00:11:22:33:44:55", "0a:1b:2c:3d:4e:5f", "aa:bb:cc:dd:ee:ff"),
+                WakeTargets.parseMacs(" 00:11:22:33:44:55\n0A-1B-2C-3D-4E-5F, AABBCCDDEEFF;00-11-22-33-44-55 "));
+        assertEquals(Collections.emptyList(), WakeTargets.parseMacs("  \n "));
+        assertNull(WakeTargets.parseMacs("00:11:22:33:44"));
+        assertNull(WakeTargets.parseMacs("00:11-22:33:44:55"));
+        assertNull(WakeTargets.parseMacs("00:00:00:00:00:00"));
+        assertNull(WakeTargets.parseMacs("the PC"));
+        StringBuilder nine = new StringBuilder();
+        for (int i = 0; i < WakeTargets.MAX_MACS + 1; i++) nine.append("02:00:00:00:00:0").append(i).append('\n');
+        assertNull(WakeTargets.parseMacs(nine.toString()));
+    }
+
+    @Test
+    public void theUsersOwnMacsWakeAlongsideTheHostsAndOutliveItsListUntilThePcGoes() throws Exception {
+        targets.storeManual("pc", Arrays.asList("0a:00:27:00:00:05", "02:7c:16:b4:13:4f"));
+        assertEquals(Arrays.asList("0a:00:27:00:00:05", "02:7c:16:b4:13:4f"), targets.load("pc").macs);
+        assertEquals(Collections.emptyList(), targets.load("pc").broadcasts);
+
+        transport.reply("pc", "wake", ok(WAKE));
+        targets.store("pc", client().wake());
+        assertEquals(Arrays.asList("02:7c:16:b4:13:4f", "02:e0:4c:68:00:01", "0a:00:27:00:00:05"),
+                targets.load("pc").macs);
+
+        // A host without the feature takes only its own list away.
+        targets.forget("pc");
+        assertEquals(Arrays.asList("0a:00:27:00:00:05", "02:7c:16:b4:13:4f"), targets.load("pc").macs);
+        targets.storeManual("pc", Collections.emptyList());
+        assertSame(WakeTargets.Targets.NONE, targets.load("pc"));
+
+        targets.storeManual("pc", Collections.singletonList("0a:00:27:00:00:05"));
+        targets.forgetHost("pc");
+        assertSame(WakeTargets.Targets.NONE, targets.load("pc"));
+        assertEquals(Collections.emptyList(), targets.manual("pc"));
+    }
+
+    @Test
+    public void legacySharedPreferencesMigrateOnceAndStayIdempotent() {
+        android.content.Context context = RuntimeEnvironment.getApplication();
+        WakeTargets.closeForTests(context.getFilesDir());
+        java.io.File file = new java.io.File(context.getFilesDir(), "wake_targets.json");
+        if (file.exists()) {
+            org.junit.Assert.assertTrue(file.delete());
+        }
+        context.getSharedPreferences(WakeTargets.PREFS, android.content.Context.MODE_PRIVATE).edit()
+                .putString("pc", "{\"macs\":[\"02:7c:16:b4:13:4f\"],\"broadcasts\":[\"192.168.4.255\"]}")
+                .putString("manual:pc", "[\"0a:00:27:00:00:05\"]")
+                .commit();
+
+        WakeTargets migrated = new WakeTargets(context);
+        assertEquals(Arrays.asList("02:7c:16:b4:13:4f", "0a:00:27:00:00:05"), migrated.load("pc").macs);
+        assertEquals(Collections.singletonList("192.168.4.255"), migrated.load("pc").broadcasts);
+        org.junit.Assert.assertTrue(file.isFile());
+
+        migrated.forgetHost("pc");
+        assertSame(WakeTargets.Targets.NONE, migrated.load("pc"));
+
+        // Re-opening after deletion stays empty even if SharedPreferences still had stale data.
+        context.getSharedPreferences(WakeTargets.PREFS, android.content.Context.MODE_PRIVATE).edit()
+                .putString("pc", "{\"macs\":[\"02:7c:16:b4:13:4f\"],\"broadcasts\":[]}")
+                .commit();
+        WakeTargets.closeForTests(context.getFilesDir());
+        WakeTargets reopened = new WakeTargets(context);
+        assertSame(WakeTargets.Targets.NONE, reopened.load("pc"));
     }
 }

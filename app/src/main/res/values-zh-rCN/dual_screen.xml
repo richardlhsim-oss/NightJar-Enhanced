@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_dual_screen">双屏模式</string>
+    <string name="summary_checkbox_dual_screen">将串流镜像到已连接的副屏（音频和手柄仍保留在主屏）。需要电脑支持。</string>
+    <string name="title_resolution_screen2">第二屏幕分辨率</string>
+    <string name="summary_resolution_screen2">发送到副屏的视频分辨率。</string>
+    <string name="resolution_screen2_native">第二屏幕的原生尺寸</string>
+    <string name="dual_screen_unavailable">无法打开第二个屏幕。</string>
+</resources>

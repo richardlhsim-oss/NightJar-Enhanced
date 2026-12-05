@@ -3,6 +3,7 @@ package com.limelight.ui;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageButton;
@@ -19,11 +20,16 @@ import java.util.Locale;
 /**
  * The full PC keyboard over the bottom of the stream: a thin header with the layout name and a close
  * button, then the keys. Touch, controller and remote all drive the same {@link PcKeyboardController}.
+ * A controller or remote reaches the close button through that selection (Up from the top row), not
+ * through Android's view focus, which stays on the stream so that their keys keep coming here.
  */
 public final class PcKeyboardOverlay extends LinearLayout {
     private final PcKeyboardController controller;
     private final PcKeyboardView keys;
+    private final GlassPanelDrawable background;
     private final TextView layoutName;
+    private final ImageButton closeButton;
+    private final GradientDrawable closeRing;
     private final int sizePercent;
 
     public PcKeyboardOverlay(Context context, String layoutPreference, int sizePercent, int opacityPercent,
@@ -34,9 +40,10 @@ public final class PcKeyboardOverlay extends LinearLayout {
         setOrientation(VERTICAL);
         // The stream's see-through glass, round at the top like a sheet; no blur under it while the game plays.
         float corner = 18 * density;
-        // The opacity setting is the panel fill's alpha, as on the desktop controls; the keys stay opaque and readable.
-        GlassPanelDrawable background = GlassPanelDrawable.hud(context, new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
-        background.setFillOpacity(opacityPercent / 100f);
+        // Scale the tray backdrop softer than the keys below 100% so the two dark layers do not
+        // double-composite into a near-opaque background at low opacity settings (Rubylight #145).
+        background = GlassPanelDrawable.hud(context, new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
+        background.setFillOpacity(panelOpacity(opacityPercent));
         setBackground(background);
         // Keys must not take focus from the stream or draw the system focus ring around the panel.
         setFocusable(false);
@@ -46,9 +53,12 @@ public final class PcKeyboardOverlay extends LinearLayout {
         controller = new PcKeyboardController(PcKeyboardLayout.resolve(layoutPreference, Locale.getDefault()), output,
                 new PcKeyboardController.Host() {
                     @Override public void close() { close.run(); }
-                    @Override public void changed() { if (view[0] != null) view[0].changed(); }
+                    @Override public void changed() {
+                        if (view[0] != null) view[0].changed();
+                        showCloseSelection();
+                    }
                 });
-        keys = new PcKeyboardView(context, controller);
+        keys = new PcKeyboardView(context, controller, opacityPercent);
         view[0] = keys;
 
         LinearLayout header = new LinearLayout(context);
@@ -77,7 +87,7 @@ public final class PcKeyboardOverlay extends LinearLayout {
         View spacer = new View(context);
         header.addView(spacer, new LayoutParams(0, 1, 1f));
 
-        ImageButton closeButton = new ImageButton(context);
+        closeButton = new ImageButton(context);
         closeButton.setImageResource(R.drawable.ic_close);
         closeButton.setColorFilter(Color.WHITE);
         closeButton.setBackground(null);
@@ -86,9 +96,25 @@ public final class PcKeyboardOverlay extends LinearLayout {
         closeButton.setOnClickListener(v -> close.run());
         int button = Math.round(36 * density);
         header.addView(closeButton, new LayoutParams(button, button));
+        // The keys' focus ring, round around the X while a controller or remote has it selected.
+        closeRing = new GradientDrawable();
+        closeRing.setShape(GradientDrawable.OVAL);
+        closeRing.setStroke(Math.max(2, Math.round(2 * density)), keys.focusRing(false));
 
         addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, Math.round(34 * density)));
         addView(keys, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+    }
+
+    static float panelOpacity(int opacityPercent) {
+        float opacity = Math.max(0f, Math.min(1f, opacityPercent / 100f));
+        return opacity >= 0.99f ? 1f : opacity * 0.5f;
+    }
+
+    /** Updates the tray and key transparency when the cached overlay is re-shown. */
+    public void setOpacityPercent(int opacityPercent) {
+        background.setFillOpacity(panelOpacity(opacityPercent));
+        keys.setOpacityPercent(opacityPercent);
+        invalidate();
     }
 
     public PcKeyboardController controller() {
@@ -106,6 +132,18 @@ public final class PcKeyboardOverlay extends LinearLayout {
         keys.changed();
     }
 
+    private void showCloseSelection() {
+        // The controller is built before the button exists.
+        if (closeButton == null) return;
+        boolean selected = controller.isFocusVisible() && controller.isCloseSelected();
+        closeButton.setBackground(selected ? closeRing : null);
+    }
+
+    /** Whether the close button shows the controller's or remote's selection. */
+    boolean closeShownSelected() {
+        return closeButton.getBackground() == closeRing;
+    }
+
     private void cycleLayout() {
         String[] ids = PcKeyboardLayout.IDS;
         int next = 0;
@@ -119,8 +157,10 @@ public final class PcKeyboardOverlay extends LinearLayout {
     }
 
     private void showLayoutName() {
-        layoutName.setText(PcKeyboardLayout.US.equals(controller.layout().id)
-                ? R.string.pc_keyboard_layout_us : R.string.pc_keyboard_layout_de);
+        String id = controller.layout().id;
+        layoutName.setText(PcKeyboardLayout.FR.equals(id) ? R.string.pc_keyboard_layout_fr
+                : PcKeyboardLayout.DE.equals(id) ? R.string.pc_keyboard_layout_de
+                : R.string.pc_keyboard_layout_us);
     }
 
     @Override

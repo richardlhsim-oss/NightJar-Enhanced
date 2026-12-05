@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { END, START, applyToDocs, cell, keyLabel, renderBlock, rowFor, socName, sortedEntries, vendorKeys } from './device-docs.mjs';
+import { END, START, applyToDocs, cell, keyLabel, platformName, renderBlock, rowFor, socName, sortedEntries, vendorKeys } from './device-docs.mjs';
 
 const QTI_KEYS = ['vendor.qti-ext-dec-picture-order.enable', 'vendor.qti-ext-output-fence.enable', 'vendor.qti-ext-output-fence.fence_type'];
 
@@ -98,4 +98,36 @@ test('docs/devices.md matches site/data/device-results.json', () => {
   const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
   const current = read('../docs/devices.md');
   assert.equal(applyToDocs(current, JSON.parse(read('../site/data/device-results.json'))), current, 'run: node scripts/device-docs.mjs');
+});
+
+test('desktop entries render gpu, os/arch and decode backend', () => {
+  assert.equal(socName({ socModel: null, hardware: null, gpu: 'AMD Radeon RX 7900 XT' }), 'AMD Radeon RX 7900 XT');
+  assert.equal(platformName({ android: null, os: 'linux', arch: 'x86_64' }), 'Linux (x86_64)');
+  assert.equal(platformName({ android: null, os: 'macos', arch: 'aarch64' }), 'macOS (aarch64)');
+  assert.equal(platformName({ android: null, os: 'windows', arch: null }), 'Windows');
+  assert.equal(platformName({ android: '16', os: 'android', arch: 'aarch64' }), '16');
+
+  const desktop = {
+    issue: 205,
+    added: '2026-12-04',
+    name: 'Beelink Mini S13',
+    results: {
+      app: { name: 'Nightjar', version: '7.1.2', build: null },
+      device: { gpu: 'Intel Graphics', os: 'linux', arch: 'x86_64', android: null, sdk: null },
+      decoderBenchmark: {
+        measured: true,
+        clip: '1920x1080@60',
+        results: [
+          { codec: 'H.264', decoder: 'h264_vaapi', backend: 'VAAPI', medianDecodeMs: 1.888, vendorLowLatencyKeys: null },
+          { codec: 'HEVC', decoder: 'hevc_vaapi', backend: 'VAAPI', medianDecodeMs: 1.573, vendorLowLatencyKeys: null },
+          { codec: 'AV1', decoder: 'libdav1d', backend: 'software', medianDecodeMs: 4.5, vendorLowLatencyKeys: null }
+        ]
+      },
+      latencyTest: { panelHz: 60 }
+    }
+  };
+  assert.equal(
+    rowFor(desktop),
+    '| Beelink Mini S13 | Intel Graphics | Linux (x86\\_64) | 1.89 | 1.57 | 4.50 | VAAPI (H.264, HEVC), software (AV1 only) | Nightjar 7.1.2, 60 Hz. [#205](https://github.com/RamazanKara/nightjar/issues/205) |'
+  );
 });

@@ -18,6 +18,9 @@ import com.limelight.computers.HostActions;
 import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvHTTP;
+import com.limelight.computers.InternetPlay;
+import com.limelight.computers.Invites;
+import com.limelight.nvstream.http.InviteLink;
 import com.limelight.nvstream.http.PairingLink;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.utils.Dialog;
@@ -57,7 +60,8 @@ public class AddComputerManually extends NightjarActivity {
     private boolean submitting;
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private final LinkedBlockingQueue<String> computersToAdd = new LinkedBlockingQueue<>();
-    private Thread addThread;
+    // Written on the UI thread; the add thread reads it to learn that Back replaced it.
+    private volatile Thread addThread;
     private boolean managerServiceBound;
     private boolean foreground;
     // Opened to pair a link the user confirmed in PairLinkActivity: the link stays in memory, and this mark in the
@@ -183,7 +187,108 @@ public class AddComputerManually extends NightjarActivity {
                 && (uri.getPort() == -1 || (uri.getPort() > 0 && uri.getPort() <= 65535));
     }
 
+    static final class HostPort {
+        final String host;
+        final int port;
+
+        HostPort(String host, int port) {
+            this.host = host;
+            this.port = port;
+        }
+    }
+
+    /**
+     * Parses user-entered host[:port] or raw IPv6 literals, including hostnames with underscores
+     * which {@link URI#getHost()} rejects per RFC 2396.
+     */
+    static HostPort parseHostInput(String rawUserInput) {
+        if (rawUserInput == null || rawUserInput.isEmpty()) {
+            return null;
+        }
+        URI uri = parseRawUserInputToUri(rawUserInput);
+        if (uri != null) {
+            return new HostPort(uri.getHost(), uri.getPort());
+        }
+        for (int i = 0; i < rawUserInput.length(); i++) {
+            char c = rawUserInput.charAt(i);
+            if (Character.isWhitespace(c) || c == '/' || c == '?' || c == '#' || c == '@') {
+                return null;
+            }
+        }
+        if (rawUserInput.startsWith("[")) {
+            int close = rawUserInput.indexOf(']');
+            if (close <= 1) return null;
+            String host = rawUserInput.substring(1, close);
+            if (close == rawUserInput.length() - 1) return new HostPort(host, -1);
+            if (rawUserInput.charAt(close + 1) != ':') return null;
+            return parsePortSuffix(host, rawUserInput.substring(close + 2));
+        }
+        int colon = rawUserInput.indexOf(':');
+        if (colon < 0) {
+            return rawUserInput.indexOf('_') >= 0 ? new HostPort(rawUserInput, -1) : null;
+        }
+        if (rawUserInput.indexOf(':', colon + 1) >= 0 || colon == 0) {
+            return null;
+        }
+        String host = rawUserInput.substring(0, colon);
+        if (host.indexOf('_') < 0) {
+            return null;
+        }
+        return parsePortSuffix(host, rawUserInput.substring(colon + 1));
+    }
+
+    private static HostPort parsePortSuffix(String host, String portText) {
+        if (portText.isEmpty()) return null;
+        try {
+            int port = Integer.parseInt(portText);
+            return port > 0 && port <= 65535 ? new HostPort(host, port) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Opens an invite to play over the internet: the PC is looked for through the link's rendezvous (up to about a
+     * minute), this device pairs as a guest with the link's secret, and the PC is kept with its internet details.
+     */
+    private void redeemInvite(String text, ComputerManagerService.ComputerManagerBinder binder) throws InterruptedException {
+        InviteLink invite = InviteLink.parse(text);
+        String name = Invites.shownName(this, invite);
+        final Thread attempt = Thread.currentThread();
+        SpinnerDialog dialog = SpinnerDialog.displayDialog(this, getString(R.string.invite_connecting, name),
+                getString(R.string.invite_connecting_hint), () -> cancelAdd(attempt));
+        ComputerDetails added = null;
+        String failure = null;
+        try {
+            if (invite == null) {
+                failure = getString(R.string.invite_not_a_link);
+            } else if (invite.expired(System.currentTimeMillis() / 1000)) {
+                failure = getString(R.string.invite_expired);
+            } else {
+                added = Invites.redeem(this, invite.text, binder);
+            }
+        } catch (InternetPlay.Unreachable e) {
+            failure = Invites.errorText(this, e.getMessage());
+        }
+        dialog.dismiss();
+        if (Thread.currentThread().isInterrupted() || isFinishing() || isDestroyed()) {
+            throw new InterruptedException();
+        }
+        if (added != null) {
+            String shown = added.name == null || added.name.isEmpty() ? name : added.name;
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getString(R.string.invite_accepted_title),
+                    getString(R.string.invite_accepted, shown), true));
+        } else {
+            String words = failure;
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getString(R.string.invite_failed_title), words, false));
+        }
+    }
+
     private void doAddPc(String rawUserInput, ComputerManagerService.ComputerManagerBinder binder) throws InterruptedException {
+        if (InviteLink.looksLikeLink(rawUserInput)) {
+            redeemInvite(rawUserInput, binder);
+            return;
+        }
         boolean wrongSiteLocal = false;
         boolean invalidInput = false;
         boolean pinnedElsewhere = false;
@@ -193,12 +298,14 @@ public class AddComputerManually extends NightjarActivity {
         boolean success;
         int portTestResult;
 
+        // Back on the spinner stops this attempt and keeps the screen with the address, to be corrected.
+        final Thread attempt = Thread.currentThread();
         SpinnerDialog dialog = SpinnerDialog.displayDialog(this, getResources().getString(R.string.title_add_pc),
-            getResources().getString(R.string.msg_add_pc), true);
+            getResources().getString(R.string.msg_add_pc), () -> cancelAdd(attempt));
 
         try {
             // Check if we parsed a host address successfully
-            URI uri = link != null || invalidLink ? null : parseRawUserInputToUri(rawUserInput);
+            HostPort parsed = link != null || invalidLink ? null : parseHostInput(rawUserInput);
             if (link != null) {
                 details.manualAddress = new ComputerDetails.AddressTuple(link.host, link.port);
                 ComputerManagerService.LinkAdd added = binder.addComputerForLink(details, link);
@@ -207,9 +314,9 @@ public class AddComputerManually extends NightjarActivity {
                 if (added == ComputerManagerService.LinkAdd.UNREACHABLE) {
                     wrongSiteLocal = isWrongSubnetSiteLocalAddress(link.host);
                 }
-            } else if (uri != null && uri.getHost() != null && !uri.getHost().isEmpty()) {
-                String host = uri.getHost();
-                int port = uri.getPort();
+            } else if (parsed != null && parsed.host != null && !parsed.host.isEmpty()) {
+                String host = parsed.host;
+                int port = parsed.port;
 
                 // If a port was not specified, use the default
                 if (port == -1) {
@@ -260,16 +367,16 @@ public class AddComputerManually extends NightjarActivity {
         }
 
         if (invalidLink) {
-            Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_qr_invalid), false);
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_qr_invalid), false));
         }
         else if (pinnedElsewhere) {
-            Dialog.displayDialog(this, getResources().getString(R.string.pair_pairing_title), getResources().getString(R.string.pair_qr_cert_mismatch), false);
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getResources().getString(R.string.pair_pairing_title), getResources().getString(R.string.pair_qr_cert_mismatch), false));
         }
         else if (invalidInput) {
-            Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_unknown_host), false);
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_unknown_host), false));
         }
         else if (wrongSiteLocal) {
-            Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_wrong_sitelocal), false);
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), getResources().getString(R.string.addpc_wrong_sitelocal), false));
         }
         else if (!success) {
             String dialogText;
@@ -279,19 +386,17 @@ public class AddComputerManually extends NightjarActivity {
             else {
                 dialogText = getResources().getString(R.string.addpc_fail);
             }
-            Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), dialogText, false);
+            forAttempt(attempt, () -> Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title), dialogText, false));
         }
         else if (link != null) {
             // Added: pair now with the link's one-time PIN, refused if the PC's certificate is not the link's.
             final PairingLink pairingLink = link;
             ComputerDetails stored = binder.getComputer(details.uuid);
             final ComputerDetails computer = stored != null ? stored : details;
-            runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) hostActions.pairWithLink(computer, pairingLink);
-            });
+            forAttempt(attempt, () -> hostActions.pairWithLink(computer, pairingLink));
         }
         else {
-            AddComputerManually.this.runOnUiThread(new Runnable() {
+            forAttempt(attempt, new Runnable() {
                 @Override
                 public void run() {
                 Toast.makeText(AddComputerManually.this, getResources().getString(R.string.addpc_success), Toast.LENGTH_LONG).show();
@@ -311,14 +416,19 @@ public class AddComputerManually extends NightjarActivity {
         addThread = new Thread() {
             @Override
             public void run() {
-                while (!isInterrupted()) {
+                final Thread self = this;
+                // A thread Back replaced takes no further address, even if its interrupt was swallowed on the way.
+                while (!isInterrupted() && addThread == self) {
                     try {
                         String computer = computersToAdd.take();
                         try {
                             doAddPc(computer, binder);
                         } finally {
                             runOnUiThread(() -> {
-                                if (!isFinishing() && !isDestroyed()) setSubmitting(false);
+                                // After Back the form is the replacing thread's, which may be adding again already.
+                                if (!isFinishing() && !isDestroyed() && (addThread == self || addThread == null)) {
+                                    setSubmitting(false);
+                                }
                             });
                         }
                     } catch (InterruptedException e) {
@@ -329,6 +439,26 @@ public class AddComputerManually extends NightjarActivity {
         };
         addThread.setName("UI - AddComputerManually");
         addThread.start();
+    }
+
+    /** Back on the spinner: the attempt stops, a new thread takes the next address, and the form keeps its text. */
+    private void cancelAdd(Thread attempt) {
+        if (addThread != attempt) return;
+        attempt.interrupt();
+        if (openedFromLink) {
+            // A link typed nothing into the form: Back leaves, as it does on the form itself.
+            finish();
+            return;
+        }
+        startAddThread();
+        setSubmitting(false);
+    }
+
+    /** Runs {@code action} on the UI thread unless Back stopped {@code attempt} meanwhile or the screen is closing. */
+    private void forAttempt(Thread attempt, Runnable action) {
+        runOnUiThread(() -> {
+            if (addThread == attempt && !isFinishing() && !isDestroyed()) action.run();
+        });
     }
 
     private void joinAddThread() {
@@ -384,6 +514,12 @@ public class AddComputerManually extends NightjarActivity {
         super.onCreate(savedInstanceState);
 
         UiHelper.setLocale(this);
+        boolean tv = com.limelight.ui.GlassForm.of(this) == com.limelight.ui.GlassForm.TELEVISION;
+        if (tv) {
+            // Prevent TV's floating IME from covering the QR button and hint on open; show only when the field is activated.
+            getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                    | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
 
         setContentView(R.layout.activity_add_computer_manually);
         View content = findViewById(android.R.id.content);
@@ -487,8 +623,13 @@ public class AddComputerManually extends NightjarActivity {
             hostText.requestFocus();
             return true;
         }
-        boolean isLink = PairingLink.looksLikeLink(hostAddress);
-        if (isLink && PairingLink.parse(hostAddress) == null) {
+        boolean isInvite = InviteLink.looksLikeLink(hostAddress);
+        if (isInvite && InviteLink.parse(hostAddress) == null) {
+            hostInput.setError(getString(R.string.invite_not_a_link));
+            return true;
+        }
+        boolean isLink = isInvite || PairingLink.looksLikeLink(hostAddress);
+        if (isLink && !isInvite && PairingLink.parse(hostAddress) == null) {
             hostInput.setError(getString(R.string.addpc_qr_invalid));
             return true;
         }

@@ -92,45 +92,23 @@ public class DecoderLowLatencyCorruptionTest {
                         .setColorFormats(new int[] {CodecCapabilities.COLOR_FormatYUV420Flexible}).build()).build();
     }
 
-    private int capabilities(PreferenceConfiguration.FormatOption format, boolean lowLatency) {
+    private int capabilities(PreferenceConfiguration.FormatOption format) {
         PreferenceConfiguration prefs = new PreferenceConfiguration();
         prefs.videoFormat = format;
         prefs.width = 3840;
         prefs.height = 2160;
-        prefs.codecLowLatency = lowLatency;
-        prefs.vendorLowLatency = true;
         return new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, false, "", null).getCapabilities() & ALL_RFI;
     }
 
     @Test
-    public void lowLatencyOnTheModelsMediaTekDecodersAsksForOneReferenceOnEveryCodec() {
+    public void corruptingModelAutomaticallyDisablesLowLatencyAndKeepsReferenceFrameInvalidation() {
         ShadowBuild.setModel(MODEL);
         decoders("mtk");
-        assertEquals(0, capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC, true));
-        assertEquals(0, capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1, true));
-        assertEquals(0, capabilities(PreferenceConfiguration.FormatOption.FORCE_H264, true));
-    }
-
-    @Test
-    public void tenBitSdrFollowsTheBaseDecoderWhenItHasNoneOfItsOwn() {
-        ShadowBuild.setModel(MODEL);
-        decoders("mtk");
-        PreferenceConfiguration prefs = new PreferenceConfiguration();
-        prefs.videoFormat = PreferenceConfiguration.FormatOption.FORCE_AV1;
-        prefs.codecLowLatency = true;
-        MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, false, "", null);
-        assertFalse(ReflectionHelpers.<Boolean>getField(renderer, "refFrameInvalidationHevc10"));
-        assertFalse(ReflectionHelpers.<Boolean>getField(renderer, "refFrameInvalidationAv110"));
-    }
-
-    @Test
-    public void lowLatencyOffKeepsReferenceFrameInvalidation() {
-        ShadowBuild.setModel(MODEL);
-        decoders("mtk");
-        int hevc = capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC, false);
+        assertTrue(MediaCodecHelper.hasLowLatencyCorruptingDecoder());
+        int hevc = capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC);
         assertTrue((hevc & MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC) != 0);
         assertTrue((hevc & MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC) != 0);
-        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1, false) &
+        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1) &
                 MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1) != 0);
     }
 
@@ -141,10 +119,11 @@ public class DecoderLowLatencyCorruptionTest {
             MediaCodecHelper.forgetCodecList();
             ShadowMediaCodecList.reset();
             decoders("mtk");
-            int hevc = capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC, true);
+            assertFalse(model, MediaCodecHelper.hasLowLatencyCorruptingDecoder());
+            int hevc = capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC);
             assertTrue(model, (hevc & MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC) != 0);
             assertTrue(model, (hevc & MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC) != 0);
-            assertTrue(model, (capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1, true) &
+            assertTrue(model, (capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1) &
                     MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1) != 0);
         }
     }
@@ -153,9 +132,10 @@ public class DecoderLowLatencyCorruptionTest {
     public void theModelWithAnotherDecoderIsUntouched() {
         ShadowBuild.setModel(MODEL);
         decoders("acme");
-        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC, true) &
+        assertFalse(MediaCodecHelper.hasLowLatencyCorruptingDecoder());
+        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_HEVC) &
                 MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC) != 0);
-        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1, true) &
+        assertTrue((capabilities(PreferenceConfiguration.FormatOption.FORCE_AV1) &
                 MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1) != 0);
     }
 
@@ -167,29 +147,16 @@ public class DecoderLowLatencyCorruptionTest {
     }
 
     @Test
-    public void aDolbyVisionDecoderOfTheModelTakesRfiFromItsOwnStreamOnly() {
+    public void aDolbyVisionDecoderOfTheModelTriggersAutomaticLowLatencyGuardAndKeepsRfi() {
         ShadowBuild.setModel(MODEL);
         decoders("acme");
-        MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder", false);
-        assertFalse("runs on its own decoder",
-                rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_81, HEVC_RFI));
-        assertFalse(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_84, HEVC_RFI));
-        assertFalse(rfi(renderer, MoonBridge.VIDEO_FORMAT_AV1_MAIN10, HdrFormatPolicy.DV_101, AV1_RFI));
-        // The plain decoders of this test aren't the model's, so their streams keep RFI.
+        MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder");
+        assertTrue(MediaCodecHelper.hasLowLatencyCorruptingDecoder());
+        assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_81, HEVC_RFI));
+        assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_84, HEVC_RFI));
+        assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_AV1_MAIN10, HdrFormatPolicy.DV_101, AV1_RFI));
         assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.PQ, HEVC_RFI));
         assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_AV1_MAIN10, HdrFormatPolicy.PQ, AV1_RFI));
-    }
-
-    // Neither the picked format nor erratum 23 is why here: the override keeps HEVC from RFI's extra buffering
-    // by itself (MediaCodecHelper.decoderSupportsRefFrameInvalidationHevc), so on this TV plain HEVC has none.
-    @Test
-    public void theHevcOverrideOffHasNoHevcRfiOfItsOwn() {
-        ShadowBuild.setModel(MODEL);
-        decoders("mtk");
-        MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder", true);
-        assertFalse(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265, 0, HEVC_RFI));
-        assertFalse(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.PQ, HEVC_RFI));
-        assertFalse(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_81, HEVC_RFI));
     }
 
     // A launch through setup to the end of the stream: what the report's row says of RFI.
@@ -212,33 +179,6 @@ public class DecoderLowLatencyCorruptionTest {
         return section.contains(", RFI on");
     }
 
-    // The launch has told the host, so the report says so on whichever decoder the stream ends up.
-    @Test
-    public void whatTheLaunchGaveUpIsWhatTheStreamReports() {
-        ShadowBuild.setModel(MODEL);
-        decoders("acme");
-        int hevc = MoonBridge.VIDEO_FORMAT_H265_MAIN10;
-        int av1 = MoonBridge.VIDEO_FORMAT_AV1_MAIN10;
-        Object[][] launches = {
-                {hevc, HdrFormatPolicy.DV_81, HEVC_RFI, false},
-                {hevc, HdrFormatPolicy.DV_84, HEVC_RFI, false},
-                {av1, HdrFormatPolicy.DV_101, AV1_RFI, false},
-                {hevc, HdrFormatPolicy.PQ, HEVC_RFI, true},
-                {av1, HdrFormatPolicy.PQ, AV1_RFI, true},
-                // A Dolby Vision pick for the other codec: this codec's RFI was declared, and runs.
-                {av1, HdrFormatPolicy.DV_81, AV1_RFI, true},
-                {hevc, HdrFormatPolicy.DV_101, HEVC_RFI, true},
-        };
-        for (Object[] launch : launches) {
-            int format = (int) launch[0];
-            int hdrFormat = (int) launch[1];
-            String name = "format " + format + ", HDR format " + hdrFormat;
-            MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder", false);
-            assertEquals(name, launch[3], rfi(renderer, format, hdrFormat, (int) launch[2]));
-            assertEquals(name, launch[3], rfiInTheRow(renderer, format, hdrFormat));
-        }
-    }
-
     // Force AV1 still offers HEVC Main10, so the launch can pick DV_81 for a decoder the stream never runs on:
     // the host takes AV1 first, and AV1's RFI was declared.
     @Test
@@ -252,8 +192,6 @@ public class DecoderLowLatencyCorruptionTest {
         prefs.videoFormat = PreferenceConfiguration.FormatOption.FORCE_AV1;
         prefs.width = 3840;
         prefs.height = 2160;
-        prefs.codecLowLatency = true;
-        prefs.vendorLowLatency = true;
         MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, true, "", null);
         Display display = activity.get().getWindowManager().getDefaultDisplay();
         Shadows.shadowOf(display).setDisplayHdrCapabilities(display.getDisplayId(), 1000, 500, 0.0005f,
@@ -262,7 +200,7 @@ public class DecoderLowLatencyCorruptionTest {
 
         assertTrue("the offer carries HEVC", renderer.isHevcMain10Supported());
         int offered = MoonBridge.VIDEO_FORMAT_H265_MAIN10 | MoonBridge.VIDEO_FORMAT_AV1_MAIN10;
-        int hdrFormat = renderer.pickHdrFormat(HdrFormatPolicy.DV_81 | HdrFormatPolicy.PQ, offered, false);
+        int hdrFormat = renderer.pickHdrFormat(HdrFormatPolicy.DV_81 | HdrFormatPolicy.PQ, offered, false, false);
         assertEquals(HdrFormatPolicy.DV_81, hdrFormat);
         assertEquals("only the automatic codec moves", offered, renderer.videoFormatsForHdrFormat(hdrFormat, offered));
         assertTrue("declared", rfi(renderer, MoonBridge.VIDEO_FORMAT_AV1_MAIN10, hdrFormat, AV1_RFI));
@@ -273,7 +211,7 @@ public class DecoderLowLatencyCorruptionTest {
     public void aDolbyVisionDecoderOfAnotherModelTakesNothing() {
         ShadowBuild.setModel("AFTMM");
         decoders("acme");
-        MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder", false);
+        MediaCodecDecoderRenderer renderer = rendererWithDolbyVision("c2.mtk.dolby-vision.decoder");
         assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_H265_MAIN10, HdrFormatPolicy.DV_81, HEVC_RFI));
         assertTrue(rfi(renderer, MoonBridge.VIDEO_FORMAT_AV1_MAIN10, HdrFormatPolicy.DV_101, AV1_RFI));
     }
@@ -288,16 +226,13 @@ public class DecoderLowLatencyCorruptionTest {
         assertTrue(MediaCodecHelper.asksForAndroidLowLatency(format));
     }
 
-    private MediaCodecDecoderRenderer rendererWithDolbyVision(String decoderName, boolean hevcOverrideOff) {
+    private MediaCodecDecoderRenderer rendererWithDolbyVision(String decoderName) {
         ShadowMediaCodecList.addCodec(decoder(decoderName, HdrFormatPolicy.MIME_DOLBY_VISION,
                 CodecProfileLevel.DolbyVisionProfileDvheSt, CodecProfileLevel.DolbyVisionProfileDvav110));
         PreferenceConfiguration prefs = new PreferenceConfiguration();
         prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
         prefs.width = 3840;
         prefs.height = 2160;
-        prefs.codecLowLatency = true;
-        prefs.vendorLowLatency = true;
-        prefs.disableHevcLowLatency = hevcOverrideOff;
         return new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, /* requestedHdr */ true, "", null);
     }
 

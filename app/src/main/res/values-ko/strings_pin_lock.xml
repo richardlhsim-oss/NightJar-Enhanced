@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="pin_lock_title">PIN 잠금</string>
-    <string name="pin_lock_summary">Nightjar를 열거나 스트림을 시작할 때 PIN을 요청합니다. 잊어버린 PIN은 Android 설정에서 Nightjar의 앱 데이터를 지워야만 초기화할 수 있으며, 이때 페어링된 PC도 함께 삭제됩니다.</string>
+    <string name="pin_lock_summary">Nightjar를 열거나 스트림을 시작할 때 PIN 입력을 요구합니다.</string>
     <string name="pin_set">PIN 설정</string>
     <string name="pin_change">PIN 변경</string>
     <string name="pin_remove">PIN 삭제</string>
@@ -48,4 +48,6 @@
     <string name="pin_key_delete">삭제</string>
     <string name="pin_key_confirm">확인</string>
     <string name="pin_dots_description">%2$d자리 중 %1$d자리 입력됨</string>
+    <string name="pin_pcs_none_off">선택한 PC가 없어 잠금을 껐습니다.</string>
+    <string name="pin_save_failed">PIN을 저장할 수 없습니다. 다시 시도하세요.</string>
 </resources>

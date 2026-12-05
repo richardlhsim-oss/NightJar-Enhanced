@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">экран %1$s Гц</string>
     <string name="overlay_compact_rtt">RTT %1$s мс</string>
     <string name="overlay_compact_loss">Потери %1$s%%</string>
+    <string name="overlay_micro">Микро</string>
+    <string name="overlay_micro_rtt">%1$sмс</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">Непрозрачность</string>
     <string name="overlay_compact_waiting">Ожидание видео</string>
-    <string name="link_notice_lowered">Хост снизил битрейт до %1$s Мбит/с: сеть</string>
+    <string name="link_notice_lowered">ПК снизил битрейт до %1$s Мбит/с: сеть</string>
+    <string name="link_notice_keep">ПК снизил битрейт до %1$s Мбит/с. Чтобы сохранить свой битрейт, откройте Центр управления и включите «Сохранять мой битрейт».</string>
+    <string name="link_notice_lowered_only">ПК снизил битрейт до %1$s Мбит/с из-за сети.</string>
+    <string name="stream_keep_bitrate">Сохранять мой битрейт</string>
+    <string name="stream_keep_bitrate_off">Со следующей трансляции решает ПК; эта трансляция сохраняет свой битрейт.</string>
     <string name="overlay_health_good">Трансляция стабильна</string>
     <string name="overlay_health_fair">Трансляция с перебоями</string>
     <string name="overlay_health_poor">Трансляция плохая</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">Ввод</string>
     <string name="stream_section_display">Экран</string>
     <string name="stream_section_quality">Качество</string>
-    <string name="stream_section_host">Хост</string>
+    <string name="stream_section_host">ПК</string>
     <string name="stream_microphone">Микрофон</string>
     <string name="stream_cursor_show">Показать курсор мыши</string>
     <string name="stream_cursor_hide">Скрыть курсор мыши</string>
-    <string name="stream_keyboard_keys_hide">Скрыть доп. клавиши клавиатуры</string>
     <string name="stream_overlay_page">Оверлей и диагностика</string>
     <string name="stream_picture_in_picture">Картинка в картинке</string>
     <string name="stream_quit_game">Закрыть игру</string>
     <string name="stream_quit_game_confirm">Закрыть игру на ПК?\nНесохранённый прогресс будет потерян.</string>
     <string name="stream_end_session">Завершить сеанс</string>
-    <string name="stream_end_session_confirm">Завершить сеанс трансляции на ПК?
-Игра продолжит работать.</string>
+    <string name="stream_end_session_confirm">Завершить сеанс на ПК?\nПК вернёт себе экран и звук. Игра продолжит работать на нём.</string>
     <string name="stream_close_game">Закрыть игру</string>
-    <string name="stream_close_game_confirm">Закрыть игру на ПК?
-Несохранённый прогресс будет потерян.</string>
+    <string name="stream_close_game_confirm">Закрыть игру на ПК?\nНесохранённый прогресс будет потерян.</string>
     <string name="stream_choice_selected">Выбрано</string>
     <string name="stream_choice_not_selected">Не выбрано</string>
     <string name="stream_web_ui_leaves">При открытии браузера трансляция будет закрыта; игра продолжит работать на ПК.</string>
-    <string name="stream_menu_hint">Чтобы открыть меню трансляции, %1$s.</string>
+    <string name="stream_menu_hint">Чтобы открыть Центр управления, %1$s.</string>
     <string name="stream_menu_hint_swipe">проведите от края экрана</string>
     <string name="stream_menu_hint_buttons">проведите вверх от нижнего края и нажмите «Назад»</string>
     <string name="stream_menu_hint_back">нажмите «Назад»</string>
-    <string name="stream_menu_hint_controller">нажмите Start + Back + LB + RB на контроллере</string>
+    <string name="stream_menu_hint_controller">нажмите %1$s на контроллере</string>
     <string name="stream_menu_hint_keyboard">нажмите %1$s</string>
     <string name="stream_menu_hint_or">%1$s или %2$s</string>
     <string name="stream_menu_hint_list">%1$s, %2$s</string>
@@ -50,12 +55,12 @@
     <string name="stream_menu_shortcuts">Сочетания клавиш</string>
     <string name="stream_menu_start_menu">Меню «Пуск»</string>
     <string name="stream_shortcut_pick_keys">Выберите от 1 до 8 клавиш.</string>
-    <string name="stream_menu_model_failed">Не удалось построить меню трансляции: %1$s</string>
+    <string name="stream_menu_model_failed">Не удалось построить Центр управления: %1$s</string>
     <string name="stream_menu_button_show">Показать кнопку меню</string>
     <string name="stream_menu_button_hide">Скрыть кнопку меню</string>
-    <string name="stream_menu_settings">Меню трансляции</string>
+    <string name="stream_menu_settings">Центр управления</string>
     <string name="title_floating_menu_button">Плавающая кнопка меню</string>
-    <string name="summary_floating_menu_button">Круглая кнопка поверх трансляции, открывающая меню</string>
+    <string name="summary_floating_menu_button">Показывать перемещаемую кнопку на экране для открытия Центра управления в одно касание.</string>
     <string name="stream_tile_keyboard">Клавиатура</string>
     <string name="stream_tile_pc_keyboard">Клавиатура ПК</string>
     <string name="stream_tile_mouse">Мышь</string>
@@ -72,6 +77,8 @@
     <string name="stream_tile_pc_commands">Команды ПК</string>
     <string name="stream_tile_diagnostics">Диагностика</string>
     <string name="stream_tile_session_graphics">Сеанс и графика</string>
+    <string name="stream_tile_suspend_game">Приостановить игру</string>
+    <string name="stream_tile_resume_game">Продолжить игру</string>
     <string name="stream_tile_more">Ещё</string>
     <string name="stream_tile_return">Вернуться к трансляции</string>
     <string name="stream_tile_add_shortcut">Добавить сочетание</string>
@@ -82,4 +89,7 @@
     <string name="stream_shortcut_key_unsupported">%1$s нельзя использовать в сочетании: нажмите, чтобы убрать.</string>
     <string name="stream_shortcut_no_keyboard">Сочетание не отправлено: этому устройству нельзя отправлять ввод с клавиатуры на ПК.</string>
     <string name="stream_shortcut_not_sent">Сочетание не отправлено: трансляция сейчас не принимает ввод.</string>
+    <string name="stream_diagnostics">Диагностика потока и устройства</string>
+    <string name="diagnostics_copy">Копировать диагностику</string>
+    <string name="diagnostics_copied">Диагностика скопирована</string>
 </resources>

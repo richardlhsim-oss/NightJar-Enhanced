@@ -10,6 +10,13 @@
     <attr name="nightjarCardFocusRingWidth" format="dimension" />
     <!-- Colour of a tonal button's outline at rest: none normally, the on-surface colour in high contrast. -->
     <attr name="nightjarButtonRestStroke" format="color|reference" />
+    <!-- Filled primary CTA button/FAB colours (Rubylight Ruby in Night/Day, high-contrast AAA pair in HC). -->
+    <attr name="nightjarFilledCtaFill" format="color|reference" />
+    <attr name="nightjarFilledCtaText" format="color|reference" />
+    <!-- Visually isolated outlined soft-danger colours for destructive Material buttons. -->
+    <attr name="nightjarDangerFill" format="color|reference" />
+    <attr name="nightjarDangerBorder" format="color|reference" />
+    <attr name="nightjarDangerText" format="color|reference" />
     <!-- Stroke of an unfocused card. -->
     <attr name="nightjarCardStrokeWidth" format="dimension" />
     <!-- Focus animators (res/animator): full, still, thick and thick-still versions. -->
@@ -37,11 +44,6 @@
         <attr name="glassLink" format="boolean" />
     </declare-styleable>
     <!-- The glass colours that differ between the looks. The themes point them at the design tokens. -->
-    <declare-styleable name="OrbitView">
-        <!-- Draws the moon and the bird in the middle, for a page with nothing of its own to put there. -->
-        <attr name="orbitMoon" format="boolean" />
-        <attr name="orbitRingsStart" format="float" />
-    </declare-styleable>
     <attr name="glassCanvas" format="color" />
     <attr name="glassPlaceholder" format="color" />
     <attr name="glassSelectedFill" format="color" />

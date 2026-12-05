@@ -66,12 +66,16 @@ public final class KeyCaps {
         public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
             if (fm != null) {
                 paint.getFontMetricsInt(fm);
-                // The cap stands a little past the glyphs; the line makes room, so neighbours never touch it.
-                int room = Math.round(paint.getTextSize() * 0.22f);
-                fm.ascent -= room;
-                fm.top = Math.min(fm.top, fm.ascent);
-                fm.descent += room;
-                fm.bottom = Math.max(fm.bottom, fm.descent);
+                // Derive the line's vertical room directly from capHeight so the rounded pill and its
+                // stroke never clip at the top or bottom on any density or text size (nightjar#247).
+                float half = capHeight(paint) / 2f;
+                float middle = (fm.ascent + fm.descent) / 2f;
+                int capTop = (int) Math.floor(middle - half);
+                int capBottom = (int) Math.ceil(middle + half);
+                fm.ascent = Math.min(fm.ascent, capTop);
+                fm.top = Math.min(fm.top, capTop);
+                fm.descent = Math.max(fm.descent, capBottom);
+                fm.bottom = Math.max(fm.bottom, capBottom);
             }
             return Math.max(Math.round(capHeight(paint)), Math.round(paint.measureText(text, start, end) + padding * 2));
         }

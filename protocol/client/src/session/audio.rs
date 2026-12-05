@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -27,42 +27,106 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A packet in the stream's codec, or `None` for one lost (packet loss concealment).
 type Item = Option<Vec<u8>>;
 
+/// Packet buffers the decode thread has played, kept for the next packets: every packet the queue
+/// can hold, and the one being played.
+const SPARE_BOUND: usize = AUDIO_QUEUE_BOUND + 1;
+
 #[derive(Default)]
 struct QueueState {
     items: VecDeque<Item>,
+    /// Played packets' buffers, which `offer_copy` fills again instead of allocating.
+    spare: Vec<Vec<u8>>,
     shutdown: bool,
+}
+
+impl QueueState {
+    fn keep_spare(&mut self, buffer: Vec<u8>) {
+        if self.spare.len() < SPARE_BOUND {
+            self.spare.push(buffer);
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct PacketQueue {
     state: Mutex<QueueState>,
     ready: Condvar,
+    /// Mirror of `state.items.len()`, updated under `state` so [`Self::len`] is lock-free.
+    len: AtomicUsize,
     pub overflows: AtomicU64,
 }
 
 impl PacketQueue {
     /// Queues an item; a full queue is flushed first, as the C does.
+    #[cfg(test)]
     pub fn offer(&self, item: Item) -> bool {
         let mut state = lock(&self.state);
         if state.shutdown {
             return false;
         }
+        let empty = state.items.is_empty();
         if state.items.len() >= AUDIO_QUEUE_BOUND {
             state.items.clear();
             self.overflows.fetch_add(1, Ordering::Relaxed);
         }
         state.items.push_back(item);
-        self.ready.notify_one();
+        self.len.store(state.items.len(), Ordering::Relaxed);
+        drop(state);
+        if empty {
+            self.ready.notify_one();
+        }
         true
     }
 
-    fn wait(&self) -> Option<Item> {
+    /// [`PacketQueue::offer`] of a copy of `packet` (`None`: a lost one), in a buffer an earlier
+    /// packet was played from, so steady streaming allocates nothing per packet. A full queue's
+    /// flushed packets become spares too.
+    pub fn offer_copy(&self, packet: Option<&[u8]>) -> bool {
         let mut state = lock(&self.state);
+        if state.shutdown {
+            return false;
+        }
+        let empty = state.items.is_empty();
+        if state.items.len() >= AUDIO_QUEUE_BOUND {
+            while let Some(flushed) = state.items.pop_front() {
+                if let Some(buffer) = flushed {
+                    state.keep_spare(buffer);
+                }
+            }
+            self.overflows.fetch_add(1, Ordering::Relaxed);
+        }
+        let item = packet.map(|bytes| {
+            let mut buffer = state.spare.pop().unwrap_or_default();
+            buffer.clear();
+            buffer.extend_from_slice(bytes);
+            buffer
+        });
+        state.items.push_back(item);
+        self.len.store(state.items.len(), Ordering::Relaxed);
+        drop(state);
+        if empty {
+            self.ready.notify_one();
+        }
+        true
+    }
+
+    #[cfg(test)]
+    fn wait(&self) -> Option<Item> {
+        self.wait_returning(None)
+    }
+
+    /// The next item, after taking back `played`, the buffer of the last one played.
+    fn wait_returning(&self, played: Option<Vec<u8>>) -> Option<Item> {
+        let mut state = lock(&self.state);
+        if let Some(buffer) = played {
+            state.keep_spare(buffer);
+        }
         loop {
             if state.shutdown {
                 return None;
             }
             if let Some(item) = state.items.pop_front() {
+                self.len.store(state.items.len(), Ordering::Relaxed);
                 return Some(item);
             }
             state = self.ready.wait(state).unwrap_or_else(|p| p.into_inner());
@@ -70,7 +134,7 @@ impl PacketQueue {
     }
 
     pub fn len(&self) -> usize {
-        lock(&self.state).items.len()
+        self.len.load(Ordering::Relaxed)
     }
 
     fn shutdown(&self) {
@@ -196,7 +260,7 @@ impl ArrivalJitter {
         }
         self.last_us = now_us;
         let late = now_us as i64 - due as i64;
-        let second = (now_us - self.start_us) / 1_000_000;
+        let second = now_us.saturating_sub(self.start_us) / 1_000_000;
         if second != self.second_at {
             self.end_second(second);
             self.second_at = second;
@@ -251,6 +315,8 @@ impl ArrivalJitter {
     }
 }
 
+pub(super) type RendererCleanupGuard = super::shared::CleanupGuard<Box<dyn AudioRenderer>>;
+
 pub struct AudioStream {
     shared: Arc<AudioShared>,
     stop: Arc<AtomicBool>,
@@ -269,10 +335,16 @@ impl AudioStream {
         session: Arc<Shared>,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (direct, queued) = if direct_submit {
-            (Some(renderer), None)
+        let (mut direct_guard, mut queued_guard) = if direct_submit {
+            (
+                RendererCleanupGuard::new(renderer),
+                RendererCleanupGuard::empty(),
+            )
         } else {
-            (None, Some(renderer))
+            (
+                RendererCleanupGuard::empty(),
+                RendererCleanupGuard::new(renderer),
+            )
         };
         let socket = socket.try_clone()?;
         let mut stream = Self {
@@ -283,36 +355,43 @@ impl AudioStream {
         };
         let receive_shared = shared.clone();
         let decode_session = session.clone();
-        stream.receive = Some(std::thread::Builder::new().name("AudioRecv".into()).spawn(
-            move || {
-                session.prioritize_thread();
-                receive_thread(
-                    socket,
-                    next_socket,
-                    receiver,
-                    direct,
-                    receive_shared,
-                    session,
-                    stop,
-                )
-            },
-        )?);
-        if let Some(mut renderer) = queued {
-            stream.decode = Some(std::thread::Builder::new().name("AudioDec".into()).spawn(
-                move || {
-                    decode_session.prioritize_thread();
-                    while let Some(item) = shared.queue.wait() {
-                        renderer.play(item.as_deref());
-                    }
-                    renderer
-                },
-            )?);
+        stream.receive = Some(
+            std::thread::Builder::new()
+                .name("AudioRecv".into())
+                .spawn(move || {
+                    let direct = direct_guard.take();
+                    session.prioritize_thread();
+                    receive_thread(
+                        socket,
+                        next_socket,
+                        receiver,
+                        direct,
+                        receive_shared,
+                        session,
+                        stop,
+                    )
+                })?,
+        );
+        if queued_guard.is_armed() {
+            stream.decode = Some(
+                std::thread::Builder::new()
+                    .name("AudioDec".into())
+                    .spawn(move || {
+                        let mut renderer = queued_guard.take().expect("queued renderer armed");
+                        decode_session.prioritize_thread();
+                        let mut played = None;
+                        while let Some(item) = shared.queue.wait_returning(played.take()) {
+                            renderer.play(item.as_deref());
+                            played = item;
+                        }
+                        renderer
+                    })?,
+            );
         }
         Ok(stream)
     }
 
-    /// Stops and joins the threads and returns the renderer for `stop` and `cleanup`.
-    pub fn stop(mut self) -> Option<Box<dyn AudioRenderer>> {
+    fn shutdown_inner(&mut self) -> Option<Box<dyn AudioRenderer>> {
         self.stop.store(true, Ordering::Release);
         self.shared.queue.shutdown();
         let mut renderer = self.receive.take().and_then(|t| t.join().ok()).flatten();
@@ -320,6 +399,20 @@ impl AudioStream {
             renderer = thread.join().ok().or(renderer);
         }
         renderer
+    }
+
+    /// Stops and joins the threads and returns the renderer for `stop` and `cleanup`.
+    pub fn stop(mut self) -> Option<Box<dyn AudioRenderer>> {
+        self.shutdown_inner()
+    }
+}
+
+impl Drop for AudioStream {
+    fn drop(&mut self) {
+        if let Some(mut renderer) = self.shutdown_inner() {
+            renderer.stop();
+            renderer.cleanup();
+        }
     }
 }
 
@@ -332,7 +425,8 @@ fn receive_thread(
     session: Arc<Shared>,
     stop: Arc<AtomicBool>,
 ) -> Option<Box<dyn AudioRenderer>> {
-    let mut buffer = vec![0u8; 65536];
+    // MAX_PACKET_SIZE, or more while AC3 or E-AC3 frames come unchunked.
+    let mut batch = net::BatchReceiver::new(&socket, receiver.max_packet_size(), false);
     let mut received = false;
     let mut jitter: Option<ArrivalJitter> = None;
     let mut trace = PacketTrace::from_env(Stream::Audio);
@@ -340,9 +434,8 @@ fn receive_thread(
         if let Some(trace) = trace.as_mut() {
             trace.waiting();
         }
-        let length = match net::receive(&socket, &mut buffer) {
-            Ok(Some(length)) => length,
-            Ok(None) => {
+        let count = match batch.receive(&socket) {
+            Ok(0) => {
                 if let Some(next) = next_socket.take() {
                     session.log("Audio moved to the roam's new socket");
                     socket = next;
@@ -350,6 +443,7 @@ fn receive_thread(
                 receiver.receive_timeout();
                 continue;
             }
+            Ok(count) => count,
             Err(e) => {
                 // The old socket's address went away with the network, maybe ahead of the
                 // rebind: wait a while for the roam's new socket, then fail.
@@ -368,35 +462,38 @@ fn receive_thread(
                 break;
             }
         };
-        session.received(length);
-        if !received && length >= 12 {
-            received = true;
-            session.log("Received first audio packet");
-        }
+        session.received((0..count).map(|i| batch.length(i)).sum());
         let now = now_us();
-        if let Some(trace) = trace.as_mut() {
-            trace.push(now, &buffer[..length]);
-        }
-        receiver.receive(&buffer[..length], now, &mut |output| {
-            shared.packets.fetch_add(1, Ordering::Relaxed);
-            let lost = matches!(output, AudioOutput::Lost);
-            let jitter = jitter.get_or_insert_with(|| {
-                ArrivalJitter::new(shared.packet_ms.load(Ordering::Relaxed))
-            });
-            if let Some(line) = jitter.packet(now, lost) {
-                session.log(&line);
+        for i in 0..count {
+            let datagram = batch.datagram(i);
+            if !received && datagram.len() >= 12 {
+                received = true;
+                session.log("Received first audio packet");
             }
-            let item = match output {
-                AudioOutput::Packet(packet) => Some(packet),
-                AudioOutput::Lost => None,
-            };
-            match direct.as_mut() {
-                Some(renderer) => renderer.play(item),
-                None => {
-                    shared.queue.offer(item.map(<[u8]>::to_vec));
+            if let Some(trace) = trace.as_mut() {
+                trace.push(now, datagram);
+            }
+            receiver.receive(datagram, now, &mut |output| {
+                shared.packets.fetch_add(1, Ordering::Relaxed);
+                let lost = matches!(output, AudioOutput::Lost);
+                let jitter = jitter.get_or_insert_with(|| {
+                    ArrivalJitter::new(shared.packet_ms.load(Ordering::Relaxed))
+                });
+                if let Some(line) = jitter.packet(now, lost) {
+                    session.log(&line);
                 }
-            }
-        });
+                let item = match output {
+                    AudioOutput::Packet(packet) => Some(packet),
+                    AudioOutput::Lost => None,
+                };
+                match direct.as_mut() {
+                    Some(renderer) => renderer.play(item),
+                    None => {
+                        shared.queue.offer_copy(item);
+                    }
+                }
+            });
+        }
         *lock(&shared.stats) = receiver.stats();
     }
     if let Some(trace) = trace {
@@ -423,6 +520,42 @@ mod tests {
         assert_eq!(queue.wait(), Some(None));
         queue.shutdown();
         assert_eq!(queue.wait(), None);
+    }
+
+    /// Copied packets reuse the buffers of played ones, flushed ones included, and a lost packet
+    /// stays a lost one.
+    #[test]
+    fn copied_packets_reuse_the_buffers_of_played_ones() {
+        let queue = PacketQueue::default();
+        assert!(queue.offer_copy(Some(&[1u8, 2, 3][..])));
+        let first = queue.wait_returning(None).expect("an item").expect("a packet");
+        assert_eq!(first, [1, 2, 3]);
+        let address = first.as_ptr();
+        let capacity = first.capacity();
+        // Played (given back with the next wait): the next copy fills the same buffer.
+        assert!(queue.offer_copy(None));
+        assert_eq!(queue.wait_returning(Some(first)), Some(None), "the lost packet");
+        assert!(queue.offer_copy(Some(&[4u8, 5][..])));
+        let second = queue.wait_returning(None).expect("an item").expect("a packet");
+        assert_eq!(second, [4, 5]);
+        assert_eq!(
+            (second.as_ptr(), second.capacity()),
+            (address, capacity),
+            "reused, not allocated"
+        );
+        // A full queue's flushed buffers are spares too.
+        for i in 0..AUDIO_QUEUE_BOUND {
+            assert!(queue.offer_copy(Some(&[i as u8; 8][..])));
+        }
+        assert!(queue.offer_copy(Some(&[9u8; 8][..])));
+        assert_eq!(queue.overflows.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.len(), 1);
+        assert!(lock(&queue.state).spare.len() <= SPARE_BOUND);
+        assert!(!lock(&queue.state).spare.is_empty(), "flushed buffers kept");
+        assert_eq!(queue.wait_returning(None), Some(Some(vec![9; 8])));
+        queue.shutdown();
+        assert!(!queue.offer_copy(Some(&[1u8][..])));
+        assert_eq!(queue.wait_returning(None), None);
     }
 
     /// Pairs of 5 ms packets every 10 ms read as 5 ms late, a 30 ms stall as up to 30 ms, and

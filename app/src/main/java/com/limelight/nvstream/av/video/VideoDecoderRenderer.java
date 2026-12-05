@@ -1,5 +1,8 @@
 package com.limelight.nvstream.av.video;
 
+import java.nio.Buffer;
+import java.nio.ByteBuffer;
+
 public abstract class VideoDecoderRenderer {
     // The protocol setup callback carries whole FPS. Preserve a fractional launch rate separately
     // when the freshly discovered host supports it; renderers without pacing may ignore it.
@@ -26,17 +29,35 @@ public abstract class VideoDecoderRenderer {
      */
     public void setHostPacked444Modes(int modes) {}
 
+    /** Sharper colored text's pick before the launch: whether this stream is packed full chroma. */
+    public void setPacked444(boolean packed) {}
+
+    /** Sharper colored text's pick before the launch: whether this stream offers native 4:4:4. */
+    public void setNative444(boolean native444) {}
+
     /**
      * The one HdrFormatPolicy bit an HDR stream asks for among the PC's HdrFormats (0 when it
      * lists none), or 0 for stock HDR10. Called after prepareVideoFormats with the negotiated
-     * video formats.
+     * video formats. {@code frameWarpListed}: the PC's serverinfo lists Frame Warp, whose renderer
+     * draws the picture itself.
      */
-    public int pickHdrFormat(int hostHdrFormats, int videoFormats, boolean packed444) { return 0; }
+    public int pickHdrFormat(int hostHdrFormats, int videoFormats, boolean packed444, boolean frameWarpListed) {
+        return 0;
+    }
 
     /** The video formats to negotiate once pickHdrFormat chose {@code hdrFormat}: the same unless it needs another codec. */
     public int videoFormatsForHdrFormat(int hdrFormat, int videoFormats) { return videoFormats; }
 
-    /** What this stream's ANNOUNCE asked for (0 for stock HDR10), set right before setup. */
+    /**
+     * {@code hdrFormat} as the engine is asked for it: with HdrFormatPolicy.DV_81_FULL_RANGE
+     * beside it when this renderer takes that Dolby Vision stream full range.
+     */
+    public int hdrFormatRequest(int hdrFormat) { return hdrFormat; }
+
+    /**
+     * What this stream's ANNOUNCE asked for (0 for stock HDR10), DV_81_FULL_RANGE beside a full-range
+     * Dolby Vision stream, set right before setup.
+     */
     public void setAnnouncedHdrFormat(int format) {}
 
     public int setChromaPacking(int version, int width, int height, int colorSpace, int colorRange) {
@@ -56,9 +77,33 @@ public abstract class VideoDecoderRenderer {
                                          long receiveTimeUs, long enqueueTimeUs, long receiveTimeNs,
                                          long presentationTimeUs);
 
+    private byte[] directCopy;
+
+    // Picture data the Rust engine hands over in place: a direct buffer over its frame, valid only
+    // during the call and never to be written. Renderers that can read it in place override this;
+    // the default copies it into an array for submitDecodeUnit, so every renderer takes it.
+    public int submitDirectDecodeUnit(ByteBuffer decodeUnitData, int decodeUnitLength, int decodeUnitType,
+                                      int frameNumber, int frameType, char frameHostProcessingLatency,
+                                      long receiveTimeUs, long enqueueTimeUs, long receiveTimeNs,
+                                      long presentationTimeUs) {
+        if (directCopy == null || directCopy.length < decodeUnitLength) {
+            directCopy = new byte[decodeUnitLength];
+        }
+        // From the start, on a duplicate: the caller's position and limit stay as they are. The
+        // Buffer cast keeps the call off ByteBuffer's covariant clear(), which old Android lacks.
+        ByteBuffer source = decodeUnitData.duplicate();
+        ((Buffer) source).clear();
+        source.get(directCopy, 0, decodeUnitLength);
+        return submitDecodeUnit(directCopy, decodeUnitLength, decodeUnitType, frameNumber, frameType,
+                frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs, receiveTimeNs, presentationTimeUs);
+    }
+
     // Packets of the next PyroWave records frame while it arrives, as [length][flags][payload]
     // each; first marks the frame's first packet. Only with early record push requested.
     public void submitChunks(byte[] data, int length, boolean first) {}
+
+    // The same packets as submitChunks, in a direct buffer that is only valid during the call.
+    public void submitChunksDirect(ByteBuffer data, int length, boolean first) {}
     
     public abstract void cleanup();
 

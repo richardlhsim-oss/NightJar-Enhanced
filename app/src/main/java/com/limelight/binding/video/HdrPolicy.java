@@ -5,6 +5,7 @@ import android.os.Build;
 import android.view.Display;
 
 import com.limelight.LimeLog;
+import com.limelight.nvstream.jni.NightjarPolicyJni;
 
 /**
  * The decisions around an HDR10 stream, apart from the Android objects so they can be tested with
@@ -22,8 +23,6 @@ public final class HdrPolicy {
     public enum Refusal {
         NONE,
         SETTING_OFF,
-        /** Before Android 7 there are no HDR keys on MediaFormat. */
-        ANDROID_TOO_OLD,
         /** The screen reports no HDR10, or no HDR capabilities at all. */
         DISPLAY_WITHOUT_HDR10,
         /** Android 14 and newer: the mode the screen is in has no HDR10, but another mode does. */
@@ -64,15 +63,30 @@ public final class HdrPolicy {
      *                MediaCodecDecoderRenderer.vulkanSurface predicts it): HLG cannot stand in for
      *                HDR10 on a PQ-only surface
      */
+    static int displayTypesMask(int[] types) {
+        if (types == null) return 0;
+        int mask = 0;
+        for (int type : types) {
+            if (type == Display.HdrCapabilities.HDR_TYPE_HDR10) mask |= NightjarPolicyJni.DISPLAY_HDR_HDR10;
+            else if (type == Display.HdrCapabilities.HDR_TYPE_HLG) mask |= NightjarPolicyJni.DISPLAY_HDR_HLG;
+            else if (type == Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION) mask |= NightjarPolicyJni.DISPLAY_HDR_DOLBY_VISION;
+            else if (type == Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) mask |= NightjarPolicyJni.DISPLAY_HDR_HDR10_PLUS;
+        }
+        return mask;
+    }
+
+    static int transferCode(Integer transfer) {
+        if (transfer == null) return NightjarPolicyJni.TRANSFER_NONE;
+        if (transfer == MediaFormat.COLOR_TRANSFER_ST2084) return NightjarPolicyJni.TRANSFER_PQ;
+        if (transfer == MediaFormat.COLOR_TRANSFER_HLG) return NightjarPolicyJni.TRANSFER_HLG;
+        return NightjarPolicyJni.TRANSFER_OTHER;
+    }
+
     public static Refusal displayRefusal(int sdk, boolean enabled, int[] displayTypes, int[] anyModeTypes,
                                          int hostHdrFormats, HdrFormatPolicy.DrawnSurface surface) {
-        if (!enabled) return Refusal.SETTING_OFF;
-        if (sdk < 24) return Refusal.ANDROID_TOO_OLD;
-        if (hasHdr10(displayTypes)) return Refusal.NONE;
-        boolean hlg = HdrFormatPolicy.hlgInstead(hostHdrFormats, displayTypes);
-        if (hlg && surface != HdrFormatPolicy.DrawnSurface.PQ_ONLY) return Refusal.NONE;
-        if (sdk >= 34 && hasHdr10(anyModeTypes)) return Refusal.MODE_WITHOUT_HDR10;
-        return hlg ? Refusal.HLG_NEEDS_DIRECT_OUTPUT : Refusal.DISPLAY_WITHOUT_HDR10;
+        int surf = surface == null ? HdrFormatPolicy.DrawnSurface.NONE.ordinal() : surface.ordinal();
+        return Refusal.values()[NightjarPolicyJni.hdrDisplayRefusal(
+                sdk, enabled, displayTypesMask(displayTypes), displayTypesMask(anyModeTypes), hostHdrFormats, surf)];
     }
 
     // The hidden debug_hdr_hlg_only preference (debug builds only, no UI): an HDR screen counts as
@@ -87,7 +101,7 @@ public final class HdrPolicy {
 
     /** The screen's types as the policy sees them: HLG alone for an HDR screen under debug_hdr_hlg_only. */
     static int[] effectiveHdrTypes(int[] types) {
-        if (!debugHlgOnly || !(hasHdr10(types) || HdrFormatPolicy.has(types, Display.HdrCapabilities.HDR_TYPE_HLG))) {
+        if (!NightjarPolicyJni.hdrShouldForceHlgOnly(debugHlgOnly, displayTypesMask(types))) {
             return types;
         }
         return new int[] {Display.HdrCapabilities.HDR_TYPE_HLG};
@@ -95,7 +109,6 @@ public final class HdrPolicy {
 
     /** The screen's HDR types, null when Android gives none (before Android 7, and a few devices return null). */
     public static int[] displayHdrTypes(Display display) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null;
         Display.HdrCapabilities capabilities = display.getHdrCapabilities();
         return capabilities == null ? null : effectiveHdrTypes(capabilities.getSupportedHdrTypes());
     }
@@ -122,17 +135,23 @@ public final class HdrPolicy {
     }
 
     /** HDR10 PQ is what the PC encodes; HLG and Dolby Vision on the panel do not stand in for it. */
+    /** Whether the screen reports Dolby Vision. */
+    public static boolean hasDolbyVision(int[] types) {
+        return (displayTypesMask(types) & NightjarPolicyJni.DISPLAY_HDR_DOLBY_VISION) != 0;
+    }
+
+    /** Whether the screen reports HDR10+. */
+    public static boolean hasHdr10Plus(int[] types) {
+        return (displayTypesMask(types) & NightjarPolicyJni.DISPLAY_HDR_HDR10_PLUS) != 0;
+    }
+
     public static boolean hasHdr10(int[] types) {
-        if (types == null) return false;
-        for (int type : types) {
-            if (type == Display.HdrCapabilities.HDR_TYPE_HDR10) return true;
-        }
-        return false;
+        return NightjarPolicyJni.hdrHasHdr10(displayTypesMask(types));
     }
 
     /** The screen shows HDR as HLG and not as HDR10: only an HLG stream is HDR on it. */
     public static boolean hlgOnly(int[] displayTypes) {
-        return !hasHdr10(displayTypes) && HdrFormatPolicy.has(displayTypes, Display.HdrCapabilities.HDR_TYPE_HLG);
+        return NightjarPolicyJni.hdrHlgOnly(displayTypesMask(displayTypes));
     }
 
     /**
@@ -142,11 +161,11 @@ public final class HdrPolicy {
      * @param streamTransfer the stream's transfer (HdrFormatPolicy.transfer of the announced format)
      */
     public static boolean reportsHdrOutput(int[] displayTypes, int streamTransfer) {
-        return hasHdr10(displayTypes) || hlgOnly(displayTypes) && streamTransfer == MediaFormat.COLOR_TRANSFER_HLG;
+        return NightjarPolicyJni.hdrReportsOutput(displayTypesMask(displayTypes), transferCode(streamTransfer));
     }
 
     public static Refusal decoderRefusal(boolean hevcMain10Hdr10, boolean av1Main10, boolean pyroWave) {
-        return hevcMain10Hdr10 || av1Main10 || pyroWave ? Refusal.NONE : Refusal.DECODER_WITHOUT_HDR10;
+        return Refusal.values()[NightjarPolicyJni.hdrDecoderRefusal(hevcMain10Hdr10, av1Main10, pyroWave)];
     }
 
     /** How the host's mastering metadata looks, from its 24 byte wire form (CTA-861.3 without the type byte). */
@@ -159,11 +178,7 @@ public final class HdrPolicy {
     }
 
     public static Metadata metadata(byte[] wire) {
-        if (wire == null || wire.length < 24) return Metadata.ABSENT;
-        boolean primaries = false;
-        for (int i = 0; i < 12; i++) primaries |= wire[i] != 0;
-        int maxLuminance = (wire[16] & 0xff) | (wire[17] & 0xff) << 8;
-        return primaries && maxLuminance > 0 ? Metadata.USABLE : Metadata.EMPTY;
+        return Metadata.values()[NightjarPolicyJni.hdrMetadata(wire)];
     }
 
     /** What the running stream says about HDR, for the overlay's status line. */
@@ -196,7 +211,32 @@ public final class HdrPolicy {
      * @param toneMapped VulkanRendererBridge.isHdrToneMapped, false without the Vulkan renderer
      */
     public static Status drawnStatus(Status status, boolean toneMapped) {
-        return toneMapped && (status == Status.QUIET || status == Status.NO_METADATA) ? Status.SHOWN_AS_SDR : status;
+        if (status == null) return null;
+        return Status.values()[NightjarPolicyJni.hdrDrawnStatus(status.ordinal(), toneMapped)];
+    }
+
+    /**
+     * Whether the stream hands back from the Vulkan renderer to the standard one: only when the PC
+     * reported the stream as HDR and the Vulkan renderer can only tone map it, since the standard
+     * renderer shows that HDR on this screen. A stream the PC reports as SDR stays where it is.
+     * @param hdrReported the PC's HDR report is on (currentHdrMode is TRUE)
+     * @param toneMapped the Vulkan renderer tone maps its current swapchain (isHdrToneMapped)
+     */
+    public static boolean handsBackFromVulkan(boolean hdrReported, boolean toneMapped) {
+        return hdrReported && toneMapped;
+    }
+
+    /**
+     * Whether such a stream may move to the standard renderer at this decoder restart: only when
+     * the Vulkan renderer really let go of the output window. A stop that gave up after
+     * RendererGate.STOP_WAIT_MS is still running, and its native part may not have released the
+     * window yet, so MediaCodec must not be configured onto that same window; with no renderer to
+     * stop there is nothing holding it.
+     * @param hadRenderer the stream was drawing through the Vulkan renderer
+     * @param stopFinished VulkanRendererBridge.stop returned true: the native stop completed
+     */
+    public static boolean handOverAfterVulkanStop(boolean hadRenderer, boolean stopFinished) {
+        return !hadRenderer || stopFinished;
     }
 
     /**
@@ -225,15 +265,9 @@ public final class HdrPolicy {
      */
     public static Status status(boolean asked, boolean tenBit, Boolean hostHdr, Metadata metadata,
                                 Integer outputTransfer, int streamTransfer, boolean hlgOnlyScreen) {
-        if (!asked) return Status.QUIET;
-        if (!tenBit) return Status.NOT_NEGOTIATED;
-        if (hlgOnlyScreen && streamTransfer != MediaFormat.COLOR_TRANSFER_HLG) return Status.PQ_ON_HLG_SCREEN;
-        if (hostHdr == null) return Status.WAITING;
-        if (!hostHdr) return Status.HOST_SDR;
-        if (outputTransfer != null && outputTransfer != streamTransfer) {
-            return Status.OUTPUT_NOT_PQ;
-        }
-        if (streamTransfer == MediaFormat.COLOR_TRANSFER_HLG) return Status.QUIET;
-        return metadata == Metadata.USABLE ? Status.QUIET : Status.NO_METADATA;
+        int host = hostHdr == null ? -1 : (hostHdr ? 1 : 0);
+        int meta = metadata == null ? Metadata.ABSENT.ordinal() : metadata.ordinal();
+        return Status.values()[NightjarPolicyJni.hdrStatus(
+                asked, tenBit, host, meta, transferCode(outputTransfer), transferCode(streamTransfer), hlgOnlyScreen)];
     }
 }

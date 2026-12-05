@@ -6,7 +6,6 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Display;
 
-import androidx.annotation.RequiresApi;
 
 import com.limelight.LimeLog;
 
@@ -21,10 +20,16 @@ import java.util.List;
 public final class RefreshSwitchMonitor {
     private final Context context;
     private final RefreshSwitchDiagnosis.Watcher watcher = new RefreshSwitchDiagnosis.Watcher();
+    private RefreshSwitchDiagnosis.Result lastSettled;
     private String logged;
 
     public RefreshSwitchMonitor(Context context) {
         this.context = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+    }
+
+    /** The settled mismatch from the latest {@link #poll}, or null when holding or unsettled. */
+    public RefreshSwitchDiagnosis.Result lastSettled() {
+        return lastSettled;
     }
 
     /**
@@ -35,12 +40,20 @@ public final class RefreshSwitchMonitor {
     public String poll(long nowMs, Display display, Float voteHz, boolean seamlessOnly) {
         if (voteHz == null || voteHz <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || display == null) {
             watcher.observe(nowMs, null);
+            lastSettled = null;
             return null;
         }
         RefreshSwitchDiagnosis.PanelMode active = activeMode(display);
+        if (RefreshSwitchDiagnosis.holds(voteHz, active.hz)) {
+            watcher.observe(nowMs, null);
+            lastSettled = null;
+            logged = null;
+            return null;
+        }
         RefreshSwitchDiagnosis.Result result = RefreshSwitchDiagnosis.diagnose(Build.VERSION.SDK_INT, voteHz,
                 seamlessOnly, active, modes(display), conditions(context));
         RefreshSwitchDiagnosis.Result settled = watcher.observe(nowMs, result);
+        lastSettled = settled;
         if (settled == null) {
             if (!result.mismatch()) logged = null;
             return null;
@@ -53,26 +66,24 @@ public final class RefreshSwitchMonitor {
         return RefreshSwitchDiagnosis.describe(context, settled);
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     static RefreshSwitchDiagnosis.PanelMode activeMode(Display display) {
         return panelMode(display.getMode());
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     static List<RefreshSwitchDiagnosis.PanelMode> modes(Display display) {
         List<RefreshSwitchDiagnosis.PanelMode> modes = new ArrayList<>();
         for (Display.Mode mode : display.getSupportedModes()) modes.add(panelMode(mode));
         return modes;
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     private static RefreshSwitchDiagnosis.PanelMode panelMode(Display.Mode mode) {
         return new RefreshSwitchDiagnosis.PanelMode(mode.getModeId(), mode.getPhysicalWidth(),
                 mode.getPhysicalHeight(), mode.getRefreshRate(),
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? mode.getAlternativeRefreshRates() : null);
     }
 
-    static RefreshSwitchDiagnosis.Conditions conditions(Context context) {
+    /** What may hold the screen below a vote: battery saver, critical heat, the user's peak refresh setting. */
+    public static RefreshSwitchDiagnosis.Conditions conditions(Context context) {
         boolean batterySaver = false;
         boolean thermalCritical = false;
         PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);

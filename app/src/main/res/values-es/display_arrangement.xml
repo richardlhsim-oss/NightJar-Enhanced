@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="summary_display_arrangement">Elige si el PC usa su monitor físico o una pantalla virtual y cómo se comportan los monitores durante la transmisión. Requiere soporte en el PC.</string>
+</resources>

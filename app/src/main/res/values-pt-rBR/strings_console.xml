@@ -16,7 +16,7 @@
     <string name="console_badge_running">Em execução</string>
     <string name="console_badge_suspended">Pausado</string>
     <string name="console_card_on_host">Em %1$s</string>
-    <string name="console_card_on_hosts">Em %1$d hosts</string>
+    <string name="console_card_on_hosts">Em %1$d PCs</string>
     <string name="console_host_games">Jogos: %1$d</string>
     <string name="console_host_saved_games">Offline. Jogos salvos: %1$d</string>
     <string name="console_host_offline">Offline</string>
@@ -28,8 +28,6 @@
     <string name="console_detail_replaces">%1$s está em execução. Jogar este jogo vai fechá-lo.</string>
     <string name="console_profile_values">%1$d × %2$d, %3$d FPS, %4$s Mbps</string>
     <string name="console_profile_main">Configurações principais</string>
-    <string name="console_home_setting_title">Abrir no Início</string>
-    <string name="console_home_setting_summary">Começa pelos jogos para continuar e pela biblioteca. Desativado, começa pela lista de PCs.</string>
     <!-- tv-redesign-4 -->
     <string name="console_row_recent">Jogados recentemente</string>
     <string name="console_row_other">Outros apps</string>
@@ -71,4 +69,6 @@
     <string name="pc_status_online">Online</string>
     <string name="pc_status_not_paired">Não pareado</string>
     <string name="pc_action_wake">Despertar</string>
+    <string name="console_filter_only_pc">Mostrar apenas os jogos deste PC</string>
+    <string name="console_filter_all_pcs">Mostrar os jogos de todos os PCs</string>
 </resources>

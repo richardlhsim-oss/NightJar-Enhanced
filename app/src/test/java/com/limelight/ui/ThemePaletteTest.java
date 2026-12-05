@@ -66,7 +66,7 @@ public class ThemePaletteTest {
         assertEquals(onSurface, ((android.widget.TextView) row.findViewById(android.R.id.title)).getCurrentTextColor());
         assertEquals(color(theme, com.google.android.material.R.attr.colorOnSurfaceVariant),
                 ((android.widget.TextView) row.findViewById(android.R.id.summary)).getCurrentTextColor());
-        assertEquals(primary, androidx.appcompat.content.res.AppCompatResources.getColorStateList(theme, R.color.card_stroke)
+        assertEquals(color(theme, R.attr.glassRing), androidx.appcompat.content.res.AppCompatResources.getColorStateList(theme, R.color.card_stroke)
                 .getColorForState(new int[] {android.R.attr.state_focused}, 0));
         assertEquals(color(theme, com.google.android.material.R.attr.colorOnPrimaryContainer),
                 androidx.appcompat.content.res.AppCompatResources.getColorStateList(theme, R.color.chip_text)
@@ -87,18 +87,22 @@ public class ThemePaletteTest {
 
     @Test
     @Config(qualifiers = "night")
-    public void nightThemeIsAmberOnNightAndReadable() {
+    public void nightThemeIsRubyOnObsidianAndReadable() {
         Context app = themed(R.style.AppTheme);
-        assertEquals(0xFF14161F, color(app, com.google.android.material.R.attr.colorSurface));
-        assertEquals(0xFFF2A93B, color(app, androidx.appcompat.R.attr.colorPrimary));
+        assertEquals(0xFF090A0D, color(app, com.google.android.material.R.attr.colorSurface));
+        assertEquals(0xFFFF7596, color(app, androidx.appcompat.R.attr.colorPrimary));
+        assertEquals(0xFFF5F7FA, color(app, R.attr.glassRing));
+        assertContrast("ruby CTA white ink", res(app, R.color.nj_color_on_moon), res(app, R.color.nj_color_moon), TEXT);
+        assertContrast("outlined soft danger", res(app, R.color.nj_color_danger_text), res(app, R.color.nj_color_danger_soft_fill), TEXT);
         assertReadable(app);
     }
 
     @Test
     @Config(qualifiers = "notnight")
-    public void dayThemeUsesADarkerBronzeThatStaysReadable() {
+    public void dayThemeUsesDeepRubyThatStaysReadable() {
         Context app = themed(R.style.AppTheme);
-        assertEquals(0xFF845500, color(app, androidx.appcompat.R.attr.colorPrimary));
+        assertEquals(0xFFC81942, color(app, androidx.appcompat.R.attr.colorPrimary));
+        assertEquals(0xFF111318, color(app, R.attr.glassRing));
         assertReadable(app);
     }
 
@@ -107,8 +111,8 @@ public class ThemePaletteTest {
     public void streamThemeStaysDarkWhenTheSystemThemeIsLight() {
         Context stream = themed(R.style.StreamTheme);
         Context app = themed(R.style.AppTheme);
-        assertEquals(0xFF14161F, color(stream, com.google.android.material.R.attr.colorSurface));
-        assertEquals(0xFFF2A93B, color(stream, androidx.appcompat.R.attr.colorPrimary));
+        assertEquals(0xFF090A0D, color(stream, com.google.android.material.R.attr.colorSurface));
+        assertEquals(0xFFFF7596, color(stream, androidx.appcompat.R.attr.colorPrimary));
         assertNotEquals(color(app, com.google.android.material.R.attr.colorSurface),
                 color(stream, com.google.android.material.R.attr.colorSurface));
         TypedValue light = new TypedValue();
@@ -171,7 +175,7 @@ public class ThemePaletteTest {
         assertContrast("warn", res(theme, R.color.status_warn), worst, TEXT);
         assertContrast("warn-soft", res(theme, R.color.on_status_warn_container),
                 res(theme, R.color.status_warn_container), TEXT);
-        assertContrast("focus ring", primary, worst, NON_TEXT);
+        assertContrast("focus ring", color(theme, R.attr.glassRing), worst, NON_TEXT);
         assertContrast("line-strong", color(theme, com.google.android.material.R.attr.colorOutline), worst, NON_TEXT);
         // Text over art or video sits on the scrim; check it over a white frame, the worst case.
         int scrimOnWhite = ColorUtils.compositeColors(res(theme, R.color.tv_chip_scrim), 0xffffffff);

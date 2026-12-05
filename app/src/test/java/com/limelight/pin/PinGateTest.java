@@ -3,6 +3,7 @@ package com.limelight.pin;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -13,6 +14,7 @@ import android.provider.Settings;
 
 import com.limelight.HelpTopicsActivity;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -46,14 +48,19 @@ public class PinGateTest {
         app = RuntimeEnvironment.getApplication();
         Settings.Global.putInt(app.getContentResolver(), "boot_count", 5);
         PinGate.resetForTests();
-        app.getSharedPreferences(PinStore.FILE, Context.MODE_PRIVATE).edit().clear().commit();
+        PinStore.clearForTests(app);
         store = new PinStore(app);
     }
 
-    /** A PIN is set without paying for the key derivation: only the presence of a record matters to the gate. */
+    @After
+    public void tearDown() {
+        PinGate.resetForTests();
+        PinStore.clearForTests(app);
+    }
+
+    /** A PIN is set without paying for the full calibration: only a valid record matters to the gate. */
     private void lock(PinStore.Mode mode) {
-        app.getSharedPreferences(PinStore.FILE, Context.MODE_PRIVATE).edit()
-                .putString(PinStore.HASH, "v1$1$x$y").putInt(PinStore.LENGTH, 4).commit();
+        store.setPinForTests("1234".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 1);
         store.setMode(mode);
     }
 
@@ -329,5 +336,40 @@ public class PinGateTest {
         store.setActive(store.elapsed(), store.boot() + 1);
         PinGate.install(app);
         assertTrue("another boot", PinGate.needsPinForApp(app));
+    }
+
+    /**
+     * The second screen's process never saw the first's unlock; the first got past the lock to start it, so it
+     * asks for nothing: no Continue here behind a PIN, no PIN for its reconnects and joins.
+     */
+    @Test
+    public void theSecondScreensProcessFollowsTheFirstsUnlock() {
+        lock(PinStore.Mode.STREAMS);
+        assertTrue(PinGate.needsPinForStream(app, PC));
+        assertTrue(PinGate.streamLocked(app, PC));
+        PinGate.followFirstScreen();
+        assertFalse(PinGate.needsPinForStream(app, PC));
+        assertFalse(PinGate.streamLocked(app, PC));
+        assertFalse("a reconnect asks again: still open", PinGate.needsPinForStream(app, PC));
+        store.setMode(PinStore.Mode.APP);
+        assertFalse(PinGate.needsPinForApp(app));
+        assertFalse(PinGate.needsPinForStream(app, OTHER));
+        PinGate.resetForTests();
+        assertTrue("only that process", PinGate.needsPinForApp(app));
+    }
+
+    @Test
+    public void reusesSingleCachedPinStoreAcrossChecksAndLifecycle() {
+        lock(PinStore.Mode.APP);
+        PinGate.install(app);
+        PinStore cached = PinGate.store(app);
+        long handle = cached.handle();
+        assertTrue(PinGate.needsPinForApp(app));
+        assertTrue(PinGate.needsPinForStream(app, PC));
+        assertTrue(PinGate.streamLocked(app, PC));
+        ActivityController<HelpTopicsActivity> screen = open().resume();
+        screen.pause().stop().destroy();
+        assertSame("PinGate must reuse one application-scoped PinStore", cached, PinGate.store(app));
+        assertEquals("cached PinStore handle must stay unchanged", handle, PinGate.store(app).handle());
     }
 }

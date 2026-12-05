@@ -1,7 +1,9 @@
 //! The control half: which devices the user attached, what the host made of each, and the
 //! tunnel thread that serves an attached one.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use rubylight_protocol::usb::{UsbMessage, UsbReason, UsbState, TOKEN_BYTES};
 
@@ -83,12 +85,54 @@ type SendFn = dyn Fn(ClientMessage) -> Result<(), SendError> + Send + Sync;
 type OpenFn = dyn Fn(&[u8; TOKEN_BYTES]) -> Result<Arc<dyn Tunnel>, String> + Send + Sync;
 type ChangedFn = dyn Fn() + Send + Sync;
 
+const DETACH_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct ServedSignal {
+    state: Mutex<(bool, Option<ThreadId>)>,
+    cvar: Condvar,
+}
+
+impl ServedSignal {
+    fn new(thread_id: ThreadId) -> Self {
+        Self {
+            state: Mutex::new((false, Some(thread_id))),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn finish(&self) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = (true, None);
+        self.cvar.notify_all();
+    }
+
+    fn wait(&self) {
+        let current = std::thread::current().id();
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.1 == Some(current) {
+            return;
+        }
+        let deadline = Instant::now() + DETACH_WAIT_TIMEOUT;
+        while !guard.0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next, _) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next;
+        }
+    }
+}
+
 struct Entry {
     attachment: Attachment,
     device: Arc<dyn UsbDevice>,
     tunnel: Option<Arc<dyn Tunnel>>,
     /// A tunnel thread serves the device, and closes it when it stops.
     serving: bool,
+    done: Option<Arc<ServedSignal>>,
 }
 
 #[derive(Default)]
@@ -103,6 +147,7 @@ struct Table {
 struct Cleanup {
     tunnel: Option<Arc<dyn Tunnel>>,
     device: Option<Arc<dyn UsbDevice>>,
+    wait_served: Option<Arc<ServedSignal>>,
 }
 
 impl Cleanup {
@@ -112,6 +157,9 @@ impl Cleanup {
         }
         if let Some(device) = self.device {
             device.close();
+        }
+        if let Some(done) = self.wait_served {
+            done.wait();
         }
     }
 }
@@ -140,16 +188,17 @@ impl Table {
             tunnel: entry.tunnel.take(),
             // A serving thread closes the device once its tunnel closes.
             device: (!entry.serving).then(|| entry.device.clone()),
+            wait_served: entry.done.take(),
         };
         let ended = self
             .entries
             .iter()
             .filter(|e| !e.attachment.is_active())
             .count();
-        if ended > ENDED_KEPT {
-            if let Some(at) = self.entries.iter().position(|e| !e.attachment.is_active()) {
-                self.entries.remove(at);
-            }
+        if ended > ENDED_KEPT
+            && let Some(at) = self.entries.iter().position(|e| !e.attachment.is_active())
+        {
+            self.entries.remove(at);
         }
         Some(cleanup)
     }
@@ -159,6 +208,8 @@ struct Inner {
     send: Box<SendFn>,
     open: Box<OpenFn>,
     changed: Box<ChangedFn>,
+    /// Session-scoped cancel fired by [`Forwarder::end`] to abort in-flight `open(&token)` calls.
+    cancel: Arc<crate::http::transport::Cancel>,
     table: Mutex<Table>,
 }
 
@@ -189,12 +240,14 @@ impl Inner {
             Ok(tunnel) => tunnel,
             Err(e) => return failed(self, format!("the USB tunnel did not open: {e}")),
         };
+        let served_signal = Arc::new(ServedSignal::new(std::thread::current().id()));
         let device = {
             let mut table = self.table();
             match table.active(request_id) {
                 Some(entry) => {
                     entry.tunnel = Some(tunnel.clone());
                     entry.serving = true;
+                    entry.done = Some(served_signal.clone());
                     entry.device.clone()
                 }
                 // Detached while it opened.
@@ -206,6 +259,7 @@ impl Inner {
         };
         // Closes the tunnel and the device when it returns.
         let served = serve(tunnel, device);
+        served_signal.finish();
         let cleanup = {
             let mut table = self.table();
             match served {
@@ -242,11 +296,26 @@ impl Forwarder {
         open: impl Fn(&[u8; TOKEN_BYTES]) -> Result<Arc<dyn Tunnel>, String> + Send + Sync + 'static,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::with_cancel(
+            send,
+            open,
+            changed,
+            Arc::new(crate::http::transport::Cancel::default()),
+        )
+    }
+
+    fn with_cancel(
+        send: impl Fn(ClientMessage) -> Result<(), SendError> + Send + Sync + 'static,
+        open: impl Fn(&[u8; TOKEN_BYTES]) -> Result<Arc<dyn Tunnel>, String> + Send + Sync + 'static,
+        changed: impl Fn() + Send + Sync + 'static,
+        cancel: Arc<crate::http::transport::Cancel>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 send: Box::new(send),
                 open: Box::new(open),
                 changed: Box::new(changed),
+                cancel,
                 table: Mutex::new(Table::default()),
             }),
         }
@@ -258,12 +327,14 @@ impl Forwarder {
         send: impl Fn(ClientMessage) -> Result<(), SendError> + Send + Sync + 'static,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let cancel = Arc::new(crate::http::transport::Cancel::default());
+        let open_cancel = Arc::clone(&cancel);
         let open = move |token: &[u8; TOKEN_BYTES]| {
-            host.open_usb_tunnel(token)
+            host.open_usb_tunnel_cancellable(token, &open_cancel)
                 .map(|tunnel| Arc::new(tunnel) as Arc<dyn Tunnel>)
                 .map_err(|e| e.to_string())
         };
-        Self::new(send, open, changed)
+        Self::with_cancel(send, open, changed, cancel)
     }
 
     /// Asks the host to attach `device`, which the user picked, and returns its request id.
@@ -273,6 +344,8 @@ impl Forwarder {
         let (request_id, message) = {
             let mut table = self.inner.table();
             if table.ended {
+                drop(table);
+                device.close();
                 return Err(AttachError::Ended);
             }
             if table
@@ -280,6 +353,8 @@ impl Forwarder {
                 .iter()
                 .any(|e| e.attachment.is_active() && e.attachment.busid == described.busid)
             {
+                drop(table);
+                device.close();
                 return Err(AttachError::Busy);
             }
             let mut request_id = table.last_id.wrapping_add(1);
@@ -306,6 +381,8 @@ impl Forwarder {
                 name: attachment.name.clone(),
             });
             if !message.is_valid() || !rubylight_protocol::usbip::valid_busid(&attachment.busid) {
+                drop(table);
+                device.close();
                 return Err(AttachError::Invalid);
             }
             table.last_id = request_id;
@@ -315,14 +392,22 @@ impl Forwarder {
                 device,
                 tunnel: None,
                 serving: false,
+                done: None,
             });
             (request_id, message)
         };
         if let Err(e) = (self.inner.send)(message) {
-            self.inner
-                .table()
-                .entries
-                .retain(|entry| entry.attachment.request_id != request_id);
+            let removed = {
+                let mut table = self.inner.table();
+                table
+                    .entries
+                    .iter()
+                    .position(|entry| entry.attachment.request_id == request_id)
+                    .map(|idx| table.entries.remove(idx))
+            };
+            if let Some(entry) = removed {
+                entry.device.close();
+            }
             return Err(AttachError::Send(e));
         }
         (self.inner.changed)();
@@ -437,6 +522,11 @@ impl Forwarder {
             .collect()
     }
 
+    /// Whether [`Self::end`] has been called (the stream ended and no new attachments are accepted).
+    pub fn is_ended(&self) -> bool {
+        self.inner.table().ended
+    }
+
     /// The stream ended or dropped: everything detaches here (the host detaches its side
     /// itself) and nothing attaches any more.
     pub fn end(&self) {
@@ -457,6 +547,8 @@ impl Forwarder {
                 .filter_map(|id| table.end(id, UsbState::Detached, UsbReason::SessionEnd, None))
                 .collect()
         };
+        // Abort any in-flight `open(&token)` TLS/HTTP upgrades promptly.
+        self.inner.cancel.cancel();
         for cleanup in cleanups {
             cleanup.run();
         }

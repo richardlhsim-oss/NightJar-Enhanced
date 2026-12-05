@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="gpu_driver_title">Driver GPU Snapdragon</string>
+    <string name="gpu_driver_title">Driver GPU personalizzato</string>
     <string name="gpu_driver_system">Driver GPU di sistema</string>
-    <string name="gpu_driver_explanation">PyroWave può usare un file ZIP di driver Adreno con meta.json e librerie arm64. Scegli un pacchetto affidabile che supporti la tua GPU e la tua versione di Android. Le modifiche si applicano al prossimo stream e riguardano solo questa app. Se il caricamento non riesce, l’app usa il driver di sistema. Dopo un arresto anomalo con un driver personalizzato, all’avvio successivo si torna al driver di sistema. Compatibilità e prestazioni dipendono comunque dal telefono e dal driver.</string>
-    <string name="gpu_driver_unsupported">I driver personalizzati richiedono Android 10 o versioni successive, un’app arm64 a 64 bit e una GPU Adreno. Questo dispositivo usa il driver GPU di sistema.</string>
+    <string name="gpu_driver_explanation">Carica un file ZIP di driver Vulkan personalizzato per Adreno o Mali (MediaTek) (con meta.json e librerie arm64) per PyroWave e rendering Vulkan. Usa solo pacchetti affidabili adatti alla tua GPU e versione di Android. Si applica al prossimo stream solo per Nightjar e torna al driver di sistema in caso di errore di caricamento o arresto anomalo.</string>
+    <string name="gpu_driver_unsupported">I driver personalizzati richiedono Android 10 o versioni successive, un’app arm64 a 64 bit e una GPU Adreno o Mali (MediaTek). Questo dispositivo usa il driver GPU di sistema.</string>
     <string name="gpu_driver_system_fallback">Uso del driver GPU di sistema dopo un errore del driver personalizzato.</string>
     <string name="gpu_driver_import">Importa ZIP del driver</string>
     <string name="gpu_driver_no_picker">Installa un selettore di file per importare uno ZIP del driver.</string>
@@ -12,4 +12,12 @@
     <string name="gpu_driver_imported">Importato e selezionato: %1$s</string>
     <string name="gpu_driver_working">Verifica del driver…</string>
     <string name="gpu_driver_error">Operazione sul driver non riuscita: %1$s</string>
+    <string name="gpu_driver_failed_open">Driver personalizzato non riuscito: Android non ha permesso a Nightjar di caricarlo. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_load">Driver personalizzato non riuscito: la sua libreria non si è caricata su questo telefono, spesso perché richiede una libreria che manca in questa versione di Android. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_start">Driver personalizzato non riuscito: si è caricato ma non ha avviato Vulkan su questo telefono. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_no_gpu">Driver personalizzato non riuscito: si è caricato ma non ha trovato su questo telefono nessuna GPU supportata. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_not_vulkan">Driver personalizzato non riuscito: la sua libreria non è un driver Vulkan per Android, forse compilato per un altro sistema. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_features">Driver personalizzato non riuscito: funziona su questa GPU ma mancano funzioni necessarie a PyroWave. Viene usato il driver GPU di sistema.</string>
+    <string name="gpu_driver_failed_hdr">Driver personalizzato non riuscito: non ha un’uscita HDR per PyroWave. Viene usato il driver GPU di sistema; uno stream SDR può ancora usare il driver personalizzato.</string>
+    <string name="gpu_driver_failed_stream">Driver personalizzato non riuscito: ha superato il controllo ma non ha avviato lo stream. Viene usato il driver GPU di sistema.</string>
 </resources>

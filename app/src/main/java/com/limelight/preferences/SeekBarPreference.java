@@ -39,7 +39,7 @@ public class SeekBarPreference extends DialogPreference
     private final String dialogMessage;
     private final String suffix;
     private final int defaultValue;
-    private final int maxValue;
+    private int maxValue;
     private final int minValue;
     private final int stepSize;
     private final int keyStepSize;
@@ -93,6 +93,14 @@ public class SeekBarPreference extends DialogPreference
                 context.getResources().getDisplayMetrics()));
     }
 
+    public void setMaxValue(int maxValue) {
+        this.maxValue = Math.max(minValue, maxValue);
+    }
+
+    public int getMaxValue() {
+        return maxValue;
+    }
+
     // Logarithmic values snap to a step that stays fine where most streams sit (1 Mbps below 100 Mbps)
     static int logStep(int value) {
         if (value < 10000) {
@@ -104,7 +112,13 @@ public class SeekBarPreference extends DialogPreference
         else if (value < 300000) {
             return 5000;
         }
-        return 10000;
+        else if (value < 1000000) {
+            return 10000;
+        }
+        else if (value < 2000000) {
+            return 50000;
+        }
+        return 100000;
     }
 
     static int clamp(int value, int min, int max) {

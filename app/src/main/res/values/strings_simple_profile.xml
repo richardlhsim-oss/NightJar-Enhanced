@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The simple settings layer (SimpleProfile): what the stream should favour, how much picture quality it may
+    spend, the screen it uses, HDR, console mode and Back to recommended. The choices are mapped onto the
+    existing settings by nightjar-policy's simple_profile, so they change the same values the sections below do;
+    a value changed there shows here as Custom (settings_custom). "Screen" is a read-only line: the profile
+    always streams at this device's own size and refresh rate.
+-->
+<resources>
+    <string name="settings_section_simple">Recommended</string>
+    <string name="settings_section_simple_summary">Quick presets for smoothness, quality, and HDR.</string>
+    <string name="title_simple_smoothness">Stream smoothness</string>
+    <string name="summary_simple_smoothness">Auto balances smoothness and latency. Smoothest prioritizes even motion with slight extra delay; Lowest delay shows frames immediately.</string>
+    <string name="simple_smoothest">Smoothest</string>
+    <string name="simple_balanced">Balanced</string>
+    <string name="simple_lowest_delay">Lowest delay</string>
+    <string name="title_simple_picture">Picture quality</string>
+    <string name="summary_simple_picture">Controls stream bitrate. Best uses more bandwidth for a sharper image; Save data uses less and scales quality down on weak networks.</string>
+    <string name="simple_picture_auto">Auto (recommended)</string>
+    <string name="simple_picture_best">Best</string>
+    <string name="simple_picture_save_data">Save data</string>
+    <string name="title_simple_screen">Screen</string>
+    <string name="summary_simple_screen">Uses this screen\'s native resolution and refresh rate. Lower them in Video if the stream stutters.</string>
+    <string name="simple_screen_value">%1$d×%2$d at %3$d Hz</string>
+    <string name="title_simple_hdr">HDR</string>
+    <string name="simple_hdr_auto">Auto (recommended)</string>
+    <string name="summary_simple_hdr">Enables brighter highlights and richer color on HDR displays. Auto turns HDR on only when your screen, decoder, and PC all support it.</string>
+    <string name="title_simple_console">Console mode</string>
+    <string name="summary_simple_console">Opens directly into a full-screen game launcher designed for controllers and remotes. Turn off to start on the PC list instead.</string>
+    <string name="simple_back_to_recommended">Back to recommended</string>
+    <string name="summary_simple_back_to_recommended">Resets the three choices above (and the settings they control) back to recommended defaults.</string>
+    <string name="simple_profile_failed">The recommended settings could not be read on this device</string>
+
+    <string-array name="simple_smoothness_names">
+        <item>@string/simple_picture_auto</item>
+        <item>@string/simple_smoothest</item>
+        <item>@string/simple_balanced</item>
+        <item>@string/simple_lowest_delay</item>
+    </string-array>
+    <string-array name="simple_smoothness_values" translatable="false">
+        <item>auto</item>
+        <item>smoothest</item>
+        <item>balanced</item>
+        <item>lowest-delay</item>
+    </string-array>
+    <string-array name="simple_picture_names">
+        <item>@string/simple_picture_auto</item>
+        <item>@string/simple_picture_best</item>
+        <item>@string/simple_picture_save_data</item>
+    </string-array>
+    <string-array name="simple_picture_values" translatable="false">
+        <item>auto</item>
+        <item>best</item>
+        <item>save-data</item>
+    </string-array>
+    <string-array name="simple_hdr_names">
+        <item>@string/simple_hdr_auto</item>
+        <item>@string/settings_choice_off</item>
+    </string-array>
+    <string-array name="simple_hdr_values" translatable="false">
+        <item>auto</item>
+        <item>off</item>
+    </string-array>
+</resources>

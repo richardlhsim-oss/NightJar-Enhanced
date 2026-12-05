@@ -1,0 +1,488 @@
+//! The mouse mode's decisions that need no SDL: which cursor request the stream sends the PC
+//! (`0x5540`), automatic mouse mode's mapping between the window and the PC's normalized cursor
+//! (`0x5542`) both ways, the motion queued at the switch to relative input, and the overlay's
+//! Mouse line. The state machine itself is `nightjar_policy::cursor_mode`, shared with Android;
+//! the SDL calls that act on these are in `automatic_mouse.rs`
+//! (docs/designs/30-automatic-mouse-mode.md §5.1).
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use nightjar_policy::cursor_mode::{AutomaticMouse, Decision, HostState, Mode, Source};
+use rubylight_protocol::cursor_shape::{CursorPosition, CursorState};
+
+/// How the stream asks the PC for its cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CursorMode {
+    /// The PC keeps its cursor in the video.
+    Off,
+    /// Desktop pointer (absolute) mode: SDL draws the OS cursor.
+    OsCursor,
+    /// Captured mouse (relative) mode: SDL hides the OS cursor for aiming, and Nightjar draws
+    /// the host cursor (`0x5541`) at its synced position (`0x5542`) as an overlay sprite.
+    OverlaySprite,
+    /// Automatic mouse mode: shapes, positions and the cursor's state in both of its modes, asked
+    /// once for the stream, so switching sends nothing; the OS cursor in absolute input and the
+    /// sprite in relative input are this device's choice.
+    Automatic,
+}
+
+/// What the cursor request depends on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CursorAsk {
+    /// The stream has the mouse and keyboard.
+    pub captured: bool,
+    /// Desktop pointer (absolute input), outside automatic mode.
+    pub absolute: bool,
+    /// The Local cursor setting.
+    pub setting: bool,
+    /// The PC sends cursor shapes on this stream (`0x5540` in its DESCRIBE).
+    pub host_shapes: bool,
+    /// The PC sends cursor positions on this stream (`0x5542`).
+    pub host_position: bool,
+    /// SDL's cursor reaches the display (not KMS straight to a display without one).
+    pub sdl_cursor_shows: bool,
+    /// The pictures go straight to a display plane, past the sprite's drawing.
+    pub kms_engaged: bool,
+    /// Automatic mouse mode is the setting and the PC reports its cursor's state
+    /// (`Feature::AutomaticMouse`).
+    pub automatic: bool,
+}
+
+/// How to ask the host for cursor shapes (Local cursor): in automatic mouse mode its own request
+/// while this device can draw both of its cursors; otherwise an OS cursor in Desktop pointer mode
+/// (when SDL's cursor can reach the display), or an overlay sprite in Captured mouse mode when the
+/// host also streams cursor positions (`0x5542`) and KMS direct scanout is not bypassing the
+/// renderer. Otherwise the host keeps the cursor in the video.
+pub(super) fn cursor_mode_asked(ask: CursorAsk) -> CursorMode {
+    if !ask.captured || !ask.setting || !ask.host_shapes {
+        return CursorMode::Off;
+    }
+    if automatic_blocked(ask).is_none() {
+        return CursorMode::Automatic;
+    }
+    if ask.absolute {
+        if ask.sdl_cursor_shows {
+            CursorMode::OsCursor
+        } else {
+            CursorMode::Off
+        }
+    } else if ask.host_position && !ask.kms_engaged {
+        CursorMode::OverlaySprite
+    } else {
+        CursorMode::Off
+    }
+}
+
+/// Why automatic mouse mode does not run, while its setting is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Blocked {
+    /// The PC cannot report its cursor's state.
+    Pc,
+    /// The Local cursor setting is off.
+    LocalCursorOff,
+    /// The pictures go straight to the display, where neither cursor is drawn.
+    DirectScanout,
+}
+
+/// What keeps automatic mouse mode from running (capture aside), or None.
+pub(super) fn automatic_blocked(ask: CursorAsk) -> Option<Blocked> {
+    if !ask.automatic || !ask.host_shapes || !ask.host_position {
+        Some(Blocked::Pc)
+    } else if !ask.setting {
+        Some(Blocked::LocalCursorOff)
+    } else if ask.kms_engaged || !ask.sdl_cursor_shows {
+        Some(Blocked::DirectScanout)
+    } else {
+        None
+    }
+}
+
+/// The host's cursor state from `0x5542` version 2, as the policy reads it.
+pub(super) fn host_state(state: &CursorState) -> HostState {
+    HostState {
+        visible: state.visible,
+        composited: state.composited,
+        x_norm: state.x_norm,
+        y_norm: state.y_norm,
+        clip: state.clip,
+    }
+}
+
+/// An absolute position as sent (`send_mouse_position`'s point and reference size), normalized
+/// as `0x5542` normalizes the host's: across `extent - 1`, `0..=65535`.
+pub(super) fn sent_norm(sent: (i16, i16, i16, i16)) -> (u16, u16) {
+    let (x, y, w, h) = sent;
+    (
+        CursorPosition::normalize(i32::from(x), u32::try_from(w).unwrap_or(0)),
+        CursorPosition::normalize(i32::from(y), u32::try_from(h).unwrap_or(0)),
+    )
+}
+
+/// How close a motion event lands to a warp's target to be that warp's own, in window units.
+const WARP_ECHO_UNITS: f32 = 1.5;
+
+/// Whether a motion event at `at` is the one a warp to `target` makes (window units).
+pub(super) fn is_warp_echo(target: (f32, f32), at: (f32, f32)) -> bool {
+    (at.0 - target.0).abs() <= WARP_ECHO_UNITS && (at.1 - target.1).abs() <= WARP_ECHO_UNITS
+}
+
+/// Where the picture is in the window, for mapping the pointer to the PC's positions and back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PointerMap {
+    /// The picture's rectangle in render pixels, `(x, y, w, h)` (`present::viewport`).
+    pub rect: (f32, f32, f32, f32),
+    /// Render pixels per window unit (`SDL_GetWindowPixelDensity`).
+    pub density: f32,
+    /// The window's size in window units, which mouse positions are in.
+    pub window: (f32, f32),
+    /// The stream's picture in pixels, which `0x5542` normalizes across.
+    pub picture: (u32, u32),
+}
+
+impl PointerMap {
+    fn size(&self) -> (f32, f32) {
+        (self.rect.2.max(1.0), self.rect.3.max(1.0))
+    }
+
+    fn density(&self) -> f32 {
+        if self.density.is_finite() {
+            self.density.max(0.01)
+        } else {
+            1.0
+        }
+    }
+
+    /// The absolute position for the window point `(x, y)`: the point in the picture's displayed
+    /// rectangle, clamped into it, and that rectangle's size, at most 32767 each
+    /// (`send_mouse_position`'s point and reference size).
+    pub fn reference(&self, x: f32, y: f32) -> (i16, i16, i16, i16) {
+        let density = self.density();
+        let (px, py) = (x * density - self.rect.0, y * density - self.rect.1);
+        let (rw, rh) = self.size();
+        let cx = px.clamp(0.0, rw - 1.0);
+        let cy = py.clamp(0.0, rh - 1.0);
+        let (sw, sh) = (rw.min(32767.0), rh.min(32767.0));
+        (
+            (cx * sw / rw) as i16,
+            (cy * sh / rh) as i16,
+            sw as i16,
+            sh as i16,
+        )
+    }
+
+    /// The local pointer at window point `(x, y)` normalized like the PC's, while it is over the
+    /// picture: not over its bars, nor past the window's edge.
+    pub fn local(&self, x: f32, y: f32) -> Option<(u16, u16)> {
+        let density = self.density();
+        let (px, py) = (x * density - self.rect.0, y * density - self.rect.1);
+        let over_picture = px >= 0.0 && py >= 0.0 && px < self.rect.2 && py < self.rect.3;
+        let in_window = x >= 0.0 && y >= 0.0 && x < self.window.0 && y < self.window.1;
+        (over_picture && in_window).then(|| sent_norm(self.reference(x, y)))
+    }
+
+    /// The part of the window the picture shows in, whole window units, inclusive:
+    /// `(left, top, right, bottom)`.
+    fn visible(&self) -> (f32, f32, f32, f32) {
+        let density = self.density();
+        let (rw, rh) = self.size();
+        let edge = |start: f32, size: f32, window: f32| {
+            let first = (start / density).max(0.0).ceil();
+            let last = (((start + size) / density).min(window).floor() - 1.0).max(first);
+            (first, last)
+        };
+        let (left, right) = edge(self.rect.0, rw, self.window.0.max(1.0));
+        let (top, bottom) = edge(self.rect.1, rh, self.window.1.max(1.0));
+        (left, top, right, bottom)
+    }
+
+    /// The window point (unrounded) where a normalized position of the picture is shown.
+    fn unrounded(&self, norm: (u16, u16)) -> (f32, f32) {
+        let density = self.density();
+        let (rw, rh) = self.size();
+        let fraction = |n: u16| f32::from(n) / f32::from(u16::MAX);
+        (
+            (self.rect.0 + fraction(norm.0) * (rw - 1.0)) / density,
+            (self.rect.1 + fraction(norm.1) * (rh - 1.0)) / density,
+        )
+    }
+
+    /// Where to put the local pointer for a normalized position of the PC's: the window point it
+    /// is shown at, in whole window units inside the visible picture.
+    pub fn window_point(&self, norm: (u16, u16)) -> (f32, f32) {
+        let (x, y) = self.unrounded(norm);
+        let (left, top, right, bottom) = self.visible();
+        (x.round().clamp(left, right), y.round().clamp(top, bottom))
+    }
+
+    /// The PC's clip (normalized, inclusive) as a window rectangle `(x, y, w, h)` in whole window
+    /// units, kept inside the visible picture.
+    pub fn confinement(&self, clip: [u16; 4]) -> (i32, i32, i32, i32) {
+        let [left, top, right, bottom] = clip;
+        let (min_x, min_y, max_x, max_y) = self.visible();
+        let (x0, y0) = self.unrounded((left, top));
+        let (x1, y1) = self.unrounded((right, bottom));
+        let x0 = x0.round().clamp(min_x, max_x);
+        let y0 = y0.round().clamp(min_y, max_y);
+        let x1 = x1.round().clamp(x0, max_x);
+        let y1 = y1.round().clamp(y0, max_y);
+        (
+            x0 as i32,
+            y0 as i32,
+            (x1 - x0) as i32 + 1,
+            (y1 - y0) as i32 + 1,
+        )
+    }
+
+    /// The picture's pixels per window unit, for the echo tolerance.
+    pub fn stream_pixels_per_unit(&self) -> f64 {
+        let (rw, _) = self.size();
+        f64::from(self.picture.0) * f64::from(self.density()) / f64::from(rw)
+    }
+}
+
+/// Automatic mouse mode for one stream: the shared state machine and what the desktop keeps
+/// around it.
+pub(super) struct AutoMouse {
+    pub policy: AutomaticMouse,
+    /// The picture the policy normalizes across, as last told.
+    pub picture: (u32, u32),
+    /// States from the PC not applied yet: `Streaming::follow_mouse` applies them, in order, with
+    /// the window at hand, once a pass right after the notices.
+    pub pending: Vec<CursorState>,
+    /// Where the last warp put the pointer, in window units: the motion event it makes is
+    /// dropped, never sent. Only the next motion event can be it.
+    pub warp_echo: Option<(f32, f32)>,
+    /// The confinement set on the window, `(x, y, w, h)` in window units; None for none.
+    pub confined: Option<(i32, i32, i32, i32)>,
+    /// What kept the automatic request off when it was last asked, for the overlay.
+    pub blocked: Option<Blocked>,
+    /// The mode input stays in until the PC's next first state, after the player released the
+    /// mouse ([`resume_mode`]); None falls back to Captured.
+    pub resume: Option<Mode>,
+    /// Motion that was queued behind a click or wheel turn when relative input started, with
+    /// that click's timestamp: it goes once the click has ([`Self::motion_after_click`]).
+    pub after_clicks: VecDeque<(u64, (f32, f32))>,
+}
+
+/// States held for one pass at most; more means the loop is not applying them.
+const PENDING_STATES: usize = 256;
+
+impl AutoMouse {
+    pub fn new(picture: (u32, u32), lock: Option<Mode>) -> Self {
+        let mut policy = AutomaticMouse::new(picture);
+        policy.restore_lock(lock);
+        Self {
+            policy,
+            picture,
+            pending: Vec::new(),
+            warp_echo: None,
+            confined: None,
+            blocked: None,
+            resume: None,
+            after_clicks: VecDeque::new(),
+        }
+    }
+
+    /// A state from the PC, applied with the window in the next pass.
+    pub fn heard(&mut self, state: CursorState) {
+        if self.pending.len() == PENDING_STATES {
+            self.pending.remove(0);
+        }
+        self.pending.push(state);
+    }
+
+    /// The motion to send once the click or wheel turn stamped `at` has gone: what was queued
+    /// behind it, and behind any click before it, when relative input started.
+    pub fn motion_after_click(&mut self, at: u64) -> Option<(f32, f32)> {
+        let mut sum = None;
+        while self.after_clicks.front().is_some_and(|&(click, _)| click <= at) {
+            let (_, (dx, dy)) = self.after_clicks.pop_front().expect("checked above");
+            let total = sum.get_or_insert((0.0, 0.0));
+            total.0 += dx;
+            total.1 += dy;
+        }
+        sum
+    }
+
+    /// The next motion event: true when it is the last warp's own.
+    pub fn take_warp_echo(&mut self, at: (f32, f32)) -> bool {
+        self.warp_echo
+            .take()
+            .is_some_and(|target| is_warp_echo(target, at))
+    }
+}
+
+/// Whether any mouse button is held on the PC: tracked on the main loop (`mouse_down_non_empty`)
+/// or already pressed by the direct-input filter (`filter_button_down`) while its SDL event is
+/// still queued behind an older release.
+pub(super) fn buttons_held(mouse_down_non_empty: bool, filter_button_down: bool) -> bool {
+    mouse_down_non_empty || filter_button_down
+}
+
+/// A queued event as the switch to relative input sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Queued {
+    /// Mouse motion that goes to the PC, in window units.
+    Motion(f32, f32),
+    /// A click or wheel turn, by its timestamp: no motion queued behind it may pass it.
+    Click(u64),
+    /// A focus-loss, minimize, hide or close barrier: recovery stops here so movement after
+    /// focus left the stream never reaches the host ahead of input release.
+    Barrier,
+    /// Anything else.
+    Other,
+}
+
+/// The motion queued at the switch to relative input, which relative mode flushes as it starts,
+/// split at the clicks and wheel turns between it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct QueuedMotion {
+    /// The motion ahead of the first click: it goes with the switch.
+    pub first: (f32, f32),
+    /// Each click's timestamp with the motion queued after it, up to the next click.
+    pub after_clicks: Vec<(u64, (f32, f32))>,
+}
+
+/// Splits queued motion at each click or wheel turn, so motion queued behind one goes after it
+/// rather than with the switch, ahead of it.
+pub(super) fn split_queued_motion(queued: impl IntoIterator<Item = Queued>) -> QueuedMotion {
+    let mut split = QueuedMotion::default();
+    for event in queued {
+        match event {
+            Queued::Motion(dx, dy) => {
+                let part = match split.after_clicks.last_mut() {
+                    Some((_, part)) => part,
+                    None => &mut split.first,
+                };
+                part.0 += dx;
+                part.1 += dy;
+            }
+            Queued::Click(at) => split.after_clicks.push((at, (0.0, 0.0))),
+            Queued::Barrier => break,
+            Queued::Other => {}
+        }
+    }
+    // A click with no motion behind it holds nothing back.
+    split.after_clicks.retain(|&(_, part)| part != (0.0, 0.0));
+    split
+}
+
+/// The mode automatic mouse mode puts input in: its decision, or before the PC's first state
+/// (and while input is released) the mode the player locked with the mouse mode hotkey, which
+/// takes effect at once and holds when the state comes; else the mode it had when the player
+/// released the mouse (`resume`); Fallback (Captured) without either.
+pub(super) fn effective(
+    decision: Decision,
+    locked: Option<Mode>,
+    resume: Option<Mode>,
+) -> Decision {
+    match (decision.mode, locked, resume) {
+        (Mode::Fallback, Some(mode @ (Mode::Absolute | Mode::Relative)), _) => Decision {
+            mode,
+            source: Source::Locked,
+            next_update_ms: None,
+        },
+        (Mode::Fallback, None, Some(mode @ (Mode::Absolute | Mode::Relative))) => Decision {
+            mode,
+            source: Source::Automatic,
+            next_update_ms: None,
+        },
+        _ => decision,
+    }
+}
+
+/// The mode input keeps once automatic mode's request goes off (`last`: its decision then). The
+/// player releasing the mouse (focus lost, the capture chord, the menu) keeps the mode automatic
+/// mode had chosen, so taking the mouse back neither starts relative input nor moves the
+/// pointer: in desktop pointer, the PC's cursor comes to the pointer instead. Anything else (the
+/// picture's path blocking it) falls back to Captured.
+pub(super) fn resume_mode(released: bool, last: Mode) -> Option<Mode> {
+    (released && last != Mode::Fallback).then_some(last)
+}
+
+/// What the overlay's Mouse line says, with the Automatic setting on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MouseLine {
+    /// Automatic mode can run: its decision as [`effective`] reads it (Fallback until the PC's
+    /// first state without a lock).
+    Automatic(Decision),
+    /// Automatic mode cannot run: Desktop pointer or Captured, and why.
+    Plain { absolute: bool, why: Blocked },
+}
+
+/// The overlay's Mouse line (English, as the other overlay lines).
+pub(super) fn mouse_line(line: MouseLine) -> &'static str {
+    match line {
+        MouseLine::Automatic(Decision {
+            mode: Mode::Fallback,
+            ..
+        }) => "captured (waiting for the PC)",
+        MouseLine::Automatic(Decision {
+            mode: Mode::Absolute,
+            source: Source::Locked,
+            ..
+        }) => "desktop pointer (locked)",
+        MouseLine::Automatic(Decision {
+            mode: Mode::Relative,
+            source: Source::Locked,
+            ..
+        }) => "captured (locked)",
+        MouseLine::Automatic(Decision {
+            mode: Mode::Absolute,
+            ..
+        }) => "automatic, desktop pointer",
+        MouseLine::Automatic(Decision {
+            mode: Mode::Relative,
+            ..
+        }) => "automatic, captured",
+        MouseLine::Plain {
+            absolute: false,
+            why: Blocked::Pc,
+        } => "captured (this PC can't switch it)",
+        MouseLine::Plain {
+            absolute: true,
+            why: Blocked::Pc,
+        } => "desktop pointer (this PC can't switch it)",
+        MouseLine::Plain {
+            absolute: false,
+            why: Blocked::LocalCursorOff,
+        } => "captured (Local cursor is off)",
+        MouseLine::Plain {
+            absolute: true,
+            why: Blocked::LocalCursorOff,
+        } => "desktop pointer (Local cursor is off)",
+        MouseLine::Plain {
+            absolute: false,
+            why: Blocked::DirectScanout,
+        } => "captured (no cursor straight to the display)",
+        MouseLine::Plain {
+            absolute: true,
+            why: Blocked::DirectScanout,
+        } => "desktop pointer (no cursor straight to the display)",
+    }
+}
+
+/// The lock of a stream that reconnects on its own ("Recover interrupted streams"), for the
+/// stream that takes over from it: `(host id, app id, lock)`.
+static CARRIED_LOCK: Mutex<Option<(u64, i32, Mode)>> = Mutex::new(None);
+
+/// Keeps `lock` for the automatic reconnect of the stream of `app` on `host`.
+pub(super) fn carry_lock(host: u64, app: i32, lock: Option<Mode>) {
+    *CARRIED_LOCK.lock().unwrap_or_else(|p| p.into_inner()) = lock.map(|mode| (host, app, mode));
+}
+
+/// The lock a stream starts with: the one carried for it when it is an automatic reconnect of
+/// the same game. Every start takes the carried lock, so it never reaches another stream.
+pub(super) fn take_carried_lock(host: u64, app: i32, reconnect: bool) -> Option<Mode> {
+    let carried = CARRIED_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    carried
+        .filter(|&(h, a, _)| reconnect && h == host && a == app)
+        .map(|(_, _, mode)| mode)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_list_gamepad_quit_combo">Combinación para salir con el mando</string>
-    <string name="summary_list_gamepad_quit_combo">Mantén estos botones para salir de la transmisión; termina cuando los sueltas todos. Desactivado lo deja al menú de la transmisión, que abre Start+Select+LB+RB. Se aplica en la próxima transmisión.</string>
+    <string name="title_list_gamepad_quit_combo">Atajo para salir de la transmisión</string>
+    <string name="summary_list_gamepad_quit_combo">Mantén esta combinación de botones para salir sin abrir el Centro de control. Elige una que tus juegos no usen.</string>
     <string name="gamepad_quit_combo_off">Desactivado</string>
     <string name="stream_controller_mouse">Ratón con el mando</string>
-    <string name="title_list_guide_menu_hold">Mantener Guide para abrir el menú de la transmisión</string>
-    <string name="summary_list_guide_menu_hold">Una pulsación corta sigue llegando al PC como Guide. Se aplica en la próxima transmisión.</string>
+    <string name="title_list_guide_menu_hold">Mantener Guide para el Centro de control</string>
+    <string name="summary_list_guide_menu_hold">Tiempo que debes mantener Guide para abrir el Centro de control (las pulsaciones cortas van al PC). Desactívalo si tus juegos usan pulsaciones largas de Guide.</string>
 </resources>

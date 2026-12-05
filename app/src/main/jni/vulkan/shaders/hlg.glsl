@@ -11,3 +11,13 @@ float hlgInverseOetf(float e) {
     e = max(e, 0.0f);
     return e <= 0.5 ? e * e / 3.0 : (exp((e - c) / a) + b) / 12.0;
 }
+
+// Forward OETF: normalised scene light to non-linear HLG signal, both 0 to 1
+float hlgOetf(float e) {
+    const float a = 0.17883277;
+    const float b = 0.28466892;
+    const float c = 0.55991073;
+    e = max(e, 0.0f);
+    if (e > 1.0f) e = 1.0f;
+    return e <= (1.0f / 12.0f) ? sqrt(3.0f * e) : a * log(12.0f * e - b) + c;
+}

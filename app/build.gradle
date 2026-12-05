@@ -72,11 +72,12 @@ android {
     namespace 'com.limelight'
 
     defaultConfig {
-        minSdk 21
+        applicationId "com.butterpollo.client"
+        minSdk 25
         targetSdk 36
 
-        versionName "4.9.0-enhanced.23"
-        versionCode = 397
+        versionName "7.3.1-enhanced.24"
+        versionCode = 432
 
         resValue "string", "app_name", brandName
         buildConfigField "String", "BRAND_NAME", "\"${brandName}\""
@@ -85,7 +86,7 @@ android {
 
         externalNativeBuild {
             ndkBuild {
-                arguments "-j2"
+                arguments "-j${Math.max(2, Math.min(8, Runtime.runtime.availableProcessors().intdiv(2)))}"
             }
         }
 
@@ -98,41 +99,9 @@ android {
         }
     }
 
-    flavorDimensions.add("root")
-
     buildFeatures {
         buildConfig = true
         resValues = true
-    }
-
-    productFlavors {
-        root {
-            // Android O has native mouse capture, so don't show the rooted
-            // version to devices running O on the Play Store.
-            maxSdk 25
-
-            externalNativeBuild {
-                ndkBuild {
-                    arguments "PRODUCT_FLAVOR=root"
-                }
-            }
-
-            applicationId "com.butterpollo.client.root"
-            dimension "root"
-            buildConfigField "boolean", "ROOT_BUILD", "true"
-        }
-
-        nonRoot {
-            externalNativeBuild {
-                ndkBuild {
-                    arguments "PRODUCT_FLAVOR=nonRoot"
-                }
-            }
-
-            applicationId "com.butterpollo.client"
-            dimension "root"
-            buildConfigField "boolean", "ROOT_BUILD", "false"
-        }
     }
 
     compileOptions {
@@ -154,12 +123,69 @@ android {
     testOptions {
         unitTests.includeAndroidResources = true
         unitTests.all {
-            maxParallelForks = 2
+            // -PunitTestForks=N for more 2 GB test JVMs; on CI's four cores four took 490 s, two 376 s.
+            maxParallelForks = (project.findProperty('unitTestForks') ?: '2') as int
+            def testTask = it
+            def rubylightTestList = project.findProperty('rubylightTestList')
+            if (rubylightTestList != null) {
+                def rawPath = rubylightTestList.toString().trim()
+                if (!rawPath) {
+                    throw new GradleException('rubylightTestList property must not be blank')
+                }
+                def candidate = new File(rawPath)
+                def listFile = candidate.isAbsolute() ? candidate : rootProject.file(rawPath)
+                if (!listFile.isFile()) {
+                    throw new GradleException("rubylightTestList file does not exist: ${listFile}")
+                }
+                def patterns = listFile.readLines('UTF-8')
+                        .collect { it.trim() }
+                        .findAll { it && !it.startsWith('#') }
+                if (patterns.isEmpty()) {
+                    throw new GradleException("rubylightTestList file contains no test patterns: ${listFile}")
+                }
+                testTask.inputs.property('rubylightTestList', patterns)
+                patterns.each { pattern ->
+                    testTask.filter.includeTestsMatching(pattern)
+                }
+            } else if (project.findProperty('testShard') != null) {
+                def rawShard = project.findProperty('testShard').toString().trim()
+                def m = (rawShard =~ /^(\d+)\/(\d+)$/)
+                if (!m.matches()) {
+                    throw new GradleException("testShard must be <index>/<total> (e.g. 1/2), got '${rawShard}'")
+                }
+                int shardIdx = m.group(1) as int
+                int shardTotal = m.group(2) as int
+                if (shardTotal < 1 || shardIdx < 1 || shardIdx > shardTotal) {
+                    throw new GradleException("testShard out of range: '${rawShard}'")
+                }
+                def allClasses = []
+                fileTree('src/test/java') { include '**/*Test.java', '**/*Test.kt' }.visit { d ->
+                    if (!d.directory) {
+                        allClasses << d.relativePath.pathString.replaceAll(/\.(java|kt)$/, '')
+                    }
+                }
+                allClasses.sort()
+                def selected = []
+                allClasses.eachWithIndex { rel, idx ->
+                    if ((idx % shardTotal) == (shardIdx - 1)) {
+                        selected << rel
+                    }
+                }
+                testTask.inputs.property('testShard', "${shardIdx}/${shardTotal}:${selected.size()}")
+                selected.each { rel ->
+                    testTask.include("${rel}.class", "${rel}\$*.class")
+                }
+            }
             // Robolectric keeps every locale's resource table in memory.
             maxHeapSize = '2g'
             // The suite takes about 5 minutes; a test that hangs fails the task here instead of
             // running into CI's 60-minute job limit.
             timeout = java.time.Duration.ofMinutes(20)
+            def hostNativeLibsPath = layout.buildDirectory.dir('hostNativeLibs').get().asFile.absolutePath
+            def existingLibraryPath = System.getProperty('java.library.path')
+            systemProperty 'java.library.path',
+                    existingLibraryPath ? "${hostNativeLibsPath}${File.pathSeparator}${existingLibraryPath}" : hostNativeLibsPath
+            it.dependsOn('buildHostNightjarCore')
             watchForHungTests(it)
         }
     }
@@ -196,13 +222,11 @@ android {
             // -PdebugNotDebuggable keeps the debug sources (the demo) but runs at a user's speed, for frame-time A/Bs.
             debuggable !project.hasProperty("debugNotDebuggable")
             resValue "string", "app_label", "${brandName} (Debug)"
-            resValue "string", "app_label_root", "${brandName} (Root Debug)"
         }
         release {
             // -PreleaseIdSuffix=.enhanced installs beside the upstream app, whose signing key this fork does not have.
             applicationIdSuffix project.findProperty("releaseIdSuffix") ?: ""
             resValue "string", "app_label", brandName
-            resValue "string", "app_label_root", "${brandName} (Root)"
 
             minifyEnabled true
             signingConfig signingConfigs.release
@@ -225,10 +249,6 @@ android {
 
     packaging {
         jniLibs.useLegacyPackaging = true
-        resources {
-            // BouncyCastle includes duplicate LICENSE.md files
-            excludes += '/META-INF/*.md'
-        }
     }
 }
 
@@ -247,94 +267,13 @@ def verifyReleaseSigning = tasks.register('verifyReleaseSigning') {
     }
 }
 
-// The patches only touch moonlight-common-c/src. When the set of patches changes (or the stamp is
-// missing), src is reset to the pinned commit and every patch is applied again in order, so an
-// edited patch never meets a tree that still carries its old version. scripts/test-native.sh uses
-// the same list and stamp. Change the patches, not the submodule: local edits to src are discarded.
-def nativePatchNames = ['bughunt-stream.patch', 'bughunt-input.patch', 'controller-haptics.patch', 'host-termination.patch',
-                        'disconnect-intercept.patch', 'control-payload.patch', 'control-teardown.patch', 'host-timing.patch',
-                        'network-grace.patch', 'cursor-shape.patch', 'network-grace-input.patch',
-                        'pyrowave-link-hints.patch', 'video-recv-buffer.patch', 'clock-sync.patch', 'prefix-sei.patch',
-                        'fec-report.patch', 'wire-bytes.patch', 'surround-714.patch', 'socket-dscp.patch', 'host-gone.patch']
-
-// A typed task so the configuration cache can store it: the patches and their order are its
-// inputs, the stamp its output, and it reaches git through ExecOperations, not the Project.
-abstract class PrepareNativePatches extends DefaultTask {
-    @Input
-    abstract ListProperty<String> getPatchNames()
-
-    @InputFiles @PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract ConfigurableFileCollection getPatches()
-
-    @Internal
-    abstract DirectoryProperty getCommonDir()
-
-    @OutputFile
-    abstract RegularFileProperty getStampFile()
-
-    @javax.inject.Inject
-    abstract org.gradle.process.ExecOperations getExecOperations()
-
-    @TaskAction
-    void patch() {
-        def common = commonDir.get().asFile
-        if (!new File(common, 'src/Limelight.h').exists()) {
-            throw new GradleException('moonlight-common-c is not checked out. Run: git submodule update --init --recursive')
-        }
-        def patchFiles = patches.files.toList()
-        def digest = java.security.MessageDigest.getInstance('SHA-256')
-        patchFiles.each { digest.update(it.bytes) }
-        def stamp = digest.digest().encodeHex().toString()
-        def stamped = stampFile.get().asFile
-        if (stamped.exists() && stamped.text.trim() == stamp) {
-            return
-        }
-
-        def reset = runGit(common, ['checkout', '--', 'src'])
-        if (reset[0] != 0) {
-            throw new GradleException("Could not reset moonlight-common-c/src before patching: ${reset[1]}")
-        }
-        patchFiles.each { patch ->
-            def applied = runGit(common, ['apply', patch.absolutePath])
-            if (applied[0] != 0) {
-                throw new GradleException("Native patch ${patch.name} does not apply: ${applied[1]}")
-            }
-        }
-        stamped.parentFile.mkdirs()
-        stamped.text = stamp + '\n'
-    }
-
-    // Not private: closures in the subclass Gradle generates cannot call private methods.
-    List runGit(File directory, List<String> arguments) {
-        def errors = new ByteArrayOutputStream()
-        def result = execOperations.exec {
-            workingDir directory
-            commandLine(['git'] + arguments)
-            errorOutput = errors
-            ignoreExitValue = true
-        }
-        [result.exitValue, errors.toString()]
-    }
-}
-
-def prepareNativePatches = tasks.register('prepareNativePatches', PrepareNativePatches) {
-    def core = file('src/main/jni/moonlight-core')
-    patchNames.set(nativePatchNames)
-    patches.from(nativePatchNames.collect { new File(core, "patches/$it") })
-    commonDir.set(new File(core, 'moonlight-common-c'))
-    stampFile.set(layout.buildDirectory.file('native-patches.stamp'))
-}
-
 tasks.configureEach { task ->
     if (task.name ==~ /pre.*ReleaseBuild/) {
         task.dependsOn verifyReleaseSigning
     }
-    if (task.name == 'preBuild' || task.name.startsWith('configureNdkBuild') || task.name.startsWith('buildNdkBuild')) {
-        task.dependsOn prepareNativePatches
-    }
 }
 
-// The Rust streaming engine (protocol/android, behind the "New streaming engine" setting):
+// The Rust streaming engine (protocol/android, the only streaming engine):
 // libnightjar_core.so per ABI, built by cargo with the NDK's clang as compiler and linker and
 // packaged like jniLibs. It is not committed: it is a few MB per ABI and changes with every
 // engine change. Needs rustup with the four Android targets (see protocol/README.md).
@@ -343,10 +282,10 @@ tasks.configureEach { task ->
 @CacheableTask
 abstract class CargoAndroidBuild extends DefaultTask {
     static final Map<String, List<String>> TARGETS = [
-            'arm64-v8a'  : ['aarch64-linux-android', 'aarch64-linux-android21'],
-            'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi21'],
-            'x86'        : ['i686-linux-android', 'i686-linux-android21'],
-            'x86_64'     : ['x86_64-linux-android', 'x86_64-linux-android21'],
+            'arm64-v8a'  : ['aarch64-linux-android', 'aarch64-linux-android25'],
+            'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi25'],
+            'x86'        : ['i686-linux-android', 'i686-linux-android25'],
+            'x86_64'     : ['x86_64-linux-android', 'x86_64-linux-android25'],
     ]
 
     @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
@@ -358,6 +297,9 @@ abstract class CargoAndroidBuild extends DefaultTask {
     @Input
     abstract Property<String> getNdkPath()
 
+    @Input
+    abstract Property<String> getCargoProfile()
+
     @Internal
     abstract DirectoryProperty getProtocolDir()
 
@@ -366,6 +308,42 @@ abstract class CargoAndroidBuild extends DefaultTask {
 
     @javax.inject.Inject
     abstract org.gradle.process.ExecOperations getExecOperations()
+
+    static Map<String, String> sccacheEnv(boolean windows) {
+        if (System.getenv('RUBYLIGHT_NO_SCCACHE') == '1') return [:]
+        if (System.getenv('RUSTC_WRAPPER') || System.getenv('CARGO_BUILD_RUSTC_WRAPPER')) return [:]
+        String exeName = windows ? 'sccache.exe' : 'sccache'
+        File homeBin = new File(System.getProperty('user.home'), ".cargo/bin/$exeName")
+        String wrapper = homeBin.isFile() ? homeBin.absolutePath : null
+        if (!wrapper) {
+            String path = System.getenv('PATH') ?: ''
+            for (String entry : path.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                if (entry && new File(entry, exeName).isFile()) {
+                    wrapper = new File(entry, exeName).absolutePath
+                    break
+                }
+            }
+        }
+        if (!wrapper) return [:]
+        Map<String, String> out = ['RUSTC_WRAPPER': wrapper]
+        if (!System.getenv('CARGO_INCREMENTAL')) out['CARGO_INCREMENTAL'] = '0'
+        if (!System.getenv('SCCACHE_IDLE_TIMEOUT')) out['SCCACHE_IDLE_TIMEOUT'] = '3600'
+        return out
+    }
+
+    static String targetDirEnv() {
+        (System.getenv('CARGO_TARGET_DIR') ?: System.getenv('CARGO_BUILD_TARGET_DIR'))?.trim() ?: null
+    }
+
+    static void stripTargetDirEnv(org.gradle.process.ExecSpec spec) {
+        // sccache hashes CARGO_TARGET_DIR / CARGO_BUILD_TARGET_DIR into its Rust cache key;
+        // pass --target-dir on Cargo's CLI instead so gradle-rust shares sccache with client slots.
+        Map<String, Object> env = new LinkedHashMap<>(spec.environment)
+        env.keySet().removeIf { String k ->
+            k.equalsIgnoreCase('CARGO_TARGET_DIR') || k.equalsIgnoreCase('CARGO_BUILD_TARGET_DIR')
+        }
+        spec.setEnvironment(env)
+    }
 
     @TaskAction
     void build() {
@@ -380,6 +358,14 @@ abstract class CargoAndroidBuild extends DefaultTask {
         if (!System.getenv('CARGO') && homeCargo.exists()) cargo = homeCargo.absolutePath
         def protocol = protocolDir.get().asFile
         if (windows) checkMsys(cargo, protocol)
+        def profileName = cargoProfile.get()
+        def profileArgs = profileName == 'release' ? ['--release'] : ['--profile', profileName]
+        def cacheEnv = sccacheEnv(windows)
+        String targetDirRaw = targetDirEnv()
+        File targetRoot = targetDirRaw ?
+                (new File(targetDirRaw).isAbsolute() ? new File(targetDirRaw) : new File(protocol, targetDirRaw)) :
+                new File(protocol, 'target')
+        def targetDirArgs = targetDirRaw ? ['--target-dir', targetRoot.absolutePath] : []
         def out = outputDir.get().asFile
         out.deleteDir()
         abis.get().each { abi ->
@@ -392,13 +378,15 @@ abstract class CargoAndroidBuild extends DefaultTask {
                     ("CC_$lower".toString())                      : clang,
                     ("CFLAGS_$lower".toString())                  : "--target=$clangTarget".toString(),
                     ("AR_$lower".toString())                      : ar,
-            ]
-            execOperations.exec {
-                workingDir protocol
-                environment env
-                commandLine cargo, 'build', '--release', '--locked', '-p', 'nightjar-android', '--target', triple
+            ] + cacheEnv
+            execOperations.exec { spec ->
+                spec.workingDir protocol
+                spec.environment env
+                stripTargetDirEnv(spec)
+                spec.commandLine([cargo, 'build', *profileArgs, '--locked', *targetDirArgs, '-p', 'nightjar-android', '--target', triple])
             }
-            def lib = new File(protocol, "target/$triple/release/libnightjar_core.so")
+            def profileDir = (profileName in ['dev', 'test']) ? 'debug' : (profileName == 'bench' ? 'release' : profileName)
+            def lib = new File(targetRoot, "$triple/$profileDir/libnightjar_core.so")
             checkPageAlignment(lib)
             def dir = new File(out, abi)
             dir.mkdirs()
@@ -458,18 +446,155 @@ abstract class CargoAndroidBuild extends DefaultTask {
 def rustAbis = project.hasProperty('abiFilters') ?
         project.property('abiFilters').toString().split(',').collect { it.trim() }.findAll { CargoAndroidBuild.TARGETS.containsKey(it) } :
         CargoAndroidBuild.TARGETS.keySet().toList()
+def rustProfile = project.findProperty('rustProfile')?.toString()?.trim() ?: 'release'
+def protocolRoot = rootProject.file('protocol')
+def toolchainFile = rootProject.file('../rust-toolchain.toml')
+// nightjar-android only depends on these crates (plus workspace Cargo.toml/Cargo.lock metadata);
+// excluding desktop*, cli, ffi, and vendor/sdl3-src keeps Desktop Rust edits from invalidating
+// Android JNI and host unit-test builds.
+def androidRustSources = fileTree(protocolRoot) {
+    include 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', '*/Cargo.toml', 'vendor/rusty_enet/Cargo.toml'
+    include 'android/**/*.rs', 'client/**/*.rs', 'core/**/*.rs', 'native-api/**/*.rs',
+            'policy/**/*.rs', 'traverse/**/*.rs', 'wire/**/*.rs', 'vendor/rusty_enet/**/*.rs',
+            'vendor/rusty_enet/**/*.c', 'vendor/rusty_enet/**/*.h'
+    exclude '**/target/**'
+}
 def buildRustEngine = tasks.register('buildRustEngine', CargoAndroidBuild) {
-    def protocol = rootProject.file('protocol')
-    sources.from(fileTree(protocol) {
-        include '**/*.rs', '**/Cargo.toml', 'Cargo.lock', '.cargo/config.toml'
-        exclude '**/target/**'
-    })
+    sources.from(androidRustSources)
     sources.from(fileTree('src/main/jni/moonlight-core/opus') { include '*/libopus.a' })
-    sources.from(rootProject.file('../rust-toolchain.toml'))
+    if (toolchainFile.exists()) {
+        sources.from(toolchainFile)
+    }
     abis.set(rustAbis)
     ndkPath.set(androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath })
-    protocolDir.set(protocol)
+    cargoProfile.set(rustProfile)
+    protocolDir.set(protocolRoot)
     outputDir.set(layout.buildDirectory.dir('rustJniLibs'))
+}
+
+@CacheableTask
+abstract class CargoHostBuild extends DefaultTask {
+    @InputFiles @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSources()
+
+    @Input
+    abstract Property<String> getHostOs()
+
+    @Input
+    abstract Property<String> getHostArch()
+
+    @Internal
+    abstract DirectoryProperty getProtocolDir()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @javax.inject.Inject
+    abstract org.gradle.process.ExecOperations getExecOperations()
+
+    @TaskAction
+    void build() {
+        String osLower = hostOs.get().toLowerCase(java.util.Locale.ROOT)
+        boolean windows = osLower.contains('win')
+        boolean mac = osLower.contains('mac')
+        String libName = windows ? 'nightjar_core.dll' : (mac ? 'libnightjar_core.dylib' : 'libnightjar_core.so')
+
+        String cargo = System.getenv('CARGO') ?: 'cargo'
+        File homeCargoDir = new File(System.getProperty('user.home'), '.cargo/bin')
+        File homeCargo = new File(homeCargoDir, windows ? 'cargo.exe' : 'cargo')
+        if (!System.getenv('CARGO') && homeCargo.isFile()) {
+            cargo = homeCargo.absolutePath
+        }
+
+        File protocol = protocolDir.get().asFile
+        Map<String, String> extraEnv = [:]
+        if (windows) {
+            String currentPath = System.getenv('PATH') ?: ''
+            List<String> pathEntries = currentPath.split(java.util.regex.Pattern.quote(File.pathSeparator)).findAll { it } as List<String>
+            List<String> prepended = []
+            if (homeCargoDir.isDirectory() && !pathEntries.any { new File(it).absolutePath.equalsIgnoreCase(homeCargoDir.absolutePath) }) {
+                prepended.add(homeCargoDir.absolutePath)
+            }
+            File cargoParent = new File(cargo).parentFile
+            String rustc = cargoParent && new File(cargoParent, 'rustc.exe').isFile() ? new File(cargoParent, 'rustc.exe').absolutePath : 'rustc'
+            ByteArrayOutputStream version = new ByteArrayOutputStream()
+            try {
+                execOperations.exec {
+                    workingDir protocol
+                    if (prepended) environment('PATH', (prepended + pathEntries).join(File.pathSeparator))
+                    commandLine rustc, '-vV'
+                    standardOutput = version
+                }
+            } catch (Exception e) {
+                throw new GradleException("The Rust host build needs rustup's rustc ($rustc -vV failed: ${e.message}): install Rust with rustup, or set CARGO to its cargo.exe, then build again.", e)
+            }
+            String host = version.toString('UTF-8').readLines().find { it.startsWith('host: ') }?.substring(6)?.trim()
+            if (host?.endsWith('-gnu')) {
+                String upperHost = host.toUpperCase(java.util.Locale.ROOT).replace('-', '_')
+                String linkerVar = "CARGO_TARGET_${upperHost}_LINKER"
+                List<String> effectivePath = prepended + pathEntries
+                if (!effectivePath.any { new File(it, 'gcc.exe').isFile() }) {
+                    String msysRoot = System.getenv('RUBYLIGHT_MSYS_ROOT') ?: 'C:\\msys64'
+                    File ucrtBin = new File(msysRoot, 'ucrt64\\bin')
+                    File rootBin = new File(msysRoot, 'bin')
+                    File msysBin = new File(ucrtBin, 'gcc.exe').isFile() ? ucrtBin : (new File(rootBin, 'gcc.exe').isFile() ? rootBin : null)
+                    if (msysBin != null) {
+                        prepended.add(msysBin.absolutePath)
+                        effectivePath = prepended + pathEntries
+                    } else if (!System.getenv(linkerVar)) {
+                        String selfContained = "lib\\rustlib\\$host\\bin\\self-contained\\${host.split('-')[0]}-w64-mingw32-gcc.exe"
+                        throw new GradleException("The Rust host build links with gcc.exe, which is not on PATH: put C:\\msys64\\ucrt64\\bin on PATH, or set $linkerVar to the toolchain's $selfContained, then build again.")
+                    }
+                }
+                if (effectivePath.any { new File(it, 'ld.lld.exe').isFile() }) {
+                    String rustflagsVar = "CARGO_TARGET_${upperHost}_RUSTFLAGS"
+                    String currentFlags = (System.getenv(rustflagsVar) ?: '').trim()
+                    if (!currentFlags.contains('-fuse-ld=')) {
+                        extraEnv[rustflagsVar] = currentFlags ? "$currentFlags -Clink-arg=-fuse-ld=lld" : '-Clink-arg=-fuse-ld=lld'
+                    }
+                }
+            }
+            if (prepended) {
+                extraEnv['PATH'] = (prepended + pathEntries).join(File.pathSeparator)
+            }
+        }
+
+        String targetDirRaw = CargoAndroidBuild.targetDirEnv()
+        File targetRoot = targetDirRaw ?
+                (new File(targetDirRaw).isAbsolute() ? new File(targetDirRaw) : new File(protocol, targetDirRaw)) :
+                new File(protocol, 'target')
+        def targetDirArgs = targetDirRaw ? ['--target-dir', targetRoot.absolutePath] : []
+        extraEnv.putAll(CargoAndroidBuild.sccacheEnv(windows))
+        if (!System.getenv('CARGO_PROFILE_DEV_DEBUG')) extraEnv['CARGO_PROFILE_DEV_DEBUG'] = '0'
+        execOperations.exec { spec ->
+            spec.workingDir protocol
+            if (extraEnv) spec.environment(extraEnv)
+            CargoAndroidBuild.stripTargetDirEnv(spec)
+            spec.commandLine([cargo, 'build', '--locked', *targetDirArgs, '-p', 'nightjar-android'])
+        }
+
+        String buildTarget = System.getenv('CARGO_BUILD_TARGET')?.trim()
+        File profileDir = buildTarget ? new File(new File(targetRoot, buildTarget), 'debug') : new File(targetRoot, 'debug')
+        File lib = new File(profileDir, libName)
+        if (!lib.isFile()) {
+            throw new GradleException("Host nightjar_core library not found at ${lib.absolutePath}")
+        }
+        File out = outputDir.get().asFile
+        out.deleteDir()
+        out.mkdirs()
+        java.nio.file.Files.copy(lib.toPath(), new File(out, libName).toPath())
+    }
+}
+
+def buildHostNightjarCore = tasks.register('buildHostNightjarCore', CargoHostBuild) {
+    sources.from(androidRustSources)
+    if (toolchainFile.exists()) {
+        sources.from(toolchainFile)
+    }
+    hostOs.set(System.getProperty('os.name'))
+    hostArch.set(System.getProperty('os.arch'))
+    protocolDir.set(protocolRoot)
+    outputDir.set(layout.buildDirectory.dir('hostNativeLibs'))
 }
 
 // The in-app updater installs with REQUEST_INSTALL_PACKAGES; Google Play rejects that permission for
@@ -518,26 +643,20 @@ dependencies {
     implementation 'androidx.window:window-java:1.4.0'
     implementation 'androidx.window:window-core:1.4.0'
     implementation 'androidx.dynamicanimation:dynamicanimation:1.1.0'
-    implementation('com.google.android.material:material:1.13.0') {
-        // OkHttp already supplies the merged Kotlin 2.2 JVM standard library.
-        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
-        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
-        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-common'
-    }
+    implementation 'com.google.android.material:material:1.13.0'
     constraints {
         implementation 'androidx.annotation:annotation:1.9.1'
     }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.16.1'
     testImplementation 'net.sf.kxml:kxml2:2.3.0'
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
-    implementation 'org.bouncycastle:bcpkix-jdk18on:1.86'
+    testImplementation 'org.bouncycastle:bcprov-jdk18on:1.86'
+    testImplementation 'org.bouncycastle:bcpkix-jdk18on:1.86'
     implementation 'org.jcodec:jcodec:0.2.5'
-    implementation 'com.squareup.okhttp3:okhttp:5.5.0'
     implementation 'org.jmdns:jmdns:3.6.3'
     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
-    // Scan QR code in Add PC (Experimental). ZXing core decodes; CameraX 1.4 is the last line that runs on
-    // minSdk 21 (1.5 needs 23).
+    // Scan QR code in Add PC (Experimental). ZXing core decodes; CameraX 1.4.2 stays (the 1.5 line needs minSdk 23,
+    // which minSdk 25 meets, but moving it is a separate change).
     implementation 'com.google.zxing:core:3.5.4'
     implementation 'androidx.camera:camera-camera2:1.4.2'
     implementation 'androidx.camera:camera-lifecycle:1.4.2'

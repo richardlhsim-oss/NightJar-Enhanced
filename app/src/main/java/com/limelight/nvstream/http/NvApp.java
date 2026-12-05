@@ -20,6 +20,11 @@ public class NvApp {
     private boolean hdrSupported;
     private String appUuid = "";
     private String stableId = "";
+    /** The library's game id (steam:1145360) when the host gave one; names the game for artwork lookups. */
+    private String gameId;
+    /** The game's store entry (source "steam" and the store's id), when the host gave one; names the game for lookups. */
+    private String storeSource;
+    private String storeId;
     private int hostIndex = Integer.MAX_VALUE;
     private String artVersion = "";
     private boolean monitorResume;
@@ -71,6 +76,27 @@ public class NvApp {
         return appUuid;
     }
 
+    public String getGameId() {
+        return gameId;
+    }
+
+    public void setGameId(String gameId) {
+        this.gameId = gameId;
+    }
+
+    public String getStoreSource() {
+        return storeSource;
+    }
+
+    public String getStoreId() {
+        return storeId;
+    }
+
+    public void setStoreEntry(String source, String id) {
+        this.storeSource = source;
+        this.storeId = id;
+    }
+
     /** What the host's library calls the game; stays on this device, as the PC's own list may not know it. */
     public void setStableId(String stableId) {
         this.stableId = stableId == null ? "" : stableId;
@@ -108,7 +134,7 @@ public class NvApp {
         for (int offset = 1; offset <= 7; offset++) {
             if (appId == 2147483500 + offset || appId == 2147483600 + offset ||
                     ((offset == 1 || offset == 4 || offset == 5 || offset == 6) && appId == 2147483510 + offset) ||
-                    appUuid.equals("9a1c5a25-58fe-40e0-b9aa-7d3f0000000" + offset)) {
+                    appUuid.equalsIgnoreCase("9a1c5a25-58fe-40e0-b9aa-7d3f0000000" + offset)) {
                 return Control.values()[offset];
             }
         }

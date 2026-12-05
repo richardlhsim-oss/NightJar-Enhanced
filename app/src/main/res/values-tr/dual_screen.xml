@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_dual_screen">Çift ekran modu</string>
+    <string name="summary_checkbox_dual_screen">Akışı bağlı ikinci bir ekrana yansıtır (ses ve kumandalar ana ekranda kalır). Bilgisayar desteği gerekir.</string>
+    <string name="title_resolution_screen2">İkinci ekran çözünürlüğü</string>
+    <string name="summary_resolution_screen2">İkinci ekrana gönderilen video çözünürlüğü.</string>
+    <string name="resolution_screen2_native">İkinci ekranın kendi boyutu</string>
+    <string name="dual_screen_unavailable">İkinci ekran açılamadı.</string>
+</resources>

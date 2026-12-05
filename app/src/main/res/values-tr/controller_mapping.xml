@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Kumanda düğmeleri</string>
-    <string name="controller_mapping_summary">Her kumanda modeli için düğmeleri yeniden eşleyin</string>
+    <string name="controller_mapping_title">Düğme yeniden eşleme</string>
+    <string name="controller_mapping_summary">Oyunlar yanlış düğme simgeleri gösteriyorsa düğmeleri ve çubukları yeniden eşleyin veya bilgisayara bildirilen kumanda türünü değiştirin.</string>
     <string name="controller_mapping_intro">“Düğme eşle”ye dokunun, ardından yeniden eşlenecek kumanda düğmesine basın.\nDeğişiklikler sonraki yayında geçerli olur.</string>
     <string name="controller_mapping_waiting">Bir kumanda bağlayın, ardından “Düğme eşle”ye dokunun.</string>
     <string name="controller_mapping_unnamed">Kumanda</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Bağlantı türü</string>
     <string name="controller_connect_as_automatic">Otomatik</string>
     <string name="controller_connect_as_xbox_summary">Xbox (hareket sensörü ve dokunmatik yüzey yok)</string>
-    <string name="pc_tap_to_pair">%1$s\nEşleştirmek için dokunun</string>
+    <string name="controller_button_scan">Ek düğme %1$s</string>
 </resources>

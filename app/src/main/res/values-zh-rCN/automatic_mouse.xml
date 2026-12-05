@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">鼠标：桌面指针，已锁定</string>
+    <string name="stream_mouse_mode_captured_locked">鼠标：捕获，已锁定</string>
+    <string name="stream_mouse_mode_automatic">鼠标：自动</string>
+    <string name="stream_mouse_status_automatic_desktop">鼠标：自动，桌面指针</string>
+    <string name="stream_mouse_status_automatic_captured">鼠标：自动，捕获</string>
+    <string name="stream_mouse_status_desktop_locked">鼠标：桌面指针（已锁定）</string>
+    <string name="stream_mouse_status_captured_locked">鼠标：捕获（已锁定）</string>
+    <string name="stream_mouse_status_unsupported">鼠标：捕获（此电脑无法切换）</string>
+    <string name="stream_mouse_status_waiting">鼠标：捕获（正在等待电脑）</string>
+</resources>

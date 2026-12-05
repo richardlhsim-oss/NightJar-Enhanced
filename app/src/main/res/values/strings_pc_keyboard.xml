@@ -5,8 +5,9 @@
     <string name="pc_keyboard_layout_auto">Automatic</string>
     <string name="pc_keyboard_layout_us">English (US)</string>
     <string name="pc_keyboard_layout_de">German (QWERTZ)</string>
+    <string name="pc_keyboard_layout_fr">French (AZERTY)</string>
     <string name="pc_keyboard_layout_title">Keyboard layout</string>
-    <string name="pc_keyboard_layout_summary">The layout of the on-screen PC keyboard. Its keys send key positions, so the Windows keyboard layout on the PC decides which character is typed. Set both to the same layout.</string>
+    <string name="pc_keyboard_layout_summary">Key labels shown on the on-screen PC keyboard. Match your PC\'s Windows keyboard layout so typed characters match.</string>
     <string name="pc_keyboard_size_title">Keyboard size</string>
     <string name="pc_keyboard_opacity_title">Keyboard opacity</string>
 </resources>

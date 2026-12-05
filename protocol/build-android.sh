@@ -14,14 +14,27 @@ out="$here/../app/src/main/jni/protocol/prebuilt"
 ar="${LLVM_AR:-llvm-ar}"
 strip="${LLVM_STRIP:-llvm-strip}"
 
-# The desktop client needs SDL3 and FFmpeg; it has its own CI job.
-cargo test --manifest-path "$here/Cargo.toml" --workspace --exclude nightjar-desktop --quiet
+# The desktop crates (desktop, desktop-media, desktop-ui, desktop-config) have their own CI job.
+if [ "${BUILD_ANDROID_SKIP_TESTS:-0}" != "1" ]; then
+    if [ "${RUBYLIGHT_NO_NEXTEST:-0}" != "1" ] && command -v cargo-nextest >/dev/null 2>&1; then
+        nextest_cfg=()
+        if [ -f "$here/../../.config/nextest.toml" ]; then
+            nextest_cfg=(--config-file "$here/../../.config/nextest.toml" --profile ci)
+        fi
+        cargo nextest run "${nextest_cfg[@]}" --manifest-path "$here/Cargo.toml" --workspace --exclude nightjar-desktop --exclude nightjar-desktop-media --exclude nightjar-desktop-ui --exclude nightjar-desktop-config --locked
+        cargo test --doc --manifest-path "$here/Cargo.toml" --workspace --exclude nightjar-desktop --exclude nightjar-desktop-media --exclude nightjar-desktop-ui --exclude nightjar-desktop-config --exclude nightjar-android --locked --quiet
+    else
+        cargo test --manifest-path "$here/Cargo.toml" --workspace --exclude nightjar-desktop --exclude nightjar-desktop-media --exclude nightjar-desktop-ui --exclude nightjar-desktop-config --quiet
+    fi
+fi
 
 for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi x86:i686-linux-android \
         x86_64:x86_64-linux-android; do
     abi="${pair%%:*}"
     target="${pair#*:}"
-    cargo build --manifest-path "$here/Cargo.toml" -p rubylight-protocol-ffi --release --target "$target" --quiet
+    # Fat LTO keeps rubylight-protocol-ffi + rubylight-protocol in one self-contained .o archive
+    # member even while the workspace [profile.release] uses thin LTO for faster full-app builds.
+    cargo build --manifest-path "$here/Cargo.toml" -p rubylight-protocol-ffi --release --config 'profile.release.lto="fat"' --target "$target" --quiet
     archive="$here/target/$target/release/librubylight_protocol.a"
     work="$(mktemp -d)"
     (cd "$work" && "$ar" x "$archive")

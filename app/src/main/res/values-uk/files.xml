@@ -30,7 +30,7 @@
     <string name="files_no_upload_permission">Цьому пристрою не можна надсилати файли на цей ПК. На ПК відкрийте сторінку «Devices» у вебінтерфейсі та дозвольте йому «Upload files».</string>
     <string name="files_no_download_permission">Цьому пристрою не можна завантажувати файли цього ПК. На ПК відкрийте сторінку «Devices» у вебінтерфейсі та дозвольте йому «Download files».</string>
     <string name="files_off">Передавання файлів на цьому ПК вимкнено. Увімкніть його у вебінтерфейсі ПК, у розділі «File transfer».</string>
-    <string name="files_unavailable">Хост цього ПК не підтримує передавання файлів.</string>
+    <string name="files_unavailable">Застосунок для трансляції на цьому ПК не підтримує передавання файлів.</string>
     <string name="files_no_library">Ця збірка Nightjar не може передавати файли.</string>
     <string name="files_offline">ПК не в мережі.</string>
     <string name="files_pick_pc">На який ПК надіслати?</string>
@@ -57,4 +57,7 @@
     <string name="files_problem_host">ПК відповів помилкою.</string>
     <string name="files_save_lost">Завантаження втрачено, поки було відкрито вікно збереження, тож нічого не збережено. Торкніться «Завантажити» ще раз.</string>
     <string name="files_partial_left">Не вдалося видалити незавершене завантаження: %1$s досі там, куди ви його зберегли, і це не повний файл. Видаліть його там.</string>
+    <string name="files_running">Триває передавання файлів: %1$d</string>
+    <string name="files_busy_other_pc">Файли ще передаються з іншим ПК. Дочекайтеся завершення або скасуйте передавання на сторінці «Файли» того ПК, потім спробуйте ще раз.</string>
+    <string name="files_failed">Не вдалося передати файлів: %1$d</string>
 </resources>

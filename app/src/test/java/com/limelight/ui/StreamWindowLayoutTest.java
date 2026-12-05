@@ -72,10 +72,18 @@ public class StreamWindowLayoutTest {
     private static float[] touch(Game game, View view, float x, float y) {
         android.view.MotionEvent event = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
         try {
-            return ReflectionHelpers.callInstanceMethod(ReflectionHelpers.getField(game, "touchInput"), "getStreamViewRelativeNormalizedXY",
-                    ReflectionHelpers.ClassParameter.from(View.class, view),
-                    ReflectionHelpers.ClassParameter.from(android.view.MotionEvent.class, event),
-                    ReflectionHelpers.ClassParameter.from(int.class, 0));
+            Object touchInput = ReflectionHelpers.getField(game, "touchInput");
+            float[] place = new float[2];
+            for (int axis = 0; axis < place.length; axis++) {
+                place[axis] = ReflectionHelpers.callInstanceMethod(touchInput,
+                        axis == 0 ? "getStreamViewRelativeNormalizedX" : "getStreamViewRelativeNormalizedY",
+                        ReflectionHelpers.ClassParameter.from(View.class, view),
+                        ReflectionHelpers.ClassParameter.from(android.view.MotionEvent.class, event),
+                        ReflectionHelpers.ClassParameter.from(int.class, 0),
+                        // The newest sample, not one of the event's batched earlier ones.
+                        ReflectionHelpers.ClassParameter.from(int.class, -1));
+            }
+            return place;
         } finally {
             event.recycle();
         }
@@ -135,6 +143,25 @@ public class StreamWindowLayoutTest {
         Game game = foldStream(false, false, 1920, 1080);
         useFoldPanelMode(game);
         assertFalse(game.usesFullDisplayForVideo());
+    }
+
+    @Test
+    public void safeFitKeepsTheCutoutClearEvenForAPanelSizedStream() {
+        Game game = foldStream(true, false, FOLD_WIDTH, FOLD_HEIGHT);
+        useFoldPanelMode(game);
+        PreferenceConfiguration preferences = ReflectionHelpers.getField(game, "prefConfig");
+        preferences.setVideoScaling(VideoScaling.SAFE_FIT);
+        assertTrue(game.keepsCornersClear());
+        assertFalse(game.usesFullDisplayForVideo());
+        View root = root(game);
+        root.layout(0, 0, FOLD_WIDTH, FOLD_HEIGHT);
+        applyInsets(root, Insets.of(0, 0, FOLD_CUTOUT, 0));
+        // Android 11 reports no rounded corners: the cutout alone.
+        assertPadding(root, 0, 0, FOLD_CUTOUT, 0);
+        // Fit keeps its old behaviour.
+        preferences.setVideoScaling(VideoScaling.FIT);
+        assertFalse(game.keepsCornersClear());
+        assertTrue(game.usesFullDisplayForVideo());
     }
 
     @Test
@@ -356,7 +383,7 @@ public class StreamWindowLayoutTest {
         preferences.height = height;
         preferences.fromPcProfile = pcProfile;
         preferences.setVideoScaling(stretch ? VideoScaling.STRETCH : VideoScaling.FIT);
-        // This flag is also true for the safe Native entry and any custom nonstandard size.
+        // Even with the flag of a stream that follows the screen, the size alone decides the insets.
         ReflectionHelpers.setField(game, "nativeResolutionStream", true);
         Display display = game.getWindowManager().getDefaultDisplay();
         Display.Mode[] original = display.getSupportedModes();

@@ -98,7 +98,7 @@ impl App {
                 }
                 if let Some(command) =
                     self.launcher
-                        .demo_page(page, &self.hosts, self.waker.clone())
+                        .demo_page(page, &self.hosts.ui_view(), self.waker.clone())
                 {
                     self.command(command);
                 }
@@ -169,13 +169,18 @@ impl App {
         }
     }
 
+    /// A capture waits for the next frame, which it reads back (`sdl::read_back_frames`).
+    pub(super) fn demo_capture_pending(&self) -> bool {
+        self.demo.capture.is_some()
+    }
+
     /// With a frame drawn, before it is presented.
     pub(super) fn demo_drew(&mut self) {
         self.demo.presents += 1;
-        if let Some(path) = self.demo.capture.take() {
-            if let Err(why) = sdl::screenshot(self.renderer, &path) {
-                eprintln!("nightjar: demo driver: {}: {why}", path.display());
-            }
+        if let Some(path) = self.demo.capture.take()
+            && let Err(why) = sdl::screenshot(self.renderer, &path)
+        {
+            eprintln!("nightjar: demo driver: {}: {why}", path.display());
         }
     }
 }

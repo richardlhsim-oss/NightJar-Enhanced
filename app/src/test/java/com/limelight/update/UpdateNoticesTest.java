@@ -7,6 +7,7 @@ import android.content.Context;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostCapabilities;
 
+import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -36,6 +37,13 @@ public class UpdateNoticesTest {
                         "<root><RustHostVersion>" + version + "</RustHostVersion></root>"));
     }
 
+    @After
+    public void tearDown() {
+        Context app = RuntimeEnvironment.getApplication();
+        app.getSharedPreferences("update_state", Context.MODE_PRIVATE).edit().clear().commit();
+        app.getSharedPreferences("host_update_state", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
     @Test public void cachedAppUpdatesRespectInstalledAndSkippedVersions() {
         UpdatePrefs prefs = new UpdatePrefs(RuntimeEnvironment.getApplication());
         prefs.recordRelease(release("v0.8.0", false), 42);
@@ -54,11 +62,11 @@ public class UpdateNoticesTest {
         Context context = RuntimeEnvironment.getApplication();
         context.getSharedPreferences("host_update_state", Context.MODE_PRIVATE).edit()
                 .putString("latest_version", "2.5.11").apply();
-        assertEquals("2.5.11", HostUpdateChecker.availableVersion(context, host("2.5.10")));
-        assertNull(HostUpdateChecker.availableVersion(context, host("2.5.11")));
-        assertNull(HostUpdateChecker.availableVersion(context, host("2.6.0-rc.1")));
-        assertNull(HostUpdateChecker.availableVersion(context, host("unknown")));
-        assertNull(HostUpdateChecker.availableVersion(context, HostCapabilities.UNKNOWN));
+        assertEquals("2.5.11", HostUpdateChecker.availableVersion(context, null, host("2.5.10")));
+        assertNull(HostUpdateChecker.availableVersion(context, null, host("2.5.11")));
+        assertNull(HostUpdateChecker.availableVersion(context, null, host("2.6.0-rc.1")));
+        assertNull(HostUpdateChecker.availableVersion(context, null, host("unknown")));
+        assertNull(HostUpdateChecker.availableVersion(context, null, HostCapabilities.UNKNOWN));
     }
 
     @Test public void directLaunchShowsBothCachedUpdatesWithoutAnotherNetworkCheck() throws Exception {

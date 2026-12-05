@@ -6,7 +6,8 @@
     <string name="pc_keyboard_layout_us">英語 (US)</string>
     <string name="pc_keyboard_layout_de">ドイツ語 (QWERTZ)</string>
     <string name="pc_keyboard_layout_title">キーボードレイアウト</string>
-    <string name="pc_keyboard_layout_summary">画面上のPCキーボードのレイアウトです。キーはキーの位置を送信するため、入力される文字はPC側のWindowsのキーボードレイアウトで決まります。両方を同じレイアウトに設定してください。</string>
+    <string name="pc_keyboard_layout_summary">画面の PC キーボードに表示するキー印字です。入力文字が一致するよう、PC の Windows キーボード配列に合わせてください。</string>
     <string name="pc_keyboard_size_title">キーボードのサイズ</string>
     <string name="pc_keyboard_opacity_title">キーボードの不透明度</string>
+    <string name="pc_keyboard_layout_fr">フランス語 (AZERTY)</string>
 </resources>

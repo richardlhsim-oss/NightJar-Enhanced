@@ -18,7 +18,7 @@ public class GlassTierTest {
         assertEquals(GlassTier.BAKED, at(30));
         assertEquals(GlassTier.LIVE, at(31));
         assertEquals(GlassTier.LIVE, at(32));
-        assertEquals(GlassTier.LENS, at(33));
+        assertEquals(GlassTier.LIVE, at(33));
     }
 
     @Test
@@ -31,21 +31,21 @@ public class GlassTierTest {
     @Test
     public void highContrastIsSolidOnEveryDevice() {
         assertEquals(GlassTier.SOLID, GlassTier.decide(21, true, true, true, true, null));
-        assertEquals(GlassTier.SOLID, GlassTier.decide(34, false, false, false, true, GlassTier.LENS));
+        assertEquals(GlassTier.SOLID, GlassTier.decide(34, false, false, false, true, GlassTier.LIVE));
     }
 
     @Test
     public void aStoredVerdictOnlyEverLowersTheTier() {
         assertEquals(GlassTier.LIVE, GlassTier.decide(34, false, false, false, false, GlassTier.LIVE));
         assertEquals(GlassTier.BAKED, GlassTier.decide(34, false, false, false, false, GlassTier.BAKED));
-        assertEquals(GlassTier.LIVE, GlassTier.decide(31, false, false, false, false, GlassTier.LENS));
+        assertEquals(GlassTier.LIVE, GlassTier.parse("LENS"));
     }
 
     @Test
     public void aFailedProbeStepsOneTierDown() {
-        assertEquals(GlassTier.LIVE, GlassTier.LENS.stepDown());
         assertEquals(GlassTier.BAKED, GlassTier.LIVE.stepDown());
         assertEquals(GlassTier.BAKED, GlassTier.BAKED.stepDown());
+        assertEquals(GlassTier.SOLID, GlassTier.SOLID.stepDown());
     }
 
     @Test

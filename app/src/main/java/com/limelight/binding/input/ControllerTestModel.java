@@ -29,6 +29,24 @@ public final class ControllerTestModel {
 
     private ControllerTestModel() {}
 
+    /**
+     * The button an Android controller key lights up, applying the user's {@link ControllerButtonMap}
+     * (including scan-code buttons like L4/R4 that arrive with {@code KEYCODE_UNKNOWN}) before
+     * falling back to the default key mapping.
+     */
+    public static int buttonFlag(int keyCode, int scanCode, ControllerButtonMap map) {
+        if (map != null) {
+            int mapped = map.mapEvent(keyCode, scanCode);
+            if (mapped == ControllerButtonMap.DISABLED) {
+                return 0;
+            }
+            if (mapped != ControllerButtonMap.UNMAPPED) {
+                return ControllerButtonMap.buttonFlag(mapped);
+            }
+        }
+        return buttonFlag(keyCode);
+    }
+
     /** The button an Android controller key lights up, or 0 for keys the page does not show. */
     public static int buttonFlag(int keyCode) {
         switch (keyCode) {
@@ -87,6 +105,18 @@ public final class ControllerTestModel {
     /** Android 12 can crash in its controller sensor service, so only Sony and Nintendo pads are probed there. */
     public static boolean canProbeSensors(int sdk, int vendorId) {
         return sdk >= 33 || (sdk >= 31 && (vendorId == 0x054c || vendorId == 0x057e));
+    }
+
+    /**
+     * Whether the test shows this device's own motion sensors for a pad, as a stream gives them to
+     * player 1 (nightjar#131): the pad has none of its own, "Use device motion sensors" is on, the
+     * pad is not pinned as Xbox (which leaves out motion), and the device has a gyroscope or
+     * accelerometer. A handheld's built-in controls usually have their motion sensors here. A
+     * stream gives them only to player 1; the test has one pad and shows what it gets as player 1.
+     */
+    public static boolean usesDeviceMotion(boolean padHasMotion, boolean fallbackToDevice, boolean pinnedXbox,
+                                           boolean deviceHasMotion) {
+        return !padHasMotion && fallbackToDevice && !pinnedXbox && deviceHasMotion;
     }
 
     /** Before Android 14 every light claims RGB control, so only Sony pads are taken at their word. */

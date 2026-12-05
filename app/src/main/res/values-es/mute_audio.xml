@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_checkbox_mute_audio">Silenciar audio</string>
-    <string name="summary_checkbox_mute_audio">No reproduce el audio de la transmisión en este dispositivo. El micrófono y el audio del PC no cambian.</string>
+    <string name="summary_checkbox_mute_audio">Silencia el audio de la transmisión en este dispositivo manteniendo activos el micrófono y el audio del PC.</string>
 </resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_rumble_feel">Wibracje</string>
+    <string name="summary_list_rumble_feel">Reguluje siłę wibracji. Standardowe używa oryginalnych wibracji gry; Mocne wzmacnia słabe wibracje dla małych silników, Delikatne łagodzi zbyt mocne.</string>
+    <string name="rumble_feel_standard">Standardowe</string>
+    <string name="rumble_feel_strong">Mocne</string>
+    <string name="rumble_feel_subtle">Delikatne</string>
+</resources>

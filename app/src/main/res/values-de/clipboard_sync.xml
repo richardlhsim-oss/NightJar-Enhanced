@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_clipboard_sync">Zwischenablage synchronisieren</string>
-    <string name="summary_clipboard_sync">Auf diesem Gerät kopierter Text kommt in die Zwischenablage des PCs, und auf dem PC kopierter Text kommt hierher. Android lässt die App die Zwischenablage nur lesen, solange der Stream vorne ist; eine Kopie aus einer anderen App geht also, sobald du zurück bist. Der PC muss diesem Gerät erlauben, seine Zwischenablage zu lesen und zu schreiben.</string>
+    <string name="summary_clipboard_sync">Synchronisiert kopierten Text beim Streamen zwischen diesem Gerät und dem PC. Erfordert aktivierte Zwischenablage-Synchronisierung auf dem PC.</string>
     <string name="clipboard_sync_not_offered">Die Synchronisierung der Zwischenablage ist aus: Der PC hat sie nicht angeboten. Er muss diesem Gerät erlauben, seine Zwischenablage zu lesen und zu schreiben.</string>
     <string name="clipboard_sync_failed">Die Synchronisierung der Zwischenablage konnte nicht starten.</string>
     <string name="clipboard_sync_read_refused">Android hat der Synchronisierung das Lesen der Zwischenablage verweigert, diese Kopie bleibt also auf diesem Gerät.</string>

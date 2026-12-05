@@ -31,21 +31,25 @@ fn count_into(counter: Option<&'static AtomicU64>) {
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();
-        System.alloc(layout)
+        // SAFETY: forwards to `System` with the caller's layout invariants.
+        unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         count();
-        System.alloc_zeroed(layout)
+        // SAFETY: forwards to `System` with the caller's layout invariants.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         count();
-        System.realloc(ptr, layout, new_size)
+        // SAFETY: `ptr` was allocated via `System` with `layout`.
+        unsafe { System.realloc(ptr, layout, new_size) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
+        // SAFETY: `ptr` was allocated via `System` with `layout`.
+        unsafe { System.dealloc(ptr, layout) }
     }
 }
 
@@ -124,16 +128,25 @@ impl VideoDecoder for Gated {
     }
 }
 
-/// Feeds one frame's datagrams the way the receive thread does.
-fn feed(shared: &VideoShared, frame: &[Vec<u8>], signals: &mut Vec<VideoSignal>) {
-    for datagram in frame {
-        let mut sink = Sink {
+/// Feeds one frame's datagrams the way the receive thread does, in receive calls of up to a
+/// batch.
+fn feed(
+    shared: &VideoShared,
+    frame: &[Vec<u8>],
+    signals: &mut Vec<VideoSignal>,
+    staged: &mut StagedChunks,
+) {
+    for call in frame.chunks(net::RECEIVE_BATCH) {
+        receive_batch(
             shared,
-            direct: None,
-            signals: &mut *signals,
-        };
-        lock(&shared.receiver).receive(datagram, 7, &mut sink);
-        signals.clear();
+            None,
+            signals,
+            call.len(),
+            |i| call[i].as_slice(),
+            &mut None,
+            staged,
+            |signals| signals.clear(),
+        );
     }
 }
 
@@ -151,17 +164,23 @@ fn allocations_in_steady_streaming(
         let (shared, gate) = (shared.clone(), gate.clone());
         std::thread::spawn(move || {
             count_into(Some(counter));
-            let decoder = decode_loop(Box::new(Gated(gate)), &shared, |s| s.clear());
+            let decoder = decode_loop(
+                Box::new(Gated(gate)),
+                &shared,
+                KeyFrameRequests::new(60),
+                |s| s.clear(),
+            );
             count_into(None);
             drop(decoder);
         })
     };
     count_into(Some(counter));
     let mut signals = Vec::new();
+    let mut staged = StagedChunks::default();
     let mut before = 0;
     for (index, round) in rounds.iter().enumerate() {
         let (first, rest) = round.split_first().expect("a frame");
-        feed(&shared, first, &mut signals);
+        feed(&shared, first, &mut signals, &mut staged);
         // The decoder holds this frame, done with every earlier one: both threads are idle.
         gate.wait_started(index * ROUND + 1);
         if index == WARM_UP {
@@ -171,7 +190,7 @@ fn allocations_in_steady_streaming(
             break;
         }
         for frame in rest {
-            feed(&shared, frame, &mut signals);
+            feed(&shared, frame, &mut signals, &mut staged);
         }
         assert_eq!(shared.queue.len(), DECODE_UNIT_QUEUE_BOUND, "round {index}");
         gate.allow(ROUND);
@@ -244,7 +263,7 @@ fn batched_socket_receives_allocate_nothing_per_datagram() {
     .unwrap();
     let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
     let datagram = [7u8; 1408];
-    let mut batch = net::BatchReceiver::new(&socket, 1408);
+    let mut batch = net::BatchReceiver::new(&socket, 1408, true);
     // A batch at a time, which the buffer holds.
     let round = |batch: &mut net::BatchReceiver| {
         for _ in 0..8 {

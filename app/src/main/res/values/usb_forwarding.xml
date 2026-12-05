@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Forward USB devices</string>
-    <string name="summary_usb_forwarding">Adds USB devices to the stream menu: a device plugged into this one, such as a drawing tablet or a security key, then works on the PC. Needs a PC that offers USB forwarding.</string>
+    <string name="title_usb_forwarding">USB forwarding</string>
+    <string name="summary_usb_forwarding">Forward plugged-in USB devices (such as drawing tablets or security keys) to the PC from the Control Center. Requires PC support.</string>
     <string name="stream_usb_devices">USB devices</string>
     <string name="usb_forwarding_pick_title">Forward a USB device</string>
+    <string name="usb_forwarding_auto_button">Automatic</string>
+    <string name="usb_forwarding_auto_title">Forward whenever plugged in</string>
     <string name="usb_forwarding_none">No USB device to forward. Hubs and the controllers this app drives itself are not listed.</string>
     <string name="usb_forwarding_detach">Detach %1$s</string>
     <string name="usb_forwarding_asking">Asking the PC to attach %1$s…</string>
@@ -17,7 +19,7 @@
     <string name="usb_forwarding_reason_permission">the PC does not let this device forward USB</string>
     <string name="usb_forwarding_reason_disabled">USB forwarding is off on the PC</string>
     <string name="usb_forwarding_reason_limit">the PC has as many USB devices attached as it allows</string>
-    <string name="usb_forwarding_reason_driver">the PC\'s USB driver is missing or failed</string>
+    <string name="usb_forwarding_reason_driver">the PC’s USB driver is missing or failed</string>
     <string name="usb_forwarding_reason_timeout">the connection for the device timed out</string>
     <string name="usb_forwarding_reason_device">the device stopped answering</string>
     <string name="usb_forwarding_reason_session">the stream ended</string>

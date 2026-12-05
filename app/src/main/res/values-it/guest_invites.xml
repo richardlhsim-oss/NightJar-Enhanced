@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="invite_not_a_link">Questo non è un link di invito di Nightjar</string>
+    <string name="invite_expired">Questo invito è scaduto. Chiedine uno nuovo.</string>
+    <string name="invite_refused">Il PC non ha accettato questo invito: è già stato usato, è stato ritirato o è scaduto. Chiedine uno nuovo.</string>
+    <string name="invite_known_pc">Questo invito riguarda un PC già presente nel tuo elenco con un altro certificato, quindi Nightjar non si è unito e non ha modificato nulla. Se quel PC è stato configurato di nuovo, rimuovilo dall’elenco e apri di nuovo l’invito.</string>
+    <string name="invite_internet_off">Attiva «Gioca via internet» nelle impostazioni di Nightjar, poi apri di nuovo l’invito.</string>
+    <string name="invite_failed_title">Impossibile unirsi via internet</string>
+    <string name="invite_confirm_title">Unirsi a %1$s via internet?</string>
+    <string name="invite_confirm_body">Questo dispositivo si associa a quel PC come ospite: puoi unirti a una partita che qualcuno gioca lì quando ti fa entrare. L’invito funziona una volta.</string>
+    <string name="invite_permission">Cosa puoi fare: %1$s</string>
+    <string name="invite_connecting">Connessione a %1$s via internet…</string>
+    <string name="invite_connecting_hint">Può richiedere fino a un minuto.</string>
+    <string name="invite_accepted_title">Invito accettato</string>
+    <string name="invite_accepted">%1$s è ora nel tuo elenco. Unisciti a una partita che qualcuno gioca lì; ti farà entrare.</string>
+    <string name="invite_make_failed">Impossibile creare un invito: %1$s</string>
+    <string name="invite_title">Invita un amico via internet</string>
+    <string name="invite_making">Creazione dell’invito…</string>
+    <string name="invite_made">Invia questo invito a una sola persona. Associa il suo Nightjar come ospite una volta e vale per un giorno.</string>
+    <string name="invite_copy">Copia invito</string>
+    <string name="invite_copied">Invito copiato</string>
+    <string name="invite_share_text">Unisciti alla mia partita con Nightjar: apri questo link in Nightjar, oppure copialo e incollalo in «Aggiungi PC».\n%1$s</string>
+    <string name="invite_share">Condividi invito</string>
+    <string name="invite_this_pc">il PC</string>
+</resources>

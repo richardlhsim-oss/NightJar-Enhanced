@@ -15,6 +15,7 @@
         <!-- Offline, nothing to show: one line and what can be done about it, in the middle of the page. -->
         <LinearLayout android:id="@+id/library_status_panel" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_gravity="center" android:orientation="vertical" android:gravity="center_horizontal"
+            android:clipChildren="false" android:clipToPadding="false"
             android:paddingStart="@dimen/space_xl" android:paddingEnd="@dimen/space_xl" android:visibility="gone">
             <TextView android:id="@+id/app_list_status" android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:gravity="center" android:textAppearance="@style/TextAppearance.Nightjar.Body" android:textColor="?attr/colorOnSurface"
@@ -74,10 +75,24 @@
             android:maxLines="1" android:ellipsize="end" android:textAppearance="@style/TextAppearance.Nightjar.Glass.PageTitle" android:fontFamily="?attr/nightjarFaceStrong"
             android:letterSpacing="-0.02" android:textColor="?attr/colorOnSurface" android:shadowColor="#66000000" android:shadowRadius="12" android:shadowDy="2"
             android:importantForAccessibility="no" android:visibility="gone" />
-        <!-- A fixed height, so keys coming and going never move the grid. -->
-        <TextView android:id="@+id/library_focus_status" android:layout_width="match_parent" android:layout_height="@dimen/library_hint_height"
+        <!-- Expands cleanly at large font scales while keeping a minimum height so keycaps never clip. -->
+        <TextView android:id="@+id/library_focus_status" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:minHeight="@dimen/library_hint_height"
             android:gravity="center_vertical|start" android:maxLines="1" android:ellipsize="end" android:textAppearance="@style/TextAppearance.Nightjar.Glass.PageStatus" android:fontFamily="?attr/nightjarFaceStrong"
             android:textColor="?attr/colorOnSurface" android:importantForAccessibility="no" android:visibility="gone" />
+        <!-- A TV's status while the saved library still fills the grid: above the grid, never over its tiles (nightjar#7). -->
+        <LinearLayout android:id="@+id/library_status_banner" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical" android:paddingTop="@dimen/space_s"
+            android:clipChildren="false" android:clipToPadding="false"
+            android:layout_marginBottom="@dimen/space_s" android:visibility="gone">
+            <TextView android:id="@+id/app_list_status_banner" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:layout_weight="1" android:maxLines="2" android:ellipsize="end"
+                android:textAppearance="@style/TextAppearance.Nightjar.Body" android:textColor="?attr/colorOnSurfaceVariant"
+                android:accessibilityLiveRegion="polite" />
+            <com.limelight.ui.GlassButton android:id="@+id/library_retry_banner" style="@style/Widget.Nightjar.Glass.Control"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_l" android:text="@string/library_retry" android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
     <!-- The running game, one press from coming back: above the tabs on a phone, alone at a handheld's foot. A TV's first tile does this. -->
     <com.limelight.ui.GlassSurface android:id="@+id/library_resume" android:layout_width="match_parent" android:layout_height="@dimen/library_resume_height"

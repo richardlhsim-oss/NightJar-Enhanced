@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Automatic mouse mode in a stream: the messages of the mouse mode hotkeys and the Mouse line of the overlay. -->
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">Mouse: desktop pointer, locked</string>
+    <string name="stream_mouse_mode_captured_locked">Mouse: captured, locked</string>
+    <string name="stream_mouse_mode_automatic">Mouse: automatic</string>
+    <string name="stream_mouse_status_automatic_desktop">Mouse: automatic, desktop pointer</string>
+    <string name="stream_mouse_status_automatic_captured">Mouse: automatic, captured</string>
+    <string name="stream_mouse_status_desktop_locked">Mouse: desktop pointer (locked)</string>
+    <string name="stream_mouse_status_captured_locked">Mouse: captured (locked)</string>
+    <string name="stream_mouse_status_unsupported">Mouse: captured (this PC can’t switch it)</string>
+    <string name="stream_mouse_status_waiting">Mouse: captured (waiting for the PC)</string>
+</resources>

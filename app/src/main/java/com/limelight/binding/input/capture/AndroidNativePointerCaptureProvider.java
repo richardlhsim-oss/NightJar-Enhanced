@@ -116,31 +116,53 @@ public class AndroidNativePointerCaptureProvider extends AndroidPointerIconCaptu
         // SOURCE_MOUSE_RELATIVE is how SOURCE_MOUSE appears when our view has pointer capture.
         // SOURCE_TOUCHPAD will have relative axes populated iff our view has pointer capture.
         // See https://developer.android.com/reference/android/view/View#requestPointerCapture()
-        int eventSource = event.getSource();
-        return (eventSource == InputDevice.SOURCE_MOUSE_RELATIVE && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) ||
-                (eventSource == InputDevice.SOURCE_TOUCHPAD && targetView.hasPointerCapture());
+        // One UI 9 / Android 14-16 may report combined source bitmasks and TOOL_TYPE_FINGER or
+        // TOOL_TYPE_UNKNOWN for trackpad relative mouse events (nightjar#250).
+        boolean mouseRelative = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+        boolean touchpad = event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
+        int toolType = event.getPointerCount() > 0 ? event.getToolType(0) : MotionEvent.TOOL_TYPE_UNKNOWN;
+        boolean isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER;
+        return (mouseRelative && !isStylus) || (touchpad && targetView.hasPointerCapture());
+    }
+
+    private static float sumAxis(MotionEvent event, int axis) {
+        float value = event.getAxisValue(axis);
+        for (int i = 0; i < event.getHistorySize(); i++) {
+            value += event.getHistoricalAxisValue(axis, i);
+        }
+        return value;
     }
 
     @Override
     public float getRelativeAxisX(MotionEvent event) {
-        int axis = (event.getSource() == InputDevice.SOURCE_MOUSE_RELATIVE) ?
-                MotionEvent.AXIS_X : MotionEvent.AXIS_RELATIVE_X;
-        float x = event.getAxisValue(axis);
-        for (int i = 0; i < event.getHistorySize(); i++) {
-            x += event.getHistoricalAxisValue(axis, i);
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            return sumAxis(event, MotionEvent.AXIS_RELATIVE_X);
         }
-        return x;
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            float x = sumAxis(event, MotionEvent.AXIS_X);
+            if (x != 0f) {
+                return x;
+            }
+            float relX = sumAxis(event, MotionEvent.AXIS_RELATIVE_X);
+            return relX != 0f ? relX : x;
+        }
+        return sumAxis(event, MotionEvent.AXIS_RELATIVE_X);
     }
 
     @Override
     public float getRelativeAxisY(MotionEvent event) {
-        int axis = (event.getSource() == InputDevice.SOURCE_MOUSE_RELATIVE) ?
-                MotionEvent.AXIS_Y : MotionEvent.AXIS_RELATIVE_Y;
-        float y = event.getAxisValue(axis);
-        for (int i = 0; i < event.getHistorySize(); i++) {
-            y += event.getHistoricalAxisValue(axis, i);
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            return sumAxis(event, MotionEvent.AXIS_RELATIVE_Y);
         }
-        return y;
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
+            float y = sumAxis(event, MotionEvent.AXIS_Y);
+            if (y != 0f) {
+                return y;
+            }
+            float relY = sumAxis(event, MotionEvent.AXIS_RELATIVE_Y);
+            return relY != 0f ? relY : y;
+        }
+        return sumAxis(event, MotionEvent.AXIS_RELATIVE_Y);
     }
 
     @Override

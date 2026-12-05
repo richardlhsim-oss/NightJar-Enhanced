@@ -22,7 +22,6 @@ public class ConnectionContext {
     
     // This is the version quad from the appversion tag of /serverinfo
     public String serverAppVersion;
-    public String serverGfeVersion;
     public int serverCodecModeSupport;
     // What the host can do, from this connection's serverinfo reply
     public HostCapabilities hostCaps = HostCapabilities.UNKNOWN;
@@ -31,6 +30,9 @@ public class ConnectionContext {
 
     // This is the sessionUrl0 tag from /resume and /launch
     public String rtspSessionUrl;
+    // The host's launch warning (<clientWarning>, <clientWarningMessage>), already cleaned; null for none.
+    public String launchWarningCode;
+    public String launchWarningMessage;
     public boolean launchActionCompleted;
     public String preparedControllers = "";
     // The video FEC to ask for; null leaves it to the host and sends nothing
@@ -57,6 +59,10 @@ public class ConnectionContext {
 
     public int negotiatedRemoteStreaming;
     public int negotiatedPacketSize;
+    // The network it was negotiated on (Network.getNetworkHandle; 0: none).
+    public long packetNetwork;
+    // Jumbo packets were asked for but did not pass the pre-flight or the PC's offer.
+    public boolean jumboFallback;
 
     public int videoCapabilities;
 }

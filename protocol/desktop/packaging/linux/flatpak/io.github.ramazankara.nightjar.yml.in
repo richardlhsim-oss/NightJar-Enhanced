@@ -6,6 +6,7 @@
 # The settings live in ~/.var/app/io.github.ramazankara.nightjar/config/nightjar, apart from a
 # native install's ~/.config/nightjar.
 id: io.github.ramazankara.nightjar
+default-branch: stable
 runtime: org.freedesktop.Platform
 # build-bundle.sh, check-bundle.sh and tools/hw/nuc-gamescope/flatpak.sh read the branch from here.
 runtime-version: '25.08'
@@ -25,6 +26,14 @@ finish-args:
   - --device=all
   # SDL3 keeps the screen on during a stream.
   - --talk-name=org.freedesktop.ScreenSaver
+  # Saved file transfers from hosts write to the user's Downloads folder.
+  - --filesystem=xdg-download
+  # The system bus names Nightjar calls (power.rs tests that each is here): logind for the
+  # power menu, NetworkManager for the link speed, Wi-Fi and roaming, RealtimeKit for stream
+  # thread priority when the Realtime portal can't. Without them the sandbox has no system bus.
+  - --system-talk-name=org.freedesktop.login1
+  - --system-talk-name=org.freedesktop.NetworkManager
+  - --system-talk-name=org.freedesktop.RealtimeKit1
   # Vulkan layer extensions (org.freedesktop.Platform.VulkanLayer.gamescope, whose WSI layer
   # offers gamescope's HDR swapchains in Steam's Game Mode) mount in /usr/lib/extensions/vulkan;
   # the Vulkan loader finds their manifests through XDG_DATA_DIRS.
@@ -32,6 +41,10 @@ finish-args:
   # That layer talks to gamescope over its own Wayland socket (GAMESCOPE_WAYLAND_DISPLAY, in
   # XDG_RUNTIME_DIR), which --socket=wayland does not share; Flathub's Lutris grants it the same way.
   - --filesystem=xdg-run/gamescope-0:ro
+  # A VA driver name or path set on the host names drivers the sandbox does not have, and libva
+  # would then find none; the runtime's own lookup is right (as Flathub's Moonlight).
+  - --unset-env=LIBVA_DRIVER_NAME
+  - --unset-env=LIBVA_DRIVERS_PATH
 modules:
   - name: nightjar
     buildsystem: simple

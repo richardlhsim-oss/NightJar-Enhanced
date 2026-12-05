@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
+import android.text.TextUtils;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,7 +19,7 @@ import com.limelight.R;
 
 /**
  * Connecting, launching and a failed connection, in one window of its own over the stream's still empty surface: the
- * cover in its ambient, the moon's orbit, one word. It goes away (the window is removed, as the spinner's was) the moment
+ * cover in its ambient, one thin ring turning around it, one word. It goes away (the window is removed, as the spinner's was) the moment
  * the connection stands, so it adds nothing to the stream; nothing waits for it.
  */
 public final class ConnectingScreen {
@@ -47,7 +48,7 @@ public final class ConnectingScreen {
     private final Dialog dialog;
     private final String title;
     private final BackdropView backdrop;
-    private final OrbitView orbit;
+    private final ConnectingRing ring;
     private final ImageView coverImage;
     private final NoArtTile coverTile;
     private final View coverCard;
@@ -56,8 +57,13 @@ public final class ConnectingScreen {
     private final View cancel;
     private final View stage;
     private final View panel;
+    private Runnable onMenu;
     private boolean failed;
     private volatile boolean dismissed;
+
+    public void setOnMenuListener(Runnable onMenu) {
+        this.onMenu = onMenu;
+    }
 
     private ConnectingScreen(Activity activity, String title, String pc, Runnable onCancel) {
         this.activity = activity;
@@ -80,7 +86,7 @@ public final class ConnectingScreen {
         }
         GlassHost host = dialog.findViewById(R.id.conn_host);
         backdrop = dialog.findViewById(R.id.conn_backdrop);
-        orbit = dialog.findViewById(R.id.conn_orbit);
+        ring = dialog.findViewById(R.id.conn_ring);
         coverCard = dialog.findViewById(R.id.conn_cover);
         coverImage = dialog.findViewById(R.id.conn_cover_image);
         coverTile = dialog.findViewById(R.id.conn_cover_tile);
@@ -108,11 +114,43 @@ public final class ConnectingScreen {
         dialog.setOnCancelListener(ignored -> onCancel.run());
         cancel.setOnClickListener(v -> dialog.cancel());
         DpadEchoFilter echoes = new DpadEchoFilter();
+        boolean[] touchShowArmed = {false};
         dialog.setOnKeyListener((target, key, event) -> {
             if (echoes.drop(event)) return true;
-            if (!event.hasNoModifiers() || (key != KeyEvent.KEYCODE_BUTTON_B && key != KeyEvent.KEYCODE_ESCAPE)) return false;
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) dialog.onBackPressed();
-            return true;
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                InputSource source = InputSource.of(event);
+                if (source != null) InputSource.remember(source);
+            }
+            if (!event.hasNoModifiers()) return false;
+            if (key == KeyEvent.KEYCODE_BUTTON_B || key == KeyEvent.KEYCODE_ESCAPE) {
+                touchShowArmed[0] = false;
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) dialog.onBackPressed();
+                return true;
+            }
+            if (onMenu != null && (key == KeyEvent.KEYCODE_BUTTON_MODE || key == KeyEvent.KEYCODE_MENU)) {
+                touchShowArmed[0] = false;
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onMenu.run();
+                return true;
+            }
+            if (!failed && (key == KeyEvent.KEYCODE_BUTTON_A || key == KeyEvent.KEYCODE_DPAD_CENTER
+                    || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                View show = dialog.findViewById(R.id.conn_show_screen);
+                if (event.getAction() == KeyEvent.ACTION_DOWN && dialog.getCurrentFocus() == null
+                        && show != null && show.getVisibility() == View.VISIBLE && show.isEnabled()) {
+                    touchShowArmed[0] = true;
+                    show.requestFocus();
+                    return true;
+                }
+                if (touchShowArmed[0] && event.getAction() == KeyEvent.ACTION_UP) {
+                    touchShowArmed[0] = false;
+                    if (!event.isCanceled() && show != null
+                            && show.getVisibility() == View.VISIBLE && show.isEnabled()) {
+                        show.performClick();
+                    }
+                    return true;
+                }
+            }
+            return false;
         });
         host.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l == or - ol && b - t == ob - ot) return;
@@ -130,7 +168,7 @@ public final class ConnectingScreen {
         screen.word.setText(word);
         screen.setDetail(detail);
         screen.dialog.show();
-        screen.orbit.setMoving(true);
+        screen.ring.setMoving(true);
         screen.focusCancelSoon();
         return screen;
     }
@@ -140,7 +178,8 @@ public final class ConnectingScreen {
         cancel.setFocusable(false);
         cancel.postDelayed(() -> {
             cancel.setFocusable(true);
-            if (!dismissed) focusFirst(cancel);
+            // A launch curtain's Show PC screen keeps the keys once it is offered.
+            if (!dismissed && dialog.findViewById(R.id.conn_show_screen).getVisibility() != View.VISIBLE) focusFirst(cancel);
         }, CANCEL_FOCUS_MS);
     }
 
@@ -189,8 +228,8 @@ public final class ConnectingScreen {
         return dialog;
     }
 
-    public boolean isOrbitMoving() {
-        return orbit.isTurning();
+    public boolean isRingTurning() {
+        return ring.isTurning();
     }
 
     /** The stream's settings in a line, {@code 1920 × 1080, 60 FPS, 20 Mbps}. */
@@ -227,21 +266,54 @@ public final class ConnectingScreen {
         });
     }
 
+    /**
+     * The launch curtain over the running stream ({@link LaunchCurtainController}), on the main thread: the stage word
+     * (null keeps the word shown), the card while a launcher or Windows wants the player (null for none) with the
+     * waiting window's title, and Show PC screen while {@code onShowScreen} is not null. Cancel stays as it is.
+     */
+    public void showCurtain(String stageWord, CharSequence attention, CharSequence windowTitle, Runnable onShowScreen) {
+        if (dismissed || failed) return;
+        if (stageWord != null && !TextUtils.equals(word.getText(), stageWord)) setStage(stageWord);
+        View card = dialog.findViewById(R.id.conn_attention);
+        boolean newCard = attention != null && card.getVisibility() != View.VISIBLE;
+        card.setVisibility(attention == null ? View.GONE : View.VISIBLE);
+        if (attention != null) {
+            // The host's heartbeat repeats a state: unchanged words are not set again, so TalkBack says them once.
+            setIfChanged(dialog.findViewById(R.id.conn_attention_line), attention);
+            TextView titleView = dialog.findViewById(R.id.conn_attention_title);
+            setIfChanged(titleView, windowTitle);
+            titleView.setVisibility(windowTitle == null || windowTitle.length() == 0 ? View.GONE : View.VISIBLE);
+        }
+        View show = dialog.findViewById(R.id.conn_show_screen);
+        boolean newButton = onShowScreen != null && show.getVisibility() != View.VISIBLE;
+        show.setVisibility(onShowScreen == null ? View.GONE : View.VISIBLE);
+        show.setOnClickListener(onShowScreen == null ? null : v -> onShowScreen.run());
+        // Keys, OK and A land on Show PC screen as soon as it is offered, and again when a card asks the player to
+        // act; Back and B still cancel.
+        if ((newCard || newButton) && onShowScreen != null) focusFirst(show);
+    }
+
+    private static void setIfChanged(TextView view, CharSequence text) {
+        CharSequence now = text == null ? "" : text;
+        if (!TextUtils.equals(view.getText(), now)) view.setText(now);
+    }
+
     public void dismiss() {
         dismissed = true;
         activity.runOnUiThread(() -> {
-            orbit.setMoving(false);
+            ring.setMoving(false);
             if (dialog.isShowing()) dialog.dismiss();
         });
     }
 
-    /** The cover moves up and the error's panel comes in below it. The orbit stops: nothing is under way now. */
+    /** The cover moves up and the error's panel comes in below it. The ring goes: nothing is under way now. */
     private void fail(CharSequence heading, CharSequence message, Failure actions) {
         failed = true;
-        orbit.setMoving(false);
-        orbit.setBare(true);
+        ring.setMoving(false);
+        ring.setBare(true);
         stage.setVisibility(View.GONE);
         cancel.setVisibility(View.GONE);
+        dialog.findViewById(R.id.conn_show_screen).setVisibility(View.GONE);
         panel.setVisibility(View.VISIBLE);
         ((TextView) dialog.findViewById(R.id.conn_error_title)).setText(heading);
         TextView what = dialog.findViewById(R.id.conn_error_what);
@@ -275,10 +347,16 @@ public final class ConnectingScreen {
             working.setVisibility(View.VISIBLE);
             result.setVisibility(View.GONE);
             new Thread(() -> {
-                CharSequence words = actions.testNetwork();
+                CharSequence words;
+                try {
+                    words = actions.testNetwork();
+                } catch (RuntimeException e) {
+                    words = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                }
+                CharSequence shown = words;
                 activity.runOnUiThread(() -> {
                     working.setVisibility(View.GONE);
-                    result.setText(words);
+                    result.setText(shown);
                     result.setVisibility(View.VISIBLE);
                 });
             }, "Network test").start();
@@ -305,22 +383,23 @@ public final class ConnectingScreen {
         if (width == 0 || height == 0) return;
         boolean wide = width > height;
         float density = host.getResources().getDisplayMetrics().density;
-        int orbitSize;
+        int ringSize;
         int coverHeight;
         if (wide) {
-            orbitSize = Math.round(height * (failed ? 0.72f : 0.82f));
-            coverHeight = Math.round(orbitSize * (failed ? 0.96f : 0.68f));
+            ringSize = Math.round(height * (failed ? 0.72f : 0.82f));
+            coverHeight = Math.round(ringSize * (failed ? 0.96f : 0.68f));
         } else if (failed) {
             coverHeight = Math.round(Math.min(width * 0.55f, height * 0.27f));
-            orbitSize = Math.round(coverHeight * 1.1f);
+            ringSize = Math.round(coverHeight * 1.1f);
         } else {
-            orbitSize = Math.round(Math.min(width * 0.92f, height * 0.5f));
-            coverHeight = Math.round(orbitSize * 0.8f);
+            ringSize = Math.round(Math.min(width * 0.92f, height * 0.5f));
+            // The cover's corners keep clear of the ring.
+            coverHeight = Math.round(ringSize * 0.72f);
         }
-        ViewGroup.LayoutParams o = orbit.getLayoutParams();
-        o.width = orbitSize;
-        o.height = orbitSize;
-        orbit.setLayoutParams(o);
+        ViewGroup.LayoutParams o = ring.getLayoutParams();
+        o.width = ringSize;
+        o.height = ringSize;
+        ring.setLayoutParams(o);
         View frame = dialog.findViewById(R.id.console_cover_frame);
         ViewGroup.LayoutParams f = frame.getLayoutParams();
         f.height = coverHeight;

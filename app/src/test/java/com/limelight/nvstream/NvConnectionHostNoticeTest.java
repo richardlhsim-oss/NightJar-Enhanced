@@ -36,6 +36,8 @@ public class NvConnectionHostNoticeTest {
     private static NvConnection lastConnection;
     // What the stream's configuration says about packed 4:4:4 (Game's per-session choice).
     private static boolean sessionPacked;
+    // Whether Sharper colored text is Automatic for the stream (GameConnection sets it with packed).
+    private static boolean sessionSharpColor;
     // What the launch told the renderer about the PC's packed modes, null when it said nothing.
     private static Integer hostPackedModesSeen;
     // The HDR format the renderer picks, and the formats its capabilities were asked for.
@@ -43,6 +45,9 @@ public class NvConnectionHostNoticeTest {
     private static final List<Integer> capabilityFormats = Collections.synchronizedList(new ArrayList<>());
     private static final List<Integer> capabilityHdrFormats = Collections.synchronizedList(new ArrayList<>());
     private static final int RFI_FROM_THE_FAKE = MoonBridge.CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+    // The packed modes the fake device verified, and each failed stage with its error code.
+    private static int devicePackedModes = 0b1111;
+    private static final List<String> failedStages = Collections.synchronizedList(new ArrayList<>());
 
     private static int negotiatedFormats() {
         ConnectionContext context = ReflectionHelpers.getField(lastConnection, "context");
@@ -69,22 +74,29 @@ public class NvConnectionHostNoticeTest {
                 new ComputerDetails.AddressTuple("192.0.2.1", 47989), 47984, "device",
                 new StreamConfiguration.Builder().setApp(app).setResolution(1280, 720).setRefreshRate(60)
                         .setVirtualDisplay(virtualDisplay, 100)
-                        .setSupportedVideoFormats(formats).setSdr10Bit(sdr10).setPacked444(sessionPacked).build(),
+                        .setSupportedVideoFormats(formats).setSdr10Bit(sdr10).setPacked444(sessionPacked)
+                        .setSharpColor(sessionSharpColor, false).build(),
                 crypto(), null);
         List<String> messages = Collections.synchronizedList(new ArrayList<>());
         NvConnectionListener listener = (NvConnectionListener) Proxy.newProxyInstance(
                 NvConnectionListener.class.getClassLoader(), new Class<?>[] {NvConnectionListener.class},
                 (proxy, method, args) -> {
                     if (method.getName().equals("displayTransientMessage")) messages.add((String) args[0]);
+                    if (method.getName().equals("stageFailed")) failedStages.add(args[0] + ":" + args[2]);
                     return null;
                 });
+        failedStages.clear();
         lastConnection = connection;
         hostPackedModesSeen = null;
         capabilityFormats.clear();
         capabilityHdrFormats.clear();
         connection.start(null, new VideoDecoderRenderer() {
             @Override public void setHostPacked444Modes(int modes) { hostPackedModesSeen = modes; }
-            @Override public int pickHdrFormat(int hostHdrFormats, int videoFormats, boolean packed444) {
+            @Override public int preparePacked444Modes(int formats, int width, int height, int fps) {
+                return devicePackedModes;
+            }
+            @Override public int pickHdrFormat(int hostHdrFormats, int videoFormats, boolean packed444,
+                                               boolean frameWarpListed) {
                 return pickedHdrFormat;
             }
             @Override public int videoFormatsForHdrFormat(int hdrFormat, int videoFormats) {
@@ -193,7 +205,8 @@ public class NvConnectionHostNoticeTest {
         assertEquals(Collections.singletonList(hdrUnavailable), stream(eightBit, false, offered, false));
         List<String> packed = stream(SUNSHINE, false, offered, false, reason);
         assertEquals(1, packed.size());
-        assertTrue(packed.get(0), packed.get(0).contains(reason));
+        // The reason stays in the log; the notice is Sharper colored text's own, translated.
+        assertEquals(RuntimeEnvironment.getApplication().getString(R.string.sharp_color_hdr_dropped), packed.get(0));
         // ...each is said once, not on every stream...
         assertEquals(Collections.emptyList(), stream(SUNSHINE, false, offered, false, reason));
         assertEquals(Collections.emptyList(), stream(eightBit, false, offered, false));
@@ -218,7 +231,7 @@ public class NvConnectionHostNoticeTest {
         // The handshake fell back to 8-bit packed: named once, not on every stream.
         NvConnection.noticePackedAfterStart(app, uuid, listener, true, null, reason);
         assertEquals(1, messages.size());
-        assertTrue(messages.get(0), messages.get(0).contains(reason));
+        assertEquals(RuntimeEnvironment.getApplication().getString(R.string.sharp_color_hdr_dropped), messages.get(0));
         NvConnection.noticePackedAfterStart(app, uuid, listener, true, null, reason);
         assertEquals(1, messages.size());
         // A stream that never asked for HDR says nothing; the launch's own reason is not said twice.
@@ -397,6 +410,7 @@ public class NvConnectionHostNoticeTest {
             NvConnectionHapticsFlagTest.CapturingBridge.startResult = -1;
             NvConnectionHapticsFlagTest.CapturingBridge.hostPacked444Modes = -1;
             com.limelight.computers.HostPackedModes.store(app, uuid, 0);
+            com.limelight.computers.HostPackedModes.clearRefusals(app);
         }
 
         // A started stream without a DESCRIBE mask (the C engine says -1) keeps what was known.
@@ -408,6 +422,111 @@ public class NvConnectionHostNoticeTest {
         assertEquals(-1, com.limelight.computers.HostPackedModes.cached(app, "remember-host"));
     }
 
+    private static boolean launchedOrResumed() {
+        List<String> requests = NvConnectionRecoveryTest.FakeHost.requests;
+        return requests.contains("launch") || requests.contains("resume");
+    }
+
+    private static ConnectionContext lastContext() {
+        return ReflectionHelpers.getField(lastConnection, "context");
+    }
+
+    // Nightjar #88: full chroma that cannot run was found out only after the game was launched. Sharper
+    // colored text now decides before the launch (SharpColor): a start that cannot have packed full chroma
+    // starts without it, said once per PC, and a refusal in the handshake is remembered for the next start.
+    // The decision is nightjar-core's (sharp_color_contract.json); this holds what the start asks it and
+    // what it does with each answer.
+    @Test
+    public void fullChromaThatCannotRunStartsWithoutItBeforeAnythingIsLaunched() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        String uuid = "3c0e9b6e-6d8b-4a43-9c2e-5f1d1a2b3c4d";
+        String none = SUNSHINE.replace("</root>", "<Packed444Modes>0</Packed444Modes></root>");
+        int offered = MoonBridge.VIDEO_FORMAT_H264 | MoonBridge.VIDEO_FORMAT_H265;
+        String pcNotice = app.getString(R.string.sharp_color_unavailable_pc);
+        String deviceNotice = app.getString(R.string.sharp_color_unavailable_device);
+        try {
+            sessionPacked = true;
+            sessionSharpColor = true;
+            // A PC that says it has no packed mode starts without it: nothing ends, and the player hears why.
+            NvConnectionHapticsFlagTest.CapturingBridge.startResult = 0;
+            List<String> messages = stream(none, false, offered, false);
+            lastConnection.stop();
+            assertTrue(launchedOrResumed());
+            assertTrue(failedStages.isEmpty());
+            assertFalse(lastContext().streamConfig.isPacked444());
+            assertTrue(messages.contains(pcNotice));
+            // Once per PC.
+            assertFalse(stream(none, false, offered, false).contains(pcNotice));
+            lastConnection.stop();
+
+            // A PC that does not say is asked once this device verified its modes, and its refusal in the
+            // handshake is remembered...
+            NvConnectionHapticsFlagTest.CapturingBridge.startResult = MoonBridge.CLIENT_ERROR_PACKED_444_REFUSED;
+            stream(SUNSHINE, false, offered, false);
+            assertTrue(launchedOrResumed());
+            assertTrue(lastContext().streamConfig.isPacked444());
+            assertTrue(com.limelight.computers.HostPackedModes.refused(app, uuid));
+            // ...so the next start does not ask for it only to be refused again.
+            NvConnectionHapticsFlagTest.CapturingBridge.startResult = 0;
+            messages = stream(SUNSHINE, false, offered, false);
+            lastConnection.stop();
+            assertTrue(launchedOrResumed());
+            assertTrue(failedStages.isEmpty());
+            assertFalse(lastContext().streamConfig.isPacked444());
+            // The stream that had it re-armed the notice.
+            assertTrue(messages.contains(pcNotice));
+
+            // Switching the setting asks the PC again, and a stream that starts with it ends the memory.
+            com.limelight.computers.HostPackedModes.clearRefusals(app);
+            NvConnectionHapticsFlagTest.CapturingBridge.startResult = 0;
+            NvConnectionHapticsFlagTest.CapturingBridge.hostPacked444Modes = 0b0011;
+            stream(SUNSHINE, false, offered, false);
+            lastConnection.stop();
+            assertTrue(launchedOrResumed());
+            assertTrue(failedStages.isEmpty());
+            assertTrue(lastContext().streamConfig.isPacked444());
+            assertFalse(com.limelight.computers.HostPackedModes.refused(app, uuid));
+
+            // A device that verified no mode starts without it too, and says it is this device.
+            devicePackedModes = 0;
+            messages = stream(SUNSHINE, false, offered, false);
+            lastConnection.stop();
+            assertTrue(launchedOrResumed());
+            assertTrue(failedStages.isEmpty());
+            assertFalse(lastContext().streamConfig.isPacked444());
+            assertTrue(messages.contains(deviceNotice));
+
+            // With the setting off nothing is asked.
+            sessionPacked = false;
+            sessionSharpColor = false;
+            com.limelight.nvstream.jni.NightjarJni.forceUnavailableForTest(new AssertionError("asked"));
+            try {
+                stream(none, false, offered, false);
+                lastConnection.stop();
+                assertTrue(launchedOrResumed());
+            } finally {
+                com.limelight.nvstream.jni.NightjarJni.forceUnavailableForTest(null);
+            }
+        } finally {
+            sessionPacked = false;
+            sessionSharpColor = false;
+            devicePackedModes = 0b1111;
+            NvConnectionHapticsFlagTest.CapturingBridge.startResult = -1;
+            NvConnectionHapticsFlagTest.CapturingBridge.hostPacked444Modes = -1;
+            com.limelight.computers.HostPackedModes.store(app, uuid, 0);
+            com.limelight.computers.HostPackedModes.clearRefusals(app);
+        }
+    }
+
+    // A start that fails without naming a failed stage left the connecting screen up for good.
+    @Test
+    public void aStartThatFailsWithoutAFailedStageStillTellsTheListener() throws Exception {
+        NvConnectionHapticsFlagTest.CapturingBridge.startResult = -1;
+        stream(SUNSHINE, false);
+        assertTrue(launchedOrResumed());
+        assertEquals(Collections.singletonList("Game:-1"), failedStages);
+    }
+
     @Test
     public void theStreamOnlyTrustsPyroWaveBitsFromHostsThatShowPyroWave() throws Exception {
         stream(SUNSHINE.replace("<ServerCodecModeSupport>197377", "<ServerCodecModeSupport>" + (197377 | 0x07800000)), false);
@@ -417,5 +536,71 @@ public class NvConnectionHostNoticeTest {
         assertEquals(126026497, NvConnectionHapticsFlagTest.CapturingBridge.serverCodecModeSupport);
         assertEquals(com.limelight.nvstream.http.HostCapabilities.NATIVE_PYROWAVE_RECORDS,
                 NvConnectionHapticsFlagTest.CapturingBridge.hostFeatures);
+    }
+
+    private static Object frameWarpField(String name) {
+        return ReflectionHelpers.getStaticField(MoonBridge.class, name);
+    }
+
+    // A PC whose streaming app has an older Frame Warp than this Nightjar's (FrameWarpVersion without
+    // FrameWarpProtocol): with the setting on, the stream does not ask for it, the user is told why each stream, and
+    // the overlay names the update. A PC without Frame Warp, or the setting off, says nothing.
+    @Test
+    public void anOldFrameWarpPcIsNotAskedAndTheUserIsToldToUpdate() throws Exception {
+        String update = RuntimeEnvironment.getApplication().getString(R.string.frame_warp_update_host);
+        String oldWarp = SUNSHINE.replace("</root>", "<FrameWarpVersion>1</FrameWarpVersion></root>");
+        String currentWarp = SUNSHINE.replace("</root>",
+                "<FrameWarpVersion>2</FrameWarpVersion><FrameWarpProtocol>2</FrameWarpProtocol></root>");
+        float[] numbers = new float[MoonBridge.FRAME_WARP_STATUS_NUMBERS];
+        android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(
+                RuntimeEnvironment.getApplication());
+        try {
+            assertTrue(prefs.edit().putBoolean("checkbox_frame_warp", true).commit());
+            assertEquals(Collections.singletonList(update), stream(oldWarp, false));
+            assertEquals(Boolean.FALSE, frameWarpField("frameWarpRequested"));
+            assertEquals(MoonBridge.FRAME_WARP_UPDATE_HOST, MoonBridge.frameWarpStatus(numbers));
+            assertEquals("told again on the next stream", Collections.singletonList(update), stream(oldWarp, false));
+            // A PC without Frame Warp is no PC to update, and a current one is asked
+            assertEquals(Collections.emptyList(), stream(SUNSHINE, false));
+            assertEquals(Boolean.FALSE, frameWarpField("frameWarpRequested"));
+            assertEquals(MoonBridge.FRAME_WARP_NOT_OFFERED, MoonBridge.frameWarpStatus(numbers));
+            assertEquals(Collections.emptyList(), stream(currentWarp, false));
+            assertEquals(Boolean.TRUE, frameWarpField("frameWarpRequested"));
+            assertEquals(Boolean.FALSE, frameWarpField("frameWarpHostTooOld"));
+            // With the setting off, nothing is asked or said
+            assertTrue(prefs.edit().putBoolean("checkbox_frame_warp", false).commit());
+            assertEquals(Collections.emptyList(), stream(oldWarp, false));
+            assertEquals(Boolean.FALSE, frameWarpField("frameWarpRequested"));
+            assertEquals(MoonBridge.FRAME_WARP_OFF, MoonBridge.frameWarpStatus(numbers));
+        } finally {
+            prefs.edit().remove("checkbox_frame_warp").commit();
+            MoonBridge.requestFrameWarp(false, false, false);
+        }
+    }
+
+    @Test
+    public void tenBitSdrGivingWayToPackedDoesNotEmitSdr10NotAccepted() throws Exception {
+        Application app = RuntimeEnvironment.getApplication();
+        String packedPrecedence = app.getString(R.string.stream_sdr10_unavailable,
+                app.getString(R.string.stream_sdr10_reason_packed));
+        String notAccepted = app.getString(R.string.startup_sdr10_not_accepted);
+        int offered = MoonBridge.VIDEO_FORMAT_H264 | MoonBridge.VIDEO_FORMAT_H265
+                | MoonBridge.VIDEO_FORMAT_H265_MAIN10;
+        String withPacked = SUNSHINE.replace("</root>", "<Packed444Modes>1</Packed444Modes></root>");
+        try {
+            sessionPacked = true;
+            sessionSharpColor = true;
+            List<String> first = stream(withPacked, false, offered, true);
+            assertEquals(Collections.singletonList(packedPrecedence), first);
+            assertFalse(first.contains(notAccepted));
+            assertTrue(lastContext().streamConfig.isPacked444());
+            assertFalse(lastContext().streamConfig.isSdr10Bit());
+            assertFalse(NvConnectionRecoveryTest.FakeHost.lastHdr);
+            // Notice latch stays claimed (not reset by a spurious sdr10_not_accepted).
+            assertEquals(Collections.emptyList(), stream(withPacked, false, offered, true));
+        } finally {
+            sessionPacked = false;
+            sessionSharpColor = false;
+        }
     }
 }

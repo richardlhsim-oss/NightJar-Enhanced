@@ -46,9 +46,10 @@ public class GameHostExitConfirmTest {
             dialog.show();
             Button action = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
             String name = activity.getString(confirm[0]);
-            assertEquals(name + ": red fill, not the moon", R.drawable.dialog_button_danger,
+            assertEquals(name + ": soft-danger capsule, not the moon", R.drawable.dialog_button_danger,
                     Shadows.shadowOf(action.getBackground()).getCreatedFromResId());
-            assertEquals(name + ": the light label on the red", ContextCompat.getColor(activity, R.color.nj_color_on_danger_fill),
+            assertEquals(name + ": outlined soft-danger label ink",
+                    com.google.android.material.color.MaterialColors.getColor(action, R.attr.nightjarDangerText, 0),
                     action.getCurrentTextColor());
             assertFalse(name + ": a pad starts on Cancel", action.isFocusedByDefault());
             assertTrue(dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isFocusedByDefault());

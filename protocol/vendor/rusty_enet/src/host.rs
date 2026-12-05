@@ -11,8 +11,8 @@ use crate::{
     enet_host_check_events, enet_host_compress, enet_host_connect, enet_host_create,
     enet_host_destroy, enet_host_flush, enet_host_service,
     error::{BadParameter, HostNewError, NoAvailablePeers},
-    time_since_epoch, Compressor, ENetEvent, ENetHost, ENetPeer, Event, Packet, Peer, PeerID,
-    PeerState, Socket, ENET_EVENT_TYPE_CONNECT, ENET_EVENT_TYPE_DISCONNECT,
+    enet_time_get, monotonic_time, Compressor, ENetEvent, ENetHost, ENetPeer, Event, Packet,
+    Peer, PeerID, PeerState, Socket, ENET_EVENT_TYPE_CONNECT, ENET_EVENT_TYPE_DISCONNECT,
     ENET_EVENT_TYPE_RECEIVE,
 };
 
@@ -39,10 +39,18 @@ pub struct HostSettings {
     /// checksum.
     pub checksum: Option<Box<dyn Fn(&[&[u8]]) -> u32>>,
     /// A custom time function to use, or [`None`] to use the default one. Should return an
-    /// an accurate, incrementally increasing [`Duration`]. Defaults to [`time_since_epoch`].
+    /// an accurate, incrementally increasing [`Duration`]. Defaults to [`monotonic_time`].
     pub time: Box<dyn Fn() -> Duration>,
     /// Seed the host with a specific random seed, or set to [`None`] to use a random seed.
     pub seed: Option<u32>,
+    /// Nightjar: round up smoothed RTT and variance divisions like `moonlight-common-c`'s ENet
+    /// fork so low-latency links converge instead of stalling on integer truncation. Off by
+    /// default (stock ENet).
+    pub round_up_srtt: bool,
+    /// Nightjar: skip the check that incoming datagrams come from the peer's expected address,
+    /// allowing multi-homed hosts to answer from another address (off by default, preserving
+    /// stock ENet strict peer-address matching).
+    pub lenient_peer_address: bool,
 }
 
 impl Default for HostSettings {
@@ -54,8 +62,10 @@ impl Default for HostSettings {
             outgoing_bandwidth_limit: None,
             compressor: None,
             checksum: None,
-            time: Box::new(time_since_epoch),
+            time: Box::new(monotonic_time),
             seed: None,
+            round_up_srtt: false,
+            lenient_peer_address: false,
         }
     }
 }
@@ -121,6 +131,8 @@ impl<S: Socket> Host<S> {
                 settings.outgoing_bandwidth_limit.unwrap_or(0),
                 settings.time,
                 settings.seed,
+                settings.round_up_srtt,
+                settings.lenient_peer_address,
             )
             .map_err(|err| HostNewError::FailedToInitializeSocket(err))?;
             let mut peers = Vec::new();
@@ -160,6 +172,21 @@ impl<S: Socket> Host<S> {
                 Err(NoAvailablePeers)
             }
         }
+    }
+
+    /// How long until `peer` next needs a [`Host::service`] call: its oldest resend or its next
+    /// ping (see `Peer::next_service_time`). Never zero, so a caller that sleeps for it does not
+    /// spin when ENet has work it cannot yet do (a throttled send). `None` when nothing is pending
+    /// or the peer is unknown.
+    #[must_use]
+    pub fn next_service_in(&self, peer: PeerID) -> Option<Duration> {
+        let deadline = self.get_peer(peer)?.next_service_time()?;
+        // SAFETY: the host is live for as long as `self` is.
+        let now = unsafe { enet_time_get(self.host) };
+        let remaining = deadline.wrapping_sub(now);
+        // ENet's own convention: a difference of a day or more is a time already past.
+        let remaining = if remaining >= 86_400_000 { 0 } else { remaining };
+        Some(Duration::from_millis(u64::from(remaining.max(1))))
     }
 
     /// Checks for any queued events on the host and dispatches one if available.

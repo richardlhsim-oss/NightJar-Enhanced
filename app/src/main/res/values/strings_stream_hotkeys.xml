@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="stream_hotkeys_title">Stream hotkeys</string>
-    <string name="stream_hotkeys_summary">Nightjar\'s own key combinations in a stream.</string>
+    <string name="stream_hotkeys_summary">Local Nightjar shortcuts during a stream (such as opening Control Center). Change any shortcut that conflicts with a game.</string>
     <string name="stream_hotkey_change">Change</string>
     <string name="stream_hotkey_off">Off</string>
     <string name="stream_hotkey_reset">Reset</string>
@@ -22,8 +22,10 @@
     <string name="stream_hotkey_action_quit">Disconnect</string>
     <string name="stream_hotkey_action_capture">Release or capture input</string>
     <string name="stream_hotkey_action_overlay">Performance overlay</string>
-    <string name="stream_hotkey_action_stream_menu">Stream menu</string>
+    <string name="stream_hotkey_action_stream_menu">Control Center</string>
     <string name="stream_hotkey_action_cursor">Show or hide the cursor</string>
+    <string name="stream_hotkey_action_mouse_mode">Switch mouse mode</string>
+    <string name="stream_hotkey_action_mouse_mode_lock">Lock or unlock the mouse mode</string>
     <string name="stream_hotkey_moved">%1$s is now %2$s</string>
     <string name="stream_hotkeys_unavailable">Stream hotkeys are unavailable: %1$s</string>
 </resources>

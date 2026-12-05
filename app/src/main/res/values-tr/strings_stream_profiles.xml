@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">Profiller</string>
     <string name="profiles_subtitle">Profil</string>
-    <string name="profiles_summary_none">Yok: yayınlar ana ayarları kullanır</string>
+    <string name="profiles_summary_none">Yok (ana ayarlar kullanılıyor)</string>
     <string name="profiles_summary_in_use">Kullanılan: %1$s</string>
     <string name="profiles_summary_auto">Yayın başlarken ağa göre seçilir</string>
     <string name="profiles_section_list">Profilleriniz</string>
@@ -61,13 +61,13 @@
     <string name="profiles_location_continue">Devam</string>
     <string name="profiles_location_denied">Konum erişimi yok: her Wi-Fi diğer Wi-Fi sayılır. Daha sonra Android’in uygulama ayarlarından izin verebilirsiniz.</string>
     <string name="profiles_wifi_unreadable">Wi-Fi adı okunamıyor. Bu cihazın Wi-Fi’a bağlı ve konumun açık olduğunu kontrol edin veya adı yazın.</string>
-    <string name="profiles_order">Yayın başlarken her değer, onu ayarlayan ilk kaynaktan alınır: bu oyun, bu bilgisayar, profil ve son olarak ana ayarlar. Mobil veride bit hızı ardından “Mobil veride bit hızı” ile sınırlanır. Değişiklikler hiçbir zaman zaten çalışan bir yayına uygulanmaz.</string>
+    <string name="profiles_order">Ayarlar şu sırayla uygulanır: oyun, bilgisayar, profil ve ardından ana ayarlar. Mobil veride bit hızını Mobil veri bit hızı sınırı kısıtlar. Değişiklikler sonraki yayında geçerli olur.</string>
     <string name="profiles_order_no_mobile">Yayın başlarken her değer, onu ayarlayan ilk kaynaktan alınır: bu oyun, bu bilgisayar, profil ve son olarak ana ayarlar. Değişiklikler hiçbir zaman zaten çalışan bir yayına uygulanmaz.</string>
     <string name="profiles_privacy">Ev Wi-Fi adları bu cihazda kalır; hiçbir zaman gönderilmez veya günlüğe kaydedilmez.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Mobil veride bit hızı</string>
-    <string name="summary_mobile_bitrate">Yayın mobil veride veya Android’in sınırlı olarak işaretlediği bir Wi-Fi’da (ör. telefonun hotspot’u) başladığında bit hızını sınırlar. Her profil, bilgisayar ve oyun değerini de sınırlar. Kapalı, diğer ağlardaki ile aynı bit hızını kullanır.</string>
+    <string name="title_mobile_bitrate">Mobil veri bit hızı sınırı</string>
+    <string name="summary_mobile_bitrate">Veri tasarrufu için mobil veride veya tarifeli erişim noktalarında kullanılan en yüksek bit hızı. Kapalı, tüm ağlarda normal bit hızınızı kullanır.</string>
     <string name="mobile_bitrate_off">Kapalı</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -97,7 +97,7 @@
     <string name="layers_from_pc">bu bilgisayar için ayarlandı</string>
     <string name="layers_from_game">bu oyun için ayarlandı</string>
     <string name="layers_from_mobile_limit">mobil veri sınırı</string>
-    <string name="layers_pacing_vrr">Uyarlanabilir yenileme açık olduğundan yayın En düşük gecikme modunu kullanır.</string>
+    <string name="layers_pacing_vrr">Değişken yenileme hızı açık olduğundan yayın “En düşük gecikme” modunu kullanır.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Ayarlar: %1$s</string>
@@ -119,7 +119,14 @@
     <string name="game_preset_smoothness">Akıcılık</string>
     <string name="game_preset_smoothness_summary">Kareleri geciktirip gecikmeyi artıran en akıcı kare hızlandırmayı ayarlar ve bu oyun için uyarlanabilir yenilemeyi kapatır. Bit hızı değişmez.</string>
     <string name="game_preset_quality">Kalite</string>
-    <string name="game_preset_quality_summary" formatted="false">Bit hızını bilgisayarın değerinin (bilgisayarda yoksa ana ayarların) %150’sine ayarlar; üst sınır ana bilgisayar sınırıdır. Kare hızlandırma ve uyarlanabilir yenileme değişmez; zayıf bağlantıda büyüyen kareler gecikmeyi artırabilir.</string>
+    <string name="game_preset_quality_summary" formatted="false">Bit hızını bilgisayarın değerinin (bilgisayarda yoksa ana ayarların) %150’sine ayarlar; üst sınır bilgisayarın sınırıdır. Kare hızlandırma ve uyarlanabilir yenileme değişmez; zayıf bağlantıda büyüyen kareler gecikmeyi artırabilir.</string>
     <string name="game_preset_custom">Özel</string>
     <string name="game_preset_custom_summary">Aşağıda ayarladığınız kendi değerleriniz.</string>
+    <string name="profiles_screen">Bu ekranın profili</string>
+    <string name="profiles_screen_none">Bu ekran için profil yok</string>
+    <string name="profiles_screen_summary">Nightjar şu ekranda: %1$s. Orada başlatılan yayın, ağdan ve kullanılan profilden önce bu profili kullanır.</string>
+    <string name="profiles_screen_built_in">Bu cihazın ekranı</string>
+    <string name="profiles_marker_screen">%1$s için saklandı</string>
+    <string name="profiles_screen_forget">Ekranı unut</string>
+    <string name="layers_part_profile_screen">profil %1$s, bu ekran için saklandı</string>
 </resources>

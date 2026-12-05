@@ -2,10 +2,10 @@ package com.limelight.binding.video;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
-import android.os.Build;
 
 public final class UpscalingPolicy {
     public enum Mode {
+        // Ordinals index R.array.upscaling_names: a new mode goes last.
         OFF("off"), BILINEAR("bilinear"), FSR1("fsr1"), SGSR1("sgsr1");
 
         public final String value;
@@ -14,11 +14,18 @@ public final class UpscalingPolicy {
             this.value = value;
         }
 
+        /** The stored value of the Upscaling setting. The removed Temporal choice ("sgsr2") reads as SGSR. */
         public static Mode fromPreference(String value) {
+            if ("sgsr2".equals(value)) return SGSR1;
             for (Mode mode : values()) {
                 if (mode.value.equals(value)) return mode;
             }
             return OFF;
+        }
+
+        /** A mode saved by name in a PC's, game's or profile's settings; the removed Temporal choice reads as SGSR. */
+        public static Mode fromStoredName(String name) {
+            return "SGSR2".equals(name) ? SGSR1 : valueOf(name);
         }
     }
 
@@ -70,8 +77,14 @@ public final class UpscalingPolicy {
         if (frameBudgetNs != budgetNs) {
             frameBudgetNs = budgetNs;
             overBudget = new boolean[(int) Math.max(MIN_WINDOW_FRAMES, WINDOW_NS / budgetNs)];
-            ringIndex = ringFilled = ringSlow = 0;
+            resetWindow();
         }
+    }
+
+    /** Starts a new window for the updated frame rate. */
+    private void resetWindow() {
+        ringIndex = ringFilled = ringSlow = 0;
+        warmup = WARMUP_FRAMES;
     }
 
     public static Reason unavailableReason(Mode mode, int width, int height, int outputWidth,
@@ -119,7 +132,7 @@ public final class UpscalingPolicy {
                 return null;
             }
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+            if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
                 int transfer = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER);
                 if (transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG) {
                     policy.fail(Reason.HDR);
@@ -192,7 +205,9 @@ public final class UpscalingPolicy {
         // Coalesced texture frames can come from decoder bursts or a faster stream than the
         // panel. Only a full window that is mostly over budget, not routine replacement or a few
         // spikes anywhere in it, warrants fallback.
-        if (ringFilled == overBudget.length && ringSlow * 2 > overBudget.length) fail(Reason.SLOW);
+        if (ringFilled == overBudget.length && ringSlow * 2 > overBudget.length) {
+            fail(Reason.SLOW);
+        }
     }
 
     void checkStall(long elapsedNs) {

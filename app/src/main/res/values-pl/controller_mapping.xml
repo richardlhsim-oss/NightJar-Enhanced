@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Przyciski kontrolera</string>
-    <string name="controller_mapping_summary">Zmień przypisanie przycisków dla każdego modelu kontrolera</string>
+    <string name="controller_mapping_title">Mapowanie przycisków</string>
+    <string name="controller_mapping_summary">Zmień przypisanie przycisków i drążków lub typ kontrolera zgłaszany komputerowi, gdy gry pokazują błędne ikony przycisków.</string>
     <string name="controller_mapping_intro">Kliknij „Przypisz przycisk”, a potem naciśnij przycisk kontrolera, który chcesz zmienić.\nZmiany obowiązują od następnego strumienia.</string>
     <string name="controller_mapping_waiting">Podłącz kontroler, a potem kliknij „Przypisz przycisk”.</string>
     <string name="controller_mapping_unnamed">Kontroler</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Połącz jako</string>
     <string name="controller_connect_as_automatic">Automatycznie</string>
     <string name="controller_connect_as_xbox_summary">Xbox (bez czujników ruchu i touchpada)</string>
-    <string name="pc_tap_to_pair">%1$s\nKliknij, aby sparować</string>
+    <string name="controller_button_scan">Dodatkowy przycisk %1$s</string>
 </resources>

@@ -91,7 +91,7 @@ public class FocusVisibilityTest {
 
     /** Whether focusing {@code view} is visible: a different drawing, or a focus animator. */
     private static String focusProblem(View view) {
-        if (view instanceof AbsListView) return selectorProblem(((AbsListView) view).getSelector(), "list selector");
+        if (view instanceof AbsListView) return selectorProblem(((AbsListView) view).getSelector(), "list selector", surfaceOf(view));
         size(view);
         if (view.hasFocus()) view.clearFocus();
         settle(view);
@@ -110,7 +110,7 @@ public class FocusVisibilityTest {
             android.graphics.drawable.RippleDrawable ripple = (android.graphics.drawable.RippleDrawable) view.getBackground();
             for (int i = 0; i < ripple.getNumberOfLayers(); i++) {
                 if (ripple.getId(i) == android.R.id.mask) continue;
-                if (selectorProblem(ripple.getDrawable(i), "ripple content") == null) return null;
+                if (selectorProblem(ripple.getDrawable(i), "ripple content", surfaceOf(view)) == null) return null;
             }
         }
         // Scale animators do not show in view.draw: the animator itself must hold a focus state.
@@ -124,7 +124,7 @@ public class FocusVisibilityTest {
                 com.google.android.material.R.attr.colorSurface, Color.BLACK);
     }
 
-    private static String selectorProblem(Drawable selector, String what) {
+    private static String selectorProblem(Drawable selector, String what, int surface) {
         if (selector == null) return what + " is missing";
         selector = selector.getConstantState().newDrawable().mutate();
         selector.setBounds(0, 0, 200, 80);
@@ -136,7 +136,7 @@ public class FocusVisibilityTest {
         selector.jumpToCurrentState();
         Bitmap after = Bitmap.createBitmap(200, 80, Bitmap.Config.ARGB_8888);
         selector.draw(new Canvas(after));
-        return ringPixels(before, after, Color.BLACK) >= 200 ? null : what + " draws no ring with focus";
+        return ringPixels(before, after, surface) >= 200 ? null : what + " draws no ring with focus";
     }
 
     /**
@@ -206,8 +206,8 @@ public class FocusVisibilityTest {
             assertEveryStopShowsFocus(qualifier + " Settings", decor);
             AbsListView list = findList(decor);
             assertNotNull(qualifier + " Settings list", list);
-            assertTrue(qualifier + " Settings list: " + selectorProblem(list.getSelector(), "selector"),
-                    selectorProblem(list.getSelector(), "selector") == null);
+            assertTrue(qualifier + " Settings list: " + selectorProblem(list.getSelector(), "selector", surfaceOf(list)),
+                    selectorProblem(list.getSelector(), "selector", surfaceOf(list)) == null);
         }
     }
 
@@ -369,7 +369,8 @@ public class FocusVisibilityTest {
         plusIsRound();
     }
 
-    @Test @Config(qualifiers = "television")
+    // The TV canvas: a bare television qualifier is a 320x470 dp screen, which ViewportScaler draws at half size.
+    @Test @Config(qualifiers = "w960dp-h540dp-land-television")
     public void thePlusIsARoundGlassButtonThatShowsFocusOnTelevision() {
         plusIsRound();
     }

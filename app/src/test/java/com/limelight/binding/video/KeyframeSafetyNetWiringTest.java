@@ -116,8 +116,6 @@ public class KeyframeSafetyNetWiringTest {
         ShadowBuild.setModel(model);
         PreferenceConfiguration prefs = new PreferenceConfiguration();
         prefs.videoFormat = PreferenceConfiguration.FormatOption.FORCE_HEVC;
-        prefs.codecLowLatency = lowLatency;
-        prefs.disableHevcLowLatency = hevcOverrideOff;
         prefs.bitrate = 63_000;
         renderer = new MediaCodecDecoderRenderer(activity.get(), prefs, null, 0, false, false, "", null);
         ReflectionHelpers.setField(renderer, "streamFrameRateMilliHz", 60_000);
@@ -487,6 +485,8 @@ public class KeyframeSafetyNetWiringTest {
         ReflectionHelpers.setField(renderer, "adaptivePlayback", true);
         ReflectionHelpers.setField(renderer, "maxDecodeWidth", 3840);
         ReflectionHelpers.setField(renderer, "maxDecodeHeight", 2160);
+        // As configuring an adaptive decoder does: what the UI reads of it.
+        ReflectionHelpers.callInstanceMethod(renderer, "publishReconfigureLimits");
         KeyframeSafetyNet net = ReflectionHelpers.getField(renderer, "keyframeSafetyNet");
         KeyframeSafetyNet.Counts before = counts();
         submit(MoonBridge.FRAME_TYPE_IDR);

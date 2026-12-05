@@ -120,6 +120,18 @@
         <item>forcepyrowave</item>
     </string-array>
 
+    <!-- The order is HdrFormatChoice's. -->
+    <string-array name="hdr_format_names" translatable="false">
+        <item>@string/hdr_format_auto</item>
+        <item>@string/hdr_format_no_dolby_vision</item>
+        <item>@string/hdr_format_hdr10</item>
+    </string-array>
+    <string-array name="hdr_format_values" translatable="false">
+        <item>auto</item>
+        <item>no_dolby_vision</item>
+        <item>hdr10</item>
+    </string-array>
+
     <string-array name="mobile_bitrate_names" translatable="false">
         <item>@string/mobile_bitrate_off</item>
         <item>3 Mbps</item>
@@ -141,17 +153,25 @@
         <item>50000</item>
     </string-array>
 
-    <string-array name="video_frame_pacing_names">
+    <!-- Frame pacing's row: stored in frame_pacing. -->
+    <string-array name="frame_pacing_choice_names">
         <item>@string/pacing_latency</item>
         <item>@string/pacing_balanced</item>
         <item>@string/pacing_balanced_alt</item>
         <item>@string/pacing_smoothness</item>
     </string-array>
-    <string-array name="video_frame_pacing_values" translatable="false">
+    <string-array name="frame_pacing_choice_values" translatable="false">
         <item>latency</item>
         <item>balanced</item>
         <item>cap-fps</item>
         <item>smoothness</item>
+    </string-array>
+    <!-- Lower refresh rate: LowerRefreshChoice.VALUES, stored in checkbox_reduce_refresh_rate and
+         checkbox_content_rate_frame_rate. -->
+    <string-array name="lower_refresh_choice_values" translatable="false">
+        <item>off</item>
+        <item>on</item>
+        <item>matched</item>
     </string-array>
 
     <string-array name="analog_scrolling_names">
@@ -175,15 +195,5 @@
         <item>bilinear</item>
         <item>fsr1</item>
         <item>sgsr1</item>
-    </string-array>
-    <string-array name="hevc_low_latency_mode_names">
-        <item>@string/hevc_low_latency_auto</item>
-        <item>@string/hevc_low_latency_on</item>
-        <item>@string/hevc_low_latency_off</item>
-    </string-array>
-    <string-array name="hevc_low_latency_mode_values" translatable="false">
-        <item>auto</item>
-        <item>on</item>
-        <item>off</item>
     </string-array>
 </resources>

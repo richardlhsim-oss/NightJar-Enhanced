@@ -13,9 +13,15 @@ public class StreamConfiguration {
     public static final int STREAM_CFG_REMOTE = 1;
     public static final int STREAM_CFG_AUTO = 2;
 
-    // Highest bitrate the client asks for, at setup or mid-stream. Each host clamps to its own
-    // ceiling and the client follows the bitrate it reports back.
+    // Highest bitrate the client asks for conventional hardware codecs (H.264/HEVC/AV1),
+    // staying safely inside NVENC's u32 averageBitRate bps ceiling.
     public static final int MAX_BITRATE_KBPS = 2000000;
+    // Highest bitrate the client asks for PyroWave (8 Gbps, e.g. 1440p240 or 4K120/240 over 10 GbE).
+    public static final int PYROWAVE_MAX_BITRATE_KBPS = 8000000;
+
+    public static int maxBitrateKbps(boolean pyrowave) {
+        return pyrowave ? PYROWAVE_MAX_BITRATE_KBPS : MAX_BITRATE_KBPS;
+    }
     
     private NvApp app;
     private int width, height;
@@ -27,6 +33,9 @@ public class StreamConfiguration {
     private int virtualDisplayScale = 100;
     // The virtual display's Windows scale (rlDisplayScale); 0 keeps the PC's own.
     private int virtualDisplayDpi;
+    // RTX HDR and RTX Video enhancement for this stream (rlRtxHdr, rlRtxVideo); null follows the PC's app setting.
+    private Boolean rtxHdr;
+    private Boolean rtxVideo;
     private boolean vrr;
     // Asks a Rubylight PC for clipboard sync (0x5508).
     private boolean clipboardSync;
@@ -34,6 +43,7 @@ public class StreamConfiguration {
     private HostDisplayChoice hostDisplay;
     // The video FEC to ask a PC that lets the client choose; null sends nothing.
     private FecChoice fecChoice;
+    private boolean hdrStaticOnly;
     private boolean rateChange;
     private HdrBrightness displayLuminance;
     private int bitrate;
@@ -44,17 +54,24 @@ public class StreamConfiguration {
     // This client's cap on the bitrate (the mobile data limit), 0 for none; PyroWave's start stays under it.
     private int bitrateLimitKbps;
     private boolean sops;
-    private boolean enableAdaptiveResolution;
     private boolean playLocalAudio;
     private int maxPacketSize;
+    private int resumePacketSize;
+    private long resumePacketNetwork;
     private int remote;
     private MoonBridge.AudioConfiguration audioConfiguration;
     private int supportedVideoFormats;
     // The 10-bit formats offered are for 10-bit SDR, not HDR: the launch does not ask for HDR.
     private boolean sdr10Bit;
-    // Packed 4:4:4 as this session uses it (off for a session reconnected after the GPU path failed).
+    // Packed 4:4:4 as this session may use it (off for a session reconnected after the GPU path failed);
+    // NvConnection decides before the launch whether it does (SharpColor).
     private boolean packed444;
+    // Sharper colored text is Automatic: NvConnection picks native 4:4:4, packed or neither (SharpColor).
+    private boolean sharpColor;
+    // PyroWave is the chosen codec, whose 4:4:4 is its own.
+    private boolean pyroWaveChosen;
     private int attachedGamepadMask;
+    private int playStationGamepadMask;
     private int colorRange;
     private int colorSpace;
     private boolean persistGamepadsAfterDisconnect;
@@ -74,6 +91,17 @@ public class StreamConfiguration {
         /** Recovery must never launch, replace or terminate an application. */
         public StreamConfiguration.Builder setResumeOnly(boolean resumeOnly) {
             config.resumeOnly = resumeOnly;
+            return this;
+        }
+
+        /**
+         * The packet size the session negotiated and the network it did so on (Network.getNetworkHandle). A
+         * resume-only start on that network keeps it (0 asks for normal packets); on another network, or with
+         * a negative size (the default), it probes jumbo as a launch does.
+         */
+        public StreamConfiguration.Builder setResumePacketSize(int resumePacketSize, long network) {
+            config.resumePacketSize = resumePacketSize;
+            config.resumePacketNetwork = network;
             return this;
         }
 
@@ -144,6 +172,12 @@ public class StreamConfiguration {
             return this;
         }
 
+        /** "HDR10 only": asks a PC that can for a stream without HDR10+ and HDR Vivid. */
+        public StreamConfiguration.Builder setHdrStaticOnly(boolean staticOnly) {
+            config.hdrStaticOnly = staticOnly;
+            return this;
+        }
+
         public StreamConfiguration.Builder setFecChoice(FecChoice choice) {
             config.fecChoice = choice;
             return this;
@@ -166,11 +200,6 @@ public class StreamConfiguration {
             return this;
         }
         
-        public StreamConfiguration.Builder enableAdaptiveResolution(boolean enable) {
-            config.enableAdaptiveResolution = enable;
-            return this;
-        }
-        
         public StreamConfiguration.Builder enableLocalAudioPlayback(boolean enable) {
             config.playLocalAudio = enable;
             return this;
@@ -186,13 +215,9 @@ public class StreamConfiguration {
             return this;
         }
 
-        public StreamConfiguration.Builder setAttachedGamepadMaskByCount(int gamepadCount) {
-            config.attachedGamepadMask = 0;
-            for (int i = 0; i < 4; i++) {
-                if (gamepadCount > i) {
-                    config.attachedGamepadMask |= 1 << i;
-                }
-            }
+        // The PlayStation controllers' slots (psmap); the launch masks them by the gamepad mask.
+        public StreamConfiguration.Builder setPlayStationGamepadMask(int playStationGamepadMask) {
+            config.playStationGamepadMask = playStationGamepadMask;
             return this;
         }
 
@@ -214,6 +239,12 @@ public class StreamConfiguration {
 
         public StreamConfiguration.Builder setVirtualDisplayDpi(int percent) {
             config.virtualDisplayDpi = percent;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setImageEnhancements(Boolean rtxHdr, Boolean rtxVideo) {
+            config.rtxHdr = rtxHdr;
+            config.rtxVideo = rtxVideo;
             return this;
         }
 
@@ -247,9 +278,16 @@ public class StreamConfiguration {
             return this;
         }
 
-        /** Whether this stream asks for experimental packed 4:4:4: the session's choice, not the saved setting. */
+        /** Whether this stream may ask for packed 4:4:4: the session's choice, not the saved setting. */
         public StreamConfiguration.Builder setPacked444(boolean packed444) {
             config.packed444 = packed444;
+            return this;
+        }
+
+        /** Sharper colored text is Automatic, and whether PyroWave is the chosen codec. */
+        public StreamConfiguration.Builder setSharpColor(boolean sharpColor, boolean pyroWaveChosen) {
+            config.sharpColor = sharpColor;
+            config.pyroWaveChosen = pyroWaveChosen;
             return this;
         }
 
@@ -277,9 +315,9 @@ public class StreamConfiguration {
         this.launchRefreshRate = 60;
         this.bitrate = 10000;
         this.maxPacketSize = 1024;
+        this.resumePacketSize = -1;
         this.remote = STREAM_CFG_AUTO;
         this.sops = true;
-        this.enableAdaptiveResolution = false;
         this.audioConfiguration = new MoonBridge.AudioConfiguration(2, 0x3);
         this.supportedVideoFormats = MoonBridge.VIDEO_FORMAT_H264;
         this.attachedGamepadMask = 0;
@@ -321,6 +359,10 @@ public class StreamConfiguration {
         return bitrateLimitKbps;
     }
 
+    public boolean getHdrStaticOnly() {
+        return hdrStaticOnly;
+    }
+
     public FecChoice getFecChoice() {
         return fecChoice;
     }
@@ -341,6 +383,14 @@ public class StreamConfiguration {
         return app;
     }
 
+    public int getResumePacketSize() {
+        return resumePacketSize;
+    }
+
+    public long getResumePacketNetwork() {
+        return resumePacketNetwork;
+    }
+
     public boolean isNeverReplace() {
         return neverReplace;
     }
@@ -359,10 +409,6 @@ public class StreamConfiguration {
     
     public boolean getSops() {
         return sops;
-    }
-    
-    public boolean getAdaptiveResolutionEnabled() {
-        return enableAdaptiveResolution;
     }
     
     public boolean getPlayLocalAudio() {
@@ -394,8 +440,27 @@ public class StreamConfiguration {
         return packed444;
     }
 
+    public boolean isSharpColor() {
+        return sharpColor;
+    }
+
+    public boolean isPyroWaveChosen() {
+        return pyroWaveChosen;
+    }
+
+    /** Sharper colored text's pick before the launch: packed or not, and the formats it leaves. */
+    void applySharpColor(boolean packed, int formats, boolean sdr10) {
+        packed444 = packed;
+        supportedVideoFormats = formats;
+        sdr10Bit = sdr10;
+    }
+
     public int getAttachedGamepadMask() {
         return attachedGamepadMask;
+    }
+
+    public int getPlayStationGamepadMask() {
+        return playStationGamepadMask;
     }
 
     public boolean getPersistGamepadsAfterDisconnect() {
@@ -416,6 +481,14 @@ public class StreamConfiguration {
 
     public int getVirtualDisplayDpi() {
         return virtualDisplayDpi;
+    }
+
+    public Boolean getRtxHdr() {
+        return rtxHdr;
+    }
+
+    public Boolean getRtxVideo() {
+        return rtxVideo;
     }
 
     public boolean getVrr() {

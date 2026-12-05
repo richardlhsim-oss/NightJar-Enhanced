@@ -1,0 +1,3 @@
+• Fixed missing Trackpad mouse cursor on Android phones, tablets, and handhelds with OEM virtual mouse devices.
+• Combined per-game and per-controller touch layouts: toggle both "Only with controller" and "Only for this game" together in the layout editor.
+• Added clearer USB forwarding diagnostics when the client USB host rejects a device due to bandwidth limits (ENOSPC).

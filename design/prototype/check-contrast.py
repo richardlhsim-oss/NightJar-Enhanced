@@ -1,10 +1,11 @@
 # Measures rendered contrast in the white-cover stress shots: the brightest backdrop pixel in a text-free patch of each
 # surface against the label and secondary text colours. Coordinates are CSS px times scale.
 from PIL import Image
-LABEL = (0xF5, 0xF6, 0xFB)
-SEC = (0xCD, 0xD0, 0xDC)
-DAY_LABEL = (0x1A, 0x1C, 0x22)
-DAY_SEC = (0x3D, 0x40, 0x4D)
+LABEL = (0xF5, 0xF7, 0xFA)
+SEC = (0xC7, 0xCD, 0xD9)
+SELECTED = (0xFF, 0x75, 0x96)
+DAY_LABEL = (0x11, 0x13, 0x18)
+DAY_SEC = (0x3A, 0x40, 0x4D)
 
 
 def lin(c):
@@ -41,7 +42,7 @@ for shot, what, box, scale in CASES:
     im = Image.open(f'shots/{shot}.png').convert('RGB').crop(tuple(int(v * scale) for v in box))
     day = what.startswith('day')
     px = (min if day else max)(list(im.getdata()), key=lum)
-    a, b = ratio(DAY_LABEL if day else LABEL, px), ratio(DAY_SEC if day else (0xFF, 0xD7, 0x9A) if 'selected' in what else SEC, px)
+    a, b = ratio(DAY_LABEL if day else LABEL, px), ratio(DAY_SEC if day else SELECTED if 'selected' in what else SEC, px)
     flag = '' if a >= 4.5 and (b >= 4.5 or 'label only' in what) else 'FAIL'
     bad += bool(flag)
     print(f'{what:30s} worst {px}  label {a:5.2f}  secondary {b:5.2f} {flag}')

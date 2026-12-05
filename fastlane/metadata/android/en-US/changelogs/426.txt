@@ -1,0 +1,3 @@
+• Android 11+ now uses async hardware decoding by default for smoother 120 fps streams and lower jitter, with leaner hot-path JNI/locking.
+• Fixed PC keyboard opacity, One UI 9 / Android 14–16 trackpad capture, SC26 USB forwarding, Dolby Vision fallback, and Virtual Controller Studio edge gestures & cutout padding.
+• Fixed modal bitrate slider auto-submit, clipped Statistics overlay, Android 11+ immersive mode, local cursor sync, Control Center dock swipe, and touchpad gestures.

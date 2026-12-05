@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">All’apertura di Nightjar</string>
-    <string name="summary_open_on_start">I tuoi PC o un conto alla rovescia di 3 secondi verso un gioco.</string>
+    <string name="title_open_on_start">Schermata iniziale</string>
+    <string name="summary_open_on_start">Scegli cosa aprire all’avvio: Home, elenco PC o un conto alla rovescia annullabile di 3 secondi per avviare l’ultimo gioco o il preferito.</string>
     <string name="open_play_menu">Apri all’avvio di Nightjar</string>
     <string name="open_play_menu_stop">Non aprire più all’avvio di Nightjar</string>
     <string name="open_play_countdown">Avvio su %1$s tra %2$d</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">Nessuna rete, quindi Nightjar si è aperto come al solito.</string>
     <string name="open_play_waiting_network">In attesa della rete…</string>
     <string name="open_play_no_answer">%1$s non ha risposto in tempo.</string>
-    <string-array name="open_on_start_names">
-        <item>Mostra i miei PC</item>
-        <item>Riprendi l’ultimo gioco</item>
-        <item>Un gioco scelto</item>
-    </string-array>
 </resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_lower_bitrate">Tasa de bits adaptable</string>
+    <string name="lower_bitrate_pc">Predeterminado del PC</string>
+    <string name="lower_bitrate_lost">Agresivo</string>
+    <string name="lower_bitrate_keep">Desactivado (tasa fija)</string>
+    <string name="summary_lower_bitrate">Desactivado (tasa fija) puede congelarse en redes débiles. Predeterminado del PC baja la tasa al perder paquetes; Agresivo la baja antes para evitar tirones.</string>
+    <string name="title_back_button">Botón Atrás</string>
+    <string name="back_button_back">Atrás</string>
+    <string name="back_button_menu">Centro de control</string>
+    <string name="back_button_guide">Guide</string>
+    <string name="summary_back_button">Elige qué hace el botón Back/Select: enviar Back al PC, abrir el Centro de control o enviar Guide (Home/PS).</string>
+    <string name="settings_choice_off">Desactivada</string>
+    <string name="system_keys_always">Siempre</string>
+    <string name="system_keys_full_screen">En pantalla completa</string>
+    <string name="summary_system_keys">Envía atajos del sistema como Alt+Tab y tecla Windows al PC cuando Android lo permite. Solo en pantalla completa los captura únicamente en ese modo.</string>
+    <string name="roaming_not_metered">Excepto datos móviles</string>
+    <string name="roaming_any_network">Cualquier red</string>
+    <string name="summary_roaming">Mantiene activa la transmisión al cambiar de red en lugar de cortarla. Cualquier red también cambia a datos móviles; requiere soporte en el PC.</string>
+</resources>

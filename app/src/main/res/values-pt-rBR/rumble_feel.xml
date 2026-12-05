@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_rumble_feel">Vibração</string>
+    <string name="summary_list_rumble_feel">Ajusta a intensidade da vibração. Padrão usa a vibração original do jogo; Forte reforça vibrações fracas em motores pequenos, Suave suaviza vibrações intensas.</string>
+    <string name="rumble_feel_standard">Padrão</string>
+    <string name="rumble_feel_strong">Forte</string>
+    <string name="rumble_feel_subtle">Suave</string>
+</resources>

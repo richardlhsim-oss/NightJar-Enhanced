@@ -36,6 +36,12 @@ import java.util.concurrent.TimeUnit;
         shadows = com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
         instrumentedPackages = "com.limelight.nvstream.jni")
 public class SettingsRailTest {
+    /** These tests walk the whole list of sections: More settings is open, as for a user who chose it. */
+    @org.junit.Before
+    public void openMoreSettings() {
+        StreamSettings.rememberRail(org.robolectric.RuntimeEnvironment.getApplication(), true);
+    }
+
     private ActivityController<StreamSettings> controller;
 
     @After
@@ -116,10 +122,10 @@ public class SettingsRailTest {
         StreamSettings screen = open(Motion.FULL);
         View bar = screen.findViewById(R.id.settings_rail_bar);
         assertEquals(View.VISIBLE, bar.getVisibility());
-        assertEquals("a TV opens on Input", middleOf(screen, "input"), barMiddle(screen), 1f);
+        assertEquals("a TV opens on Recommended", middleOf(screen, "simple"), barMiddle(screen), 1f);
         assertFalse(rail(screen).sliding());
         // nightjar#7: the first focus is on that row too, not on Search above it.
-        assertEquals(StreamSettings.RootFragment.positionOf(sections(screen), "input"), sections(screen).getSelectedItemPosition());
+        assertEquals(StreamSettings.RootFragment.positionOf(sections(screen), "simple"), sections(screen).getSelectedItemPosition());
         assertEquals("the sky is the page's canvas", View.VISIBLE, screen.findViewById(R.id.settings_sky).getVisibility());
     }
 
@@ -156,8 +162,8 @@ public class SettingsRailTest {
     @Test
     public void aSnappedRailStaysWhereItSettled() {
         StreamSettings screen = open(Motion.REDUCE);
-        screen.showSection("audio");
-        reveal(screen, "audio");
+        screen.showSection("streaming");
+        reveal(screen, "streaming");
         ListView list = sections(screen);
         int first = list.getFirstVisiblePosition();
         int top = list.getChildAt(0).getTop();
@@ -172,14 +178,16 @@ public class SettingsRailTest {
             assertTrue("the top row on screen is whole", row.getTop() >= list.getPaddingTop());
             break;
         }
-        assertEquals(middleOf(screen, "audio"), barMiddle(screen), 1f);
+        assertEquals(middleOf(screen, "streaming"), barMiddle(screen), 1f);
     }
 
     @Test
     public void theRailsRowsHaveTheirIcons() {
+        // Debug is listed on request.
+        PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication()).edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
         StreamSettings screen = open(Motion.FULL);
         ListView list = sections(screen);
-        for (String key : new String[] {"input", "stream_profiles", "video", "display", "audio", "streaming", "app", "advanced", "debug"}) {
+        for (String key : new String[] {"simple", "input", "stream_profiles", "video", "display", "controller", "audio", "streaming", "app", "advanced", "debug"}) {
             reveal(screen, key);
             View row = list.getChildAt(StreamSettings.RootFragment.positionOf(list, key) - list.getFirstVisiblePosition());
             assertNotNull(key, row);
@@ -187,9 +195,11 @@ public class SettingsRailTest {
             assertNotNull(key, icon.getDrawable());
             assertNotNull(key + " is tinted with the rail's colour", androidx.core.widget.ImageViewCompat.getImageTintList(icon));
         }
-        reveal(screen, "input");
+        assertTrue("Controller and Touch & keyboard have distinct icons",
+                SettingsRail.iconOf("controller") != SettingsRail.iconOf("input"));
+        reveal(screen, "simple");
         assertTrue("the shown section's row is the filled pill", list.getChildAt(
-                StreamSettings.RootFragment.positionOf(list, "input") - list.getFirstVisiblePosition()).isActivated());
+                StreamSettings.RootFragment.positionOf(list, "simple") - list.getFirstVisiblePosition()).isActivated());
     }
 
     @Test
@@ -220,6 +230,10 @@ public class SettingsRailTest {
         settle(screen);
         android.preference.PreferenceFragment pane =
                 (android.preference.PreferenceFragment) screen.getFragmentManager().findFragmentById(R.id.stream_settings);
+        // The headed groups follow the section's main rows, behind its More row.
+        android.preference.Preference more = pane.findPreference("more_display");
+        more.getOnPreferenceClickListener().onPreferenceClick(more);
+        settle(screen);
         java.util.List<Integer> layouts = headingLayouts(pane.getPreferenceScreen(), new java.util.ArrayList<>());
         assertTrue("the display section has headed groups", !layouts.isEmpty());
         for (int layout : layouts) assertEquals(R.layout.settings_category_tv, layout);

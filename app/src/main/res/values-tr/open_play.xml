@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">Nightjar açıldığında</string>
-    <string name="summary_open_on_start">Bilgisayarlarınız veya bir oyuna 3 saniyelik geri sayım.</string>
+    <string name="title_open_on_start">Başlangıç ekranı</string>
+    <string name="summary_open_on_start">Açılışta ne açılacağını seçin: Ana sayfa, bilgisayar listesi veya son ya da favori oyununuzu başlatmak için iptal edilebilir 3 saniyelik geri sayım.</string>
     <string name="open_play_menu">Nightjar başlayınca bunu aç</string>
     <string name="open_play_menu_stop">Nightjar başlayınca bunu açma</string>
     <string name="open_play_countdown">%1$s üzerinde %2$d içinde başlıyor</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">Ağ yok, bu yüzden Nightjar her zamanki gibi açıldı.</string>
     <string name="open_play_waiting_network">Ağ bekleniyor…</string>
     <string name="open_play_no_answer">%1$s zamanında yanıt vermedi.</string>
-    <string-array name="open_on_start_names">
-        <item>Bilgisayarlarımı göster</item>
-        <item>Son oyunuma devam et</item>
-        <item>Seçilen bir oyun</item>
-    </string-array>
 </resources>

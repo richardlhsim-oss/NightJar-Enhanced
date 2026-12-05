@@ -8,7 +8,6 @@ use proptest::sample::{select, Index};
 use super::capabilities::{Evidence, HostCapabilities};
 use super::serverinfo::{self, ServerInfo};
 use super::xml::{self, Element, Node};
-use crate::control::negotiation;
 use crate::fuzz_tests::text;
 
 fn escape(text: &str) -> String {
@@ -125,7 +124,7 @@ proptest! {
     #[test]
     fn serverinfo_reads_anything(text in text(serverinfo::tests::RUBYLIGHT), port in any::<u16>()) {
         if let Ok(info) = ServerInfo::parse(&text, port) {
-            let _ = (info.version_quad(), info.major_version(), info.supports_4k());
+            let _ = (info.version_quad(), info.major_version());
             let _ = (info.nvidia_server(), info.trusted_codec_mode_support());
         }
     }
@@ -150,7 +149,7 @@ proptest! {
         }
         let _ = HostCapabilities::from_evidence(Evidence::parse(&root));
         if let Ok(info) = ServerInfo::parse(&written(&root), 47989) {
-            let _ = (info.version_quad(), info.major_version(), info.supports_4k());
+            let _ = (info.version_quad(), info.major_version());
         }
     }
 
@@ -160,7 +159,7 @@ proptest! {
         let _ = super::launch::parse_launch_reply(&text, resume);
         let _ = super::capabilities::parse_rubylight_version(&text);
         let _ = super::transport::Host::parse(&text);
-        let _ = negotiation::parse_app_version(&text);
+        let _ = crate::rtsp::parse_app_version(&text);
         let _ = serverinfo::parse_version_quad(&text);
     }
 

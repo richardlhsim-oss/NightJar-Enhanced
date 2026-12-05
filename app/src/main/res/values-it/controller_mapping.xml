@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Pulsanti del controller</string>
-    <string name="controller_mapping_summary">Rimappa i pulsanti per ogni modello di controller</string>
+    <string name="controller_mapping_title">Rimappatura pulsanti</string>
+    <string name="controller_mapping_summary">Rimappa pulsanti e stick o cambia il tipo di controller segnalato al PC quando i giochi mostrano icone sbagliate.</string>
     <string name="controller_mapping_intro">Tocca «Mappa un pulsante», poi premi il pulsante del controller da rimappare.\nLe modifiche si applicano al prossimo stream.</string>
     <string name="controller_mapping_waiting">Collega un controller, poi tocca «Mappa un pulsante».</string>
     <string name="controller_mapping_unnamed">Controller</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Connetti come</string>
     <string name="controller_connect_as_automatic">Automatico</string>
     <string name="controller_connect_as_xbox_summary">Xbox (senza sensori di movimento né touchpad)</string>
-    <string name="pc_tap_to_pair">%1$s\nTocca per accoppiare</string>
+    <string name="controller_button_scan">Pulsante extra %1$s</string>
 </resources>

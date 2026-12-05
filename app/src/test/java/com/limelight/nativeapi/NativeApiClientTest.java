@@ -14,9 +14,13 @@ import static org.junit.Assert.fail;
 import android.app.Application;
 
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.jni.Json;
 
 import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
@@ -27,7 +31,13 @@ import java.util.Collections;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 29, application = Application.class)
 public class NativeApiClientTest {
+    @Rule public TemporaryFolder temporary = new TemporaryFolder();
     private final NativeApiFixtures.FakeTransport transport = new NativeApiFixtures.FakeTransport();
+
+    @After
+    public void tearDown() {
+        ConsoleRepository.resetForTests();
+    }
 
     private NativeApiClient client() {
         ComputerDetails host = NativeApiFixtures.nativeHost("pc", "PC", true);
@@ -57,9 +67,21 @@ public class NativeApiClientTest {
     public void aLibraryKeepsTheGameIdentityAndCoverAndSurvivesTheCacheRoundTrip() throws Exception {
         transport.reply("pc", "library", ok(library("r5",
                 game("steam-1", 11, "Portal", "steam:400", true), game("local-2", 12, "Notepad", null, false))));
-        NativeLibrary library = client().library();
-        assertEquals("r5", library.revision);
-        NativeLibrary.Game portal = library.games.get(0);
+        transport.reply("pc", "session", ok(NativeApiFixtures.IDLE));
+        Json.Obj raw = client().library();
+        assertEquals("r5", raw.getString("revision"));
+        assertEquals(2, raw.getArray("games").length());
+
+        java.io.File dir = temporary.newFolder();
+        ComputerDetails host = NativeApiFixtures.nativeHost("pc", "PC", true);
+        ConsoleRepository repo = new ConsoleRepository(dir, transport,
+                c -> HostEndpoint.of(c, "unique", NativeApiFixtures.crypto()), c -> null, () -> 5000L, null);
+        ConsoleSnapshot live = repo.refresh(Collections.singletonList(host));
+        ConsoleRepository.evictCacheForTests(dir);
+        ConsoleSnapshot cached = repo.cached(Collections.singletonList(host));
+        assertEquals(live.titles.size(), cached.titles.size());
+
+        ConsoleSnapshot.Source portal = cached.host("pc").sources.get(0);
         assertEquals("steam-1", portal.installId);
         assertEquals(11, portal.appId);
         assertEquals("steam:400", portal.gameId);
@@ -68,13 +90,8 @@ public class NativeApiClientTest {
         assertTrue(portal.running);
         assertEquals("/api/native/v1/cover/steam-1", portal.coverPath);
         assertEquals("v1", portal.coverVersion);
-        assertNull(library.games.get(1).gameId);
-        assertFalse(library.games.get(1).running);
-
-        NativeLibrary again = NativeLibrary.parse(new JSONObject(library.toJson().toString()));
-        assertEquals(library.toJson().toString(), again.toJson().toString());
-        assertEquals("steam:400", again.games.get(0).gameId);
-        assertNull(again.games.get(1).gameId);
+        assertNull(cached.host("pc").sources.get(1).gameId);
+        assertFalse(cached.host("pc").sources.get(1).running);
     }
 
     @Test
@@ -178,16 +195,29 @@ public class NativeApiClientTest {
     }
 
     @Test
-    public void anAudioSwitchNeedsTheHostsFeatureAndViewOrLaunch() throws Exception {
+    public void anAudioSwitchNeedsTheHostsFeatureAndViewOrLaunch() {
         String features = "\"features\":[\"audio.night_mode\"]";
-        assertTrue(NativeCapabilities.parse(new JSONObject("{\"api_version\":1,\"permissions\":{\"view\":true},"
+        assertTrue(NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,\"permissions\":{\"view\":true},"
                 + features + "}")).offersAudio(NativeCapabilities.NIGHT_MODE));
-        assertTrue(NativeCapabilities.parse(new JSONObject("{\"api_version\":1,\"permissions\":{\"launch\":true},"
+        assertTrue(NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,\"permissions\":{\"launch\":true},"
                 + features + "}")).offersAudio(NativeCapabilities.NIGHT_MODE));
-        assertFalse("listing only", NativeCapabilities.parse(new JSONObject("{\"api_version\":1,"
+        assertFalse("listing only", NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,"
                 + "\"permissions\":{\"list\":true}," + features + "}")).offersAudio(NativeCapabilities.NIGHT_MODE));
-        assertFalse("not advertised", NativeCapabilities.parse(new JSONObject("{\"api_version\":1,"
+        assertFalse("not advertised", NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,"
                 + "\"permissions\":{\"view\":true}," + features + "}")).offersAudio(NativeCapabilities.HEADPHONE_SURROUND));
+    }
+
+    @Test
+    public void invitesNeedTheHostsFeatureAndApproveNewDevicesOrHostControl() {
+        String features = "\"features\":[\"session.guest-invites\"]";
+        assertTrue(NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,\"permissions\":{\"pairing_approve\":true},"
+                + features + "}")).mayInvite());
+        assertTrue(NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,\"permissions\":{\"host_control\":true},"
+                + features + "}")).mayInvite());
+        assertFalse("a guest may not", NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,"
+                + "\"permissions\":{\"view\":true,\"launch\":true}," + features + "}")).mayInvite());
+        assertFalse("not offered", NativeCapabilities.parse(Json.parseObject("{\"api_version\":1,"
+                + "\"permissions\":{\"host_control\":true},\"features\":[]}")).mayInvite());
     }
 
     @Test
@@ -363,6 +393,50 @@ public class NativeApiClientTest {
         assertEquals(-12, new JSONObject(transport.arguments.get(transport.arguments.size() - 1)).getInt("gpu"));
     }
 
+    @Test
+    public void neuralRendersTheSwitchAndAWriteCarriesTheNoticeOnlyWhenAccepted() throws Exception {
+        String working = "{\"app\":\"uuid-1\",\"accepted\":false,\"gpu\":\"AMD Radeon 780M\","
+                + "\"switches\":[{\"id\":\"frame_generation\",\"state\":\"temporarily_unavailable\",\"on\":true,"
+                + "\"reason\":\"Neural Rendering is busy with this game.\"},{\"id\":\"upscaling\",\"state\":\"configurable\"}],"
+                + "\"replaces_earlier_upscaling\":true,"
+                + "\"job\":{\"action\":\"install\",\"phase\":\"download\",\"done\":7000000,\"total\":14000000}}";
+        transport.reply("pc", "neural", ok(working));
+        NativeNeural state = client().neural("uuid-1");
+        assertEquals("uuid-1", state.app);
+        assertFalse(state.accepted);
+        assertTrue(state.replacesEarlierUpscaling);
+        assertTrue(state.working());
+        assertFalse(state.frameGeneration.configurable());
+        assertEquals("Neural Rendering is busy with this game.", state.frameGeneration.reason);
+        assertEquals(14000000, state.total);
+        assertEquals("uuid-1", transport.arguments.get(0));
+
+        String done = "{\"app\":\"uuid-1\",\"accepted\":true,\"switches\":[{\"id\":\"frame_generation\","
+                + "\"state\":\"configurable\",\"on\":true}],\"job\":{\"action\":\"install\",\"phase\":\"done\"}}";
+        transport.reply("pc", "neural.write", ok(done));
+        NativeNeural on = client().writeNeural("uuid-1", true, true);
+        assertTrue(on.frameGeneration.on && on.frameGeneration.configurable() && !on.working());
+        JSONObject sent = new JSONObject(transport.arguments.get(1));
+        // The host's write: no program path, and the notice only when the user just accepted it.
+        assertEquals(4, sent.length());
+        assertEquals("frame_generation", sent.getString("switch"));
+        assertTrue(sent.getBoolean("accept_notice"));
+        client().writeNeural("uuid-1", false, false);
+        JSONObject off = new JSONObject(transport.arguments.get(2));
+        assertEquals(3, off.length());
+        assertFalse(off.has("accept_notice"));
+
+        transport.reply("pc", "neural.write", "{\"error\":{\"kind\":\"api\",\"message\":\"Turn it on when no stream is running.\","
+                + "\"http_status\":409,\"code\":\"host_in_use\",\"setting\":\"frame_generation\"}}");
+        try {
+            client().writeNeural("uuid-1", true, false);
+            fail();
+        } catch (NativeApiException e) {
+            assertEquals("host_in_use", e.getCode());
+            assertEquals("Turn it on when no stream is running.", e.getMessage());
+        }
+    }
+
     private static String capabilities(boolean hostControl) {
         return ok("{\"api_version\":1,\"host\":{\"name\":\"GAMING-PC\",\"version\":\"3.0.0\",\"unique_id\":\"U\"},"
                 + "\"features\":[\"library\",\"session.close_game\"],\"permissions\":{\"list\":true,\"view\":true,"
@@ -377,6 +451,17 @@ public class NativeApiClientTest {
         assertTrue(caps.launch && caps.view && caps.list);
         assertFalse(caps.hostControl);
         assertTrue(caps.features.contains("session.close_game"));
+    }
+
+    @Test
+    public void anInviteIsAskedWithThePcsDefaults() throws Exception {
+        transport.reply("pc", "guests.invite", ok("{\"id\":4,\"link\":\"rubylight://invite#v=1\",\"expires\":1800000000,"
+                + "\"permission\":\"controller\"}"));
+        NativeGuests.Invite made = client().createInvite();
+        assertEquals("rubylight://invite#v=1", made.link);
+        assertEquals(1_800_000_000L, made.expires);
+        assertEquals(java.util.Collections.singletonList("pc|guests.invite"), transport.calls);
+        assertEquals(java.util.Collections.singletonList(""), transport.arguments);
     }
 
     @Test

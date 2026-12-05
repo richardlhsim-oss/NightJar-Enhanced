@@ -9,6 +9,7 @@
     <color name="card_chip_text">#FFFFFFFF</color>
 
     <dimen name="card_chip_height">24dp</dimen>
+    <dimen name="card_chip_height_small">20dp</dimen>
 
     <style name="TextAppearance.Nightjar.CardChip" parent="TextAppearance.Nightjar.Caption">
         <item name="android:textSize">13sp</item>
@@ -16,6 +17,16 @@
         <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
         <item name="fontFamily">?attr/nightjarFaceStrong</item>
         <item name="android:textColor">@color/card_chip_text</item>
+    </style>
+
+    <style name="TextAppearance.Nightjar.CardChip.Compact">
+        <item name="android:textSize">11.5sp</item>
+        <item name="lineHeight">14sp</item>
+    </style>
+
+    <style name="TextAppearance.Nightjar.CardChip.Small">
+        <item name="android:textSize">10sp</item>
+        <item name="lineHeight">12sp</item>
     </style>
 
     <!-- The count on a row's "All N" tile. -->
@@ -30,14 +41,30 @@
         <item name="android:layout_height">@dimen/card_chip_height</item>
         <item name="android:minWidth">@dimen/card_chip_height</item>
         <item name="android:gravity">center_vertical</item>
-        <item name="android:paddingStart">@dimen/space_s</item>
-        <item name="android:paddingEnd">@dimen/space_s</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
         <item name="android:background">@drawable/bg_card_chip</item>
         <item name="android:textAppearance">@style/TextAppearance.Nightjar.CardChip</item>
         <item name="android:maxLines">1</item>
         <item name="android:ellipsize">end</item>
         <item name="android:drawablePadding">6dp</item>
         <item name="android:importantForAccessibility">no</item>
+    </style>
+
+    <style name="Widget.Nightjar.CardChip.Compact">
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">5dp</item>
+        <item name="android:drawablePadding">2dp</item>
+        <item name="android:textAppearance">@style/TextAppearance.Nightjar.CardChip.Compact</item>
+    </style>
+
+    <style name="Widget.Nightjar.CardChip.Small">
+        <item name="android:layout_height">@dimen/card_chip_height_small</item>
+        <item name="android:minWidth">@dimen/card_chip_height_small</item>
+        <item name="android:paddingStart">3dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:drawablePadding">2dp</item>
+        <item name="android:textAppearance">@style/TextAppearance.Nightjar.CardChip.Small</item>
     </style>
 
     <!-- A filter above All games: a shell-bar item (amber container when chosen, amber ring on focus) with the store's

@@ -1,13 +1,12 @@
 package com.limelight;
 
-
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.capture.InputCaptureProvider;
-import com.limelight.binding.input.touch.TrackpadPointer;
+import com.limelight.binding.input.driver.SteamControllerBleManager;
 import com.limelight.binding.input.driver.UsbDriverService;
-import com.limelight.binding.input.evdev.EvdevListener;
-import com.limelight.binding.input.virtual_controller.VirtualController;
+import com.limelight.binding.input.pad.PointerMove;
+import com.limelight.binding.input.touch.TrackpadPointer;
 import com.limelight.binding.video.DecoderSetupFailure;
 import com.limelight.binding.video.DisplayCapsReporter;
 import com.limelight.binding.video.HdrFormatPolicy;
@@ -18,16 +17,15 @@ import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.PerformanceOverlay;
 import com.limelight.binding.video.StagedStreamExit;
 import com.limelight.binding.video.UpscalingPolicy;
-import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.AdaptiveBitrateController;
 import com.limelight.nvstream.AdaptiveQualityController;
+import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.PyroWaveBitrateController;
 import com.limelight.nvstream.RateChangeResult;
-import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.LaunchConfirmation;
 import com.limelight.nvstream.http.NvApp;
-import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.HostCursorShapes;
@@ -35,36 +33,29 @@ import com.limelight.ui.KeyboardOverlay;
 import com.limelight.ui.LegacyKeyboardInsets;
 import com.limelight.ui.PcKeyboardOverlay;
 import com.limelight.ui.StreamOrientation;
+import com.limelight.ui.StreamSafeAreaController;
 import com.limelight.ui.StreamView;
-import com.limelight.utils.Dialog;
-import com.limelight.utils.SpinnerDialog;
+import com.limelight.ui.VideoScaling;
 import com.limelight.utils.UiHelper;
 
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
-import com.limelight.ui.PictureInPicturePolicy;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
-import android.os.IBinder;
-import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -75,19 +66,12 @@ import android.view.View;
 import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
 import android.view.View.OnTouchListener;
-import android.view.Window;
-import android.view.WindowManager;
-import android.widget.FrameLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
-import java.io.IOException;
-import java.math.BigDecimal;
 import java.util.Locale;
 
-
 public class Game extends Activity implements SurfaceHolder.Callback, TextureView.SurfaceTextureListener,
-        OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
+        OnGenericMotionListener, OnTouchListener, NvConnectionListener,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener,
         com.limelight.ui.StreamWindow {
@@ -100,27 +84,74 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     final GameRecovery streamRecovery = new GameRecovery(this);
     final GameVideoOutput videoOutput = new GameVideoOutput(this);
     final GameConnection streamConnection = new GameConnection(this);
+    final GameStagedExit stagedExitController = new GameStagedExit(this);
+    private final GameOnscreenControls onscreenControls = new GameOnscreenControls(this);
+    private final GameStreamLoops streamLoops = new GameStreamLoops(this);
+    private final GameLifecycle lifecycle = new GameLifecycle(this);
+    private final RumbleLogFilter rumbleLogFilter = new RumbleLogFilter();
+
+    static final class RumbleLogFilter {
+        private static final int FIXED_SLOTS = 16;
+        private final long[] motors = new long[FIXED_SLOTS];
+        private final long[] triggers = new long[FIXED_SLOTS];
+        private java.util.HashMap<Short, Long> extraMotors;
+        private java.util.HashMap<Short, Long> extraTriggers;
+
+        RumbleLogFilter() {
+            java.util.Arrays.fill(motors, -1L);
+            java.util.Arrays.fill(triggers, -1L);
+        }
+
+        synchronized boolean shouldLogMotor(short controller, short low, short high) {
+            return record(motors, false, controller, low, high);
+        }
+
+        synchronized boolean shouldLogTriggers(short controller, short left, short right) {
+            return record(triggers, true, controller, left, right);
+        }
+
+        private boolean record(long[] slots, boolean isTriggers, short controller, short first, short second) {
+            long packed = (((long) first & 0xFFFFL) << 16) | ((long) second & 0xFFFFL);
+            if (controller >= 0 && controller < slots.length) {
+                if (slots[controller] == packed) return false;
+                slots[controller] = packed;
+                return true;
+            }
+            java.util.HashMap<Short, Long> map = isTriggers ? extraTriggers : extraMotors;
+            if (map == null) {
+                map = new java.util.HashMap<>();
+                if (isTriggers) extraTriggers = map; else extraMotors = map;
+            }
+            Long prev = map.put(controller, packed);
+            return prev == null || prev != packed;
+        }
+    }
 
     TrackpadPointer trackpadPointer;
     // Set while the host sends its cursor shapes for the Local cursor; read on the control thread.
     volatile HostCursorShapes hostCursorShapes;
+    // Automatic mouse mode for this stream (GameTouchInput.updateHostCursorShapes), while the PC sends its cursor state.
+    volatile com.limelight.binding.input.AutomaticMouse automaticMouse;
     boolean nativeTouchEnabled;
+    // The modern controller's pointer touchpad, in the host's pixels as the screen touchpad is.
+    final PointerMove pointerMove = new PointerMove();
 
     ControllerHandler controllerHandler;
     KeyboardTranslator keyboardTranslator;
     KeyboardOverlay keyboardOverlay;
     PcKeyboardOverlay pcKeyboard;
-    final InputManager.InputDeviceListener pcKeyboardDeviceListener = new InputManager.InputDeviceListener() {
-        // A keyboard plugged in or switched to another layout changes what the host should type.
-        @Override public void onInputDeviceAdded(int deviceId) { keyboardInput.reportKeyboardLayout(); }
-        @Override public void onInputDeviceChanged(int deviceId) { keyboardInput.reportKeyboardLayout(); }
-        @Override public void onInputDeviceRemoved(int deviceId) { runOnUiThread(keyboardInput::releasePcKeyboardPads); }
-    };
+    final InputManager.InputDeviceListener pcKeyboardDeviceListener = streamLoops.pcKeyboardDeviceListener();
+    // The notice that Controllers is Off while a controller is connected, once a stream (GameConnection).
+    com.limelight.preferences.ControllersChoice.OffNotice controllersOff;
+
     boolean desktopWindowFocused = true;
     boolean dispatchingDesktopTouch;
-    VirtualController virtualController;
-    // The modern on-screen controller, used instead of the classic one when the settings ask for it.
+    // The on-screen controller, built the first time the controls are shown or their layout is edited.
     com.limelight.binding.input.pad.ModernController modernController;
+    // An external gamepad is connected; with Hide while a controller is connected the on-screen controls leave.
+    volatile boolean physicalControllerConnected;
+    /** The connected external controllers, {model, name} in the order they connected (ControllerHandler.ModelListener). */
+    java.util.List<String[]> controllerModels = java.util.Collections.emptyList();
     com.limelight.ui.MicButton micButton;
     com.limelight.ui.MenuButton menuButton;
 
@@ -131,13 +162,20 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     com.limelight.ui.ConnectingScreen spinner;
     boolean displayedFailureDialog = false;
     boolean connecting = false;
+    // The second screen's stream has been started beside this one (DualScreen).
+    boolean dualScreenStarted;
+    // Names this first stream to its second (DualScreen.EXTRA_FIRST_STREAM).
+    String dualScreenFirst;
+    // Receives the other screen's stream's messages (DualScreen.link).
+    BroadcastReceiver dualScreenLink;
     volatile boolean connected = false;
     boolean autoEnterPip = false;
     com.limelight.ui.AdaptiveLayout adaptiveLayout;
     boolean surfaceCreated = false;
     boolean attemptedConnection = false;
     volatile Thread connectionStopThread;
-    StreamRecoveryPolicy recoveryPolicy = new StreamRecoveryPolicy(0, 0);
+    int recoveryAttempts;
+    long recoveryStartedAt;
     int recoveryAppId;
     String recoveryAppUuid;
     Runnable pendingRecovery;
@@ -146,14 +184,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     boolean recoveryBudgetExhausted;
     boolean recoveryCancelledOnPause;
     Intent stoppedStreamResumeIntent;
-    final Runnable recoveryTimeout = () -> {
-        if (this.connecting && this.foreground && !isFinishing() && streamRecovery.isRecoveryAttempt()) {
-            displayedFailureDialog = true;
-            streamConnection.stopConnection();
-            if (spinner != null) { spinner.dismiss(); spinner = null; }
-            streamRecovery.showReconnectDialog(R.string.conn_terminated_title, getString(R.string.stream_recovery_exhausted));
-        }
-    };
+    final Runnable recoveryTimeout = streamLoops::runRecoveryTimeout;
     int suppressPipRefCount = 0;
     android.app.Dialog streamMenu;
     Runnable streamMenuAction;
@@ -166,16 +197,12 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     boolean foreground;
     int foregroundGeneration;
     boolean restoreInputAfterMenu;
-    private boolean restoreInputOnResume;
     final WindowFocusActionQueue windowFocusActions = new WindowFocusActionQueue();
-    final Runnable runWindowFocusActions = () -> {
-        if (!foreground || !connected || isFinishing()) {
-            windowFocusActions.clear();
-        } else if (streamMenu == null) {
-            windowFocusActions.runPending(hasWindowFocus(), SystemClock.uptimeMillis());
-        }
-    };
+    final Runnable runWindowFocusActions = streamLoops::runWindowFocusActions;
     int currentBitrate;
+    // A bitrate the player set in the stream menu this session (0: none), which an automatic reconnect keeps
+    // (GameRecovery.putSessionBitrate). Automatic bitrate stays off while it is set.
+    int sessionManualBitrate;
     AdaptiveBitrateController adaptiveBitrate;
     PyroWaveBitrateController pyroWaveBitrate;
     boolean poorConnection;
@@ -196,119 +223,33 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     // 0x553C rate changes, for a Rust stream whose host offered them; null otherwise.
     StreamRateChanges rateChanges;
     // Automatic bitrate on this device: one client-hint sample a second, as a 0x553C request.
-    final Runnable updateRateChangeBitrate = new Runnable() {
-        @Override public void run() {
-            if (!connected || rateChanges == null || !rateChanges.automaticOn() || decoderRenderer == null) return;
-            long now = SystemClock.uptimeMillis();
-            if (!hostActionInProgress && streamMenu == null && !rateChanges.sampleAutomatic(now,
-                    decoderRenderer.hasRecentVideoFrames(now), decoderRenderer.getNetworkFrameLossPercent(),
-                    decoderRenderer.getQueueDelayMs())) {
-                LimeLog.warning("Automatic bitrate: a rate change could not be sent; off for this stream");
-                messages.alert(R.string.stream_rate_change_auto_not_sent, Toast.LENGTH_LONG);
-                return;
-            }
-            adaptation.scheduleRateChangeExpiry();
-            bitrateHandler.postDelayed(this, 1000);
-        }
-    };
+    final Runnable updateRateChangeBitrate = streamLoops::runUpdateRateChangeBitrate;
     // Gives up on 0x553C requests the host left unanswered for StreamRateChanges.ANSWER_MS, loudly.
-    final Runnable expireRateChanges = new Runnable() {
-        @Override public void run() {
-            if (!connected || rateChanges == null) return;
-            java.util.EnumSet<StreamRateChanges.Answer> expired = rateChanges.expire(SystemClock.uptimeMillis());
-            if (expired.contains(StreamRateChanges.Answer.AUTOMATIC_NO_ANSWER)) {
-                bitrateHandler.removeCallbacks(updateRateChangeBitrate);
-                LimeLog.warning("Automatic bitrate: the host did not answer a rate change; off for this stream");
-                messages.alert(R.string.stream_rate_change_auto_no_answer, Toast.LENGTH_LONG);
-            }
-            if (expired.contains(StreamRateChanges.Answer.MANUAL_NO_ANSWER)) {
-                messages.alert(R.string.stream_rate_change_no_answer, Toast.LENGTH_LONG);
-            }
-            adaptation.scheduleRateChangeExpiry();
-        }
-    };
+    final Runnable expireRateChanges = streamLoops::runExpireRateChanges;
     java.util.concurrent.ExecutorService streamHealthThread;
+    // The quality tick, whole, through the decoder's door: ticks pause while a rebuild sets the decoder up again.
+    final Runnable updateQuality = () -> videoOutput.whenDecoderReady("tick", streamLoops::runQualityTick);
+    final Runnable updateBitrate = streamLoops::runUpdateBitrate;
 
-    final Runnable updateQuality = new Runnable() {
-        @Override public void run() {
-            if (!connected || adaptiveQuality == null || isFinishing()) return;
-            long now = SystemClock.uptimeMillis();
-            if (!foreground || streamMenu != null || hostActionInProgress ||
-                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode())) {
-                adaptiveQuality.suspend();
-                decoderRenderer.resetDecodeTiming();
-            } else if (pendingQualityTarget != null) {
-                decoderRenderer.resetDecodeTiming();
-                int[] shown = decoderRenderer.getStreamSize();
-                if (shown[0] == pendingQualityTarget.width && shown[1] == pendingQualityTarget.height) {
-                    pendingQualityTarget = null;
-                } else if (now - qualityRequestSentAt >= 10000) {
-                    adaptation.stopAdaptiveQualityWithError();
-                    return;
-                }
-            } else {
-                long rtt = MoonBridge.getEstimatedRttInfo();
-                AdaptiveQualityController.Target target = adaptiveQuality.sample(now,
-                        decoderRenderer.hasRecentVideoFrames(now), poorConnection,
-                        decoderRenderer.getNetworkFrameLossPercent(), decoderRenderer.getDecodeTimeMs(),
-                        rtt == -1 ? -1 : (float) (rtt & 0xffffffffL), decoderRenderer.getQueueDelayMs(),
-                        adaptation.adaptationThermalLevel(),
-                        adaptiveBitrate != null && adaptiveBitrate.hasRoomBeforeQualityReduction(),
-                        decoderRenderer.takeDecodeTiming(streamFps));
-                if (target != null && !adaptation.applyAdaptiveQuality(target, now)) return;
-            }
-            bitrateHandler.postDelayed(this, 1000);
-        }
-    };
-
-    final Runnable updateBitrate = new Runnable() {
-        @Override
-        public void run() {
-            if (!connected || !adaptation.isAdaptiveBitrateEnabled()) {
-                return;
-            }
-            if (!hostActionInProgress && streamMenu == null && SystemClock.uptimeMillis() >= adaptiveBitrateRetryAt) {
-                if (adaptiveBitrateRetryAt != 0) {
-                    adaptation.applyAdaptiveBitrate(adaptiveBitrateRetryTarget);
-                } else {
-                    long now = SystemClock.uptimeMillis();
-                    long rttInfo = MoonBridge.getEstimatedRttInfo();
-                    float jitterMs = rttInfo == -1 ? -1 : (float) (rttInfo & 0xffffffffL);
-                    int thermalLevel = adaptation.adaptationThermalLevel();
-                    if (adaptiveBitrate != null) adaptiveBitrate.setThermalLevel(thermalLevel);
-                    if (pyroWaveBitrate != null) pyroWaveBitrate.setThermalLevel(thermalLevel);
-                    int target = pyroWaveBitrate != null ?
-                            pyroWaveBitrate.sample(now, decoderRenderer.hasRecentVideoFrames(now), poorConnection,
-                                    decoderRenderer.getPyroWaveLossPercent(), decoderRenderer.getPyroWaveQueueDelayMs(),
-                                    decoderRenderer.getDecodeTimeMs(), jitterMs) :
-                            adaptiveBitrate.sample(now, decoderRenderer.hasRecentVideoFrames(now),
-                                    poorConnection, decoderRenderer.getNetworkFrameLossPercent(), decoderRenderer.getDecodeTimeMs(), jitterMs,
-                                    decoderRenderer.getQueueDelayMs());
-                    if (target != 0) {
-                        if (pyroWaveBitrate == null) {
-                            LimeLog.info("Device controls bitrate: " + currentBitrate + " -> " + target + " kbps (" +
-                                    adaptiveBitrate.lastReason() + ")");
-                        }
-                        adaptation.applyAdaptiveBitrate(target);
-                    }
-                }
-            } else {
-                if (adaptiveBitrate != null) adaptiveBitrate.suspend();
-                if (pyroWaveBitrate != null) pyroWaveBitrate.suspend();
-            }
-            bitrateHandler.postDelayed(this, 1000);
-        }
-    };
     String pcName;
     String appName;
     NvApp app;
     float desiredRefreshRate;
     float panelMaxRefreshRate;
+    // The rate chosen in Settings, before VRR raises it to the screen's top (nightjar#231).
+    int requestedFrameRate;
+    // The rate a stream votes and asks the PC for: the panel's top, or the rate chosen in Settings
+    // when that is higher, so VRR never settles on a stale current mode. Equals panelMaxRefreshRate
+    // with VRR off and under ARR.
+    float vrrRefreshRate;
     // Mid-stream reconfigure (0x5532): a stream at the phone's native resolution, or at the
     // panel's top refresh rate, follows fold, window and panel changes without reconnecting.
     boolean nativeResolutionStream;
     // A size chosen in settings: the host is never asked to change it to the panel's.
     boolean fixedStreamSize;
+    // Any size but a preset, a custom one too: on a squarish screen the window keeps the shape the
+    // stream was asked in (StreamOrientation.requested).
+    boolean keepsRequestedShape;
     boolean fpsFollowsDisplay;
     int streamFps;
     // The size the decoder was set up for (the negotiated one) or a reconfigure changed it to; 0 until then.
@@ -320,28 +261,8 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     boolean hostShapesStream;
     int lastWindowOrientation = Configuration.ORIENTATION_UNDEFINED;
     final StreamReconfigureRequester reconfigureRequester = new StreamReconfigureRequester();
-    final Runnable checkReconfigure = videoOutput::checkStreamReconfigure;
-    final android.hardware.display.DisplayManager.DisplayListener inputDisplayListener =
-            new android.hardware.display.DisplayManager.DisplayListener() {
-                @Override public void onDisplayAdded(int displayId) {}
-                @Override public void onDisplayRemoved(int displayId) {
-                    Display video = videoOutput.getVideoDisplay();
-                    if (video.getDisplayId() == displayId) streamConnection.noteVideoDisplay(video, true);
-                    if (externalPresentation != null && externalPresentation.getDisplay().getDisplayId() == displayId) {
-                        videoOutput.returnVideoToDevice();
-                    }
-                }
-                @Override public void onDisplayChanged(int displayId) {
-                    Display display = videoOutput.getVideoDisplay();
-                    if (display.getDisplayId() == displayId) streamConnection.noteVideoDisplay(display, false);
-                    if (conn != null && display.getDisplayId() == displayId) {
-                        videoOutput.updateInputPollingRate();
-                        // Also fires when a foldable moves the stream to its other screen.
-                        videoOutput.reportDisplayCaps();
-                        videoOutput.onDisplayModesChanged();
-                    }
-                }
-            };
+    final Runnable checkReconfigure = () -> videoOutput.whenDecoderReady("check", videoOutput::checkStreamReconfigure);
+    final DisplayManager.DisplayListener inputDisplayListener = streamLoops.inputDisplayListener();
     // Whether this stream asked for HDR (setting on, HDR10 display and decoder).
     boolean streamHdr;
     // 10-bit formats offered for 10-bit SDR (the setting), without asking the PC for HDR.
@@ -352,19 +273,13 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     // The last successful vote made by this activity, not a measurement of the display's rate.
     Float appSurfaceFrameRateVote;
     PendingIntent pipDisconnectIntent;
-    final BroadcastReceiver pipReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    PictureInPicturePolicy.canDisconnect(connected, isInPictureInPictureMode(), app.getRole())) {
-                menuActions.leaveStream();
-            }
-        }
-    };
+    final BroadcastReceiver pipReceiver = streamLoops.pipReceiver();
     InputCaptureProvider inputCaptureProvider;
     int modifierFlags = 0;
     boolean grabbedInput = true;
     boolean cursorVisible = false;
     StreamView streamView;
+    final StreamSafeAreaController safeArea = new StreamSafeAreaController(this);
     StreamView renderView;
     com.limelight.ui.StreamPresentation externalPresentation;
     com.limelight.ui.DesktopGestures desktopGestures;
@@ -375,13 +290,21 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     Surface videoSurface;
 
     boolean isHidingOverlays;
-    private boolean wasInPictureInPicture;
     TextView notificationOverlayView;
     int requestedNotificationOverlayVisibility = View.GONE;
     TextView performanceOverlayView;
     View performanceOverlayScroll;
     // What the host last said about holding the bitrate down for the network; null when it has not.
     LinkNoticeStatus linkNotice;
+    // The stream said once that the PC lowered the bitrate (GameAdaptation.noteLinkLowered).
+    boolean linkLoweredTold;
+    // The PC keeps this stream's bitrate: Never's takeover, the bitrate dialog's Keep my bitrate or a bitrate the
+    // player chose in the stream went out (any bitrate change makes it stand back). GameAdaptation.keepBitrateFromMenu.
+    boolean bitrateKept;
+    // The bitrate the player last chose in this stream, which Keep my bitrate keeps; 0 for none.
+    int playerBitrateKbps;
+    // The bitrate this stream started with (negotiated), which Keep my bitrate keeps when the player chose none.
+    int streamStartBitrateKbps;
     // The soft keyboard below Android 11, which tells an adjustNothing window nothing of it.
     LegacyKeyboardInsets legacyKeyboard;
     final Handler keyboardPanHandler = new Handler(Looper.getMainLooper());
@@ -395,6 +318,10 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     final com.limelight.ui.StreamMessages messages = new com.limelight.ui.StreamMessages(this);
     // From the first time the user opens USB devices until the stream stops.
     com.limelight.binding.usb.UsbForwarding usbForwarding;
+    /** Join requests and guests of this device's game, on hosts that offer them. */
+    StreamGuests streamGuests;
+    // Instant Replay over 0x554A, on a host that offers Stream DVR for this stream (GameConnection.startStreamDvr).
+    com.limelight.ui.StreamMenuDvrSection streamDvr;
     // Clipboard sync (0x5508) while this stream's PC runs it.
     com.limelight.utils.ClipboardSync clipboardSync;
     com.limelight.utils.HttpClipboardSync httpClipboardSync;
@@ -409,153 +336,26 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     // video display is off, invalid or gone, as of its last change.
     volatile boolean videoDisplayOff;
 
-    // Experimental: on Android TV, an HDR stream ends in stages (stop and release the decoder and
-    // video output, let the display settle, give the display mode back, settle again, then finish)
-    // so the HDR to SDR switch and the mode revert never overlap and wedge the TV's HDMI link.
-    // Everything else finishes at once, as always. See StagedStreamExit.
+    // Experimental: on Android TV, an HDR stream ends in stages (see StagedStreamExit / GameStagedExit).
     final StagedStreamExit stagedExit = new StagedStreamExit();
-    private final Handler exitHandler = new Handler(Looper.getMainLooper());
-    private final Runnable stagedExitRunnable = this::stagedExitTick;
     // True from the first finish() of a staged exit on; isFinishing() reports it so every
     // "is this stream ending" check in this class holds while the exit is staged.
     volatile boolean exiting;
-    private boolean exitFinished;
-    private boolean stagedExitStopDone;
-
-    @Override
-    public boolean isFinishing() {
-        return exiting || super.isFinishing();
-    }
-
-    @Override
-    public void finish() {
-        // Failures say so first; a hand-off to a new stream goes through finishNow.
-        if (!exitFinished && !exiting) streamConnection.playerLeft();
-        if (exitFinished) {
-            super.finish();
-        } else if (exiting) {
-            LimeLog.info("Exit: already in progress, ignoring finish()");
-        } else if (stagedExitApplies()) {
-            beginStagedExit();
-        } else {
-            exitFinished = true;
-            super.finish();
-        }
-    }
-
-    // For a hand-off to a new stream activity (reconnect, new intent): the stream is not ending.
-    void finishNow() {
-        exitFinished = true;
-        super.finish();
-    }
-
-    private boolean stagedExitApplies() {
-        return !isDestroyed() && attemptedConnection && decoderRenderer != null &&
-                StagedStreamExit.applies(streamConnection.isAndroidTv(),
-                        streamHdr || Boolean.TRUE.equals(decoderRenderer.getHostHdrReport()));
-    }
-
-    private void beginStagedExit() {
-        if (!stagedExit.begin(SystemClock.uptimeMillis())) return;
-        exiting = true;
-        LimeLog.info("Exit: staged (Android TV, HDR stream, Experimental)");
-        touchInput.setInputGrabState(false);
-        if (streamMenu != null) streamMenu.dismiss();
-        LimeLog.info("Exit: stopping the connection and releasing the decoder");
-        streamConnection.stopConnection();
-        exitHandler.post(stagedExitRunnable);
-    }
-
-    private void stagedExitTick() {
-        if (exitFinished || isDestroyed()) return;
-        long now = SystemClock.uptimeMillis();
-        Thread stopping = connectionStopThread;
-        if ((stopping == null || !stopping.isAlive()) && !stagedExitStopDone) {
-            stagedExitStopDone = true;
-            stagedExit.onStopFinished();
-            if (stagedExit.stopTimedOut()) LimeLog.info("Exit: connection stop finished late");
-        }
-        switch (stagedExit.poll(now)) {
-            case RELEASE_OUTPUT:
-                LimeLog.info(stagedExit.stopTimedOut() ?
-                        "Exit: connection stop still running after " + StagedStreamExit.STOP_TIMEOUT_MS +
-                                " ms, releasing the video output anyway and waiting for it before the mode restore" :
-                        "Exit: decoder released, releasing the video output");
-                releaseVideoOutput();
-                break;
-            case RESTORE_DISPLAY_MODE:
-                LimeLog.info("Exit: display settled, restoring the display mode");
-                restoreDisplayMode();
-                break;
-            case FINISH:
-                LimeLog.info("Exit: display settled, finishing");
-                exitFinished = true;
-                super.finish();
-                return;
-            default:
-                break;
-        }
-        exitHandler.postDelayed(stagedExitRunnable, StagedStreamExit.POLL_MS);
-    }
-
-    // Tears the video surface down, which ends the HDR output. The stop thread has released
-    // the decoder by now (or timed out; the surface callbacks then stop it as they always do).
-    private void releaseVideoOutput() {
-        // Where the display is now stays requested until RESTORE_DISPLAY_MODE: on Android 12+ the
-        // refresh rate may have been switched by the surface's frame-rate vote, which would
-        // otherwise be dropped together with the HDR output.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                android.view.Window window = videoOutput.getVideoWindow();
-                WindowManager.LayoutParams attributes = window.getAttributes();
-                attributes.preferredDisplayModeId = videoOutput.getVideoDisplay().getMode().getModeId();
-                window.setAttributes(attributes);
-            } catch (RuntimeException e) {
-                LimeLog.warning("Exit: could not pin the display mode: " + e);
-            }
-        }
-        if (streamView != null) streamView.setVisibility(View.GONE);
-        if (renderView != null && renderView != streamView) renderView.setVisibility(View.GONE);
-    }
-
-    // Gives back what prepareDisplayForRendering() and the pin above asked of the display, instead
-    // of leaving it to the window going away at the same time as something else. The surface is
-    // gone by now, so its frame-rate vote went with it.
-    private void restoreDisplayMode() {
-        try {
-            android.view.Window window = videoOutput.getVideoWindow();
-            WindowManager.LayoutParams attributes = window.getAttributes();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) attributes.preferredDisplayModeId = 0;
-            attributes.preferredRefreshRate = 0;
-            window.setAttributes(attributes);
-        } catch (RuntimeException e) {
-            LimeLog.warning("Exit: could not restore the display mode: " + e);
-        }
-    }
+    boolean exitFinished;
 
     WifiManager.WifiLock highPerfWifiLock;
     WifiManager.WifiLock lowLatencyWifiLock;
 
     boolean usbDriverServiceBound;
+    boolean usbDriverReleased;
     UsbDriverService.UsbDriverBinder usbDriverBinder;
-    ServiceConnection usbDriverServiceConnection = new ServiceConnection() {
-        @Override
-        public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
-            if (isFinishing() || isDestroyed() || connectionStopThread != null) {
-                return;
-            }
-            UsbDriverService.UsbDriverBinder binder = (UsbDriverService.UsbDriverBinder) iBinder;
-            usbDriverBinder = binder;
-            binder.setListener(controllerHandler);
-            binder.setStateListener(Game.this);
-            binder.start();
-        }
-
-        @Override
-        public void onServiceDisconnected(ComponentName componentName) {
-            usbDriverBinder = null;
-        }
-    };
+    SteamControllerBleManager steamControllerBleManager;
+    static final int REQUEST_BLUETOOTH_CONNECT = 0x5C26;
+    ServiceConnection usbDriverServiceConnection = streamLoops.usbDriverServiceConnection();
+    java.util.concurrent.ScheduledExecutorService nativeMenuThread;
+    final Runnable hideSystemUi = streamLoops::runHideSystemUi;
+    final Runnable toggleGrab = () -> touchInput.setInputGrabState(!grabbedInput);
+    private boolean backByController;
 
     public static final String EXTRA_HOST = "Host";
     public static final String EXTRA_PORT = "Port";
@@ -580,16 +380,51 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     // Packed full chroma failed in this session and the reconnect runs without it (not the setting).
     static final String EXTRA_PACKED_OFF = "PackedChromaOff";
     static final String EXTRA_MICROPHONE_MUTED = "rubylight.microphoneMuted";
+    // The mouse mode the player locked with the mouse mode hotkeys (AutomaticMouse.locked), which lasts for the stream
+    // and its automatic reconnects.
+    static final String EXTRA_MOUSE_MODE_LOCK = "rubylight.mouseModeLock";
     // When the user returned from that trip: marks the resume and starts its own deadline.
     static final String EXTRA_TRIP_RESUME_STARTED = "rubylight.tripResumeStarted";
+
+    /** Says that Controllers is Off, the one time it is due with {@code connected} controllers here. */
+    void sayControllersOff(int connected) {
+        if (controllersOff != null && !isFinishing() && controllersOff.take(connected)) {
+            messages.follow(getString(R.string.stream_controllers_off));
+        }
+    }
+
+    @Override
+    public boolean isFinishing() {
+        return exiting || super.isFinishing();
+    }
+
+    @Override
+    public void finish() {
+        if (stagedExitController.finish()) super.finish();
+    }
+
+    void finishSuper() {
+        super.finish();
+    }
+
+    // For a hand-off to a new stream activity (reconnect, new intent; GameRecovery.handOff): the stream is not ending.
+    void finishNow() {
+        exitFinished = true;
+        super.finish();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         com.limelight.ui.AppTheme.apply(this);
         super.onCreate(savedInstanceState);
+        // A hand-off in split screen starts this screen with CLEAR_TASK (GameRecovery.handOff). The copies of this
+        // intent that later starts make (the next hand-off, the second screen) must not clear a task themselves.
+        getIntent().setFlags(getIntent().getFlags() & ~Intent.FLAG_ACTIVITY_CLEAR_TASK);
         // One connection to a PC at a time: a stream ends Microphone only, whose close it then waits for.
         com.limelight.mic.MicOnlyService.stop(this);
         streamConnection.onCreate(savedInstanceState);
+        // Settings › Show motion readings; does nothing while it is off.
+        com.limelight.binding.input.GyroDiagnosticOverlay.attach(this);
     }
 
     static boolean isValidLaunch(String host, int port, String uniqueId, int appId, String appUuid) {
@@ -601,141 +436,26 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        videoOutput.configureStreamWindow();
-        if (controllerHandler == null || isFinishing()) {
-            return;
-        }
-
-        // Set requested orientation for possible new screen size
-        videoOutput.setPreferredOrientationForCurrentDisplay();
-        // Attaching a hardware keyboard or switching the IME's language changes the layout.
-        keyboardInput.reportKeyboardLayout();
-
-        // A fold, rotation or window change may change the native size
-        boolean turned = newConfig.orientation != lastWindowOrientation;
-        lastWindowOrientation = newConfig.orientation;
-        if (turned) videoOutput.noteRotationWithoutReconfigure();
-        videoOutput.scheduleReconfigureCheck(StreamOrientation.settleMs(streamOrientation, hostShapesStream, turned,
-                StreamReconfigureRequester.SETTLE_MS));
-
-        if (virtualController != null && prefConfig.onscreenController) {
-            // Refresh layout of OSC for possible new screen size
-            virtualController.refreshLayout();
-        }
-        // The modern controller and the microphone button follow their frame's size by themselves.
-
-        videoOutput.applyVideoScaling();
-
-        // Hide on-screen overlays in PiP mode
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            boolean inPictureInPicture = isInPictureInPictureMode();
-            boolean leftPictureInPicture = wasInPictureInPicture && !inPictureInPicture;
-            wasInPictureInPicture = inPictureInPicture;
-            if (inPictureInPicture) {
-                isHidingOverlays = true;
-                if (gameTouchControls != null) gameTouchControls.hideForPip(true);
-
-                if (virtualController != null) {
-                    virtualController.hide();
-                }
-                if (modernController != null) {
-                    modernController.finishEditing(false);
-                    modernController.hide();
-                }
-                touchInput.updateMicButton();
-                touchInput.updateMenuButton();
-                if (keyboardOverlay != null) {
-                    keyboardInput.hideKeyboardOverlay();
-                }
-                keyboardInput.hidePcKeyboard();
-
-                performanceOverlayScroll.setVisibility(View.GONE);
-                notificationOverlayView.setVisibility(View.GONE);
-                overlays.dismissStreamMenuHint(false);
-
-                // Disable sensors while in PiP mode
-                controllerHandler.disableSensors();
-
-                if (trackpadPointer != null) {
-                    trackpadPointer.stopMomentum();
-                    trackpadPointer.setCursorShown(false);
-                }
-
-                // Update GameManager state to indicate we're in PiP (still gaming, but interruptible)
-                UiHelper.notifyStreamEnteringPiP(this);
-            }
-            // Rotation, folding, a keyboard or dark mode also change the configuration; only a real
-            // way out of PiP restores what it hid.
-            else if (leftPictureInPicture) {
-                isHidingOverlays = false;
-                boolean canSendInput = conn != null && conn.canSendInput();
-                if (trackpadPointer != null) trackpadPointer.setCursorShown(true);
-                // A session without input permission keeps its controls hidden.
-                if (gameTouchControls != null && canSendInput) gameTouchControls.hideForPip(false);
-
-                // Restore overlays to previous state when leaving PiP
-
-                if (virtualController != null && prefConfig.onscreenController && canSendInput) {
-                    virtualController.show();
-                }
-                if (modernController != null && prefConfig.onscreenController && canSendInput) {
-                    modernController.show();
-                }
-                touchInput.updateMicButton();
-                touchInput.updateMenuButton();
-
-                if (prefConfig.enablePerfOverlay && app.getRole() != NvApp.Role.INPUT_ONLY) {
-                    performanceOverlayScroll.setVisibility(View.VISIBLE);
-                }
-
-                notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
-
-                // Enable sensors again after exiting PiP
-                controllerHandler.enableSensors();
-
-                // Update GameManager state to indicate we're out of PiP (gaming, non-interruptible)
-                UiHelper.notifyStreamExitingPiP(this);
-            }
-        }
-        overlays.updateHardwareMetricsPolling();
+        lifecycle.onConfigurationChanged(newConfig);
     }
 
-    public void setMetaKeyCaptureState(boolean enabled) {
-        keyboardInput.setMetaKeyCaptureState(enabled);
-    }
+    public void setMetaKeyCaptureState(boolean enabled) { keyboardInput.setMetaKeyCaptureState(enabled); }
+
+    /** Split screen, a freeform window or picture-in-picture: the stream does not fill the screen. */
+    boolean inWindow() { return isInMultiWindowMode() || isInPictureInPictureMode(); }
+
+    void reapplySystemKeys() { lifecycle.reapplySystemKeys(); }
 
     @Override
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
-
-        // PiP is only supported on Oreo and later, and we don't need to manually enter PiP on
-        // Android S and later. On Android R, we will use onPictureInPictureRequested() instead.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            if (autoEnterPip) {
-                try {
-                    // This has thrown all sorts of weird exceptions on Samsung devices
-                    // running Oreo. Just eat them and close gracefully on leave, rather
-                    // than crashing.
-                    enterPictureInPictureMode(videoOutput.getPictureInPictureParams(false));
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            }
-        }
+        lifecycle.onUserLeaveHint();
     }
 
     @Override
     @TargetApi(Build.VERSION_CODES.R)
     public boolean onPictureInPictureRequested() {
-        // Enter PiP when requested unless we're on Android 12 which supports auto-enter.
-        if (autoEnterPip && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            try {
-                enterPictureInPictureMode(videoOutput.getPictureInPictureParams(false));
-            } catch (IllegalStateException | IllegalArgumentException e) {
-                LimeLog.warning("Picture-in-picture unavailable");
-            }
-        }
-        return true;
+        return lifecycle.onPictureInPictureRequested();
     }
 
     @Override
@@ -743,10 +463,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         // A direct press can reach a split-screen window before its focus notification.
         // Only callbacks inside this dispatch may use that press as evidence of interaction.
         boolean previous = dispatchingDesktopTouch;
-        dispatchingDesktopTouch = event.isFromSource(InputDevice.SOURCE_CLASS_POINTER) &&
-                event.getActionMasked() != MotionEvent.ACTION_CANCEL &&
-                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                        (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0);
+        dispatchingDesktopTouch = lifecycle.isDesktopPointerTouch(event);
         try {
             return super.dispatchTouchEvent(event);
         } finally {
@@ -757,176 +474,31 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        desktopWindowFocused = hasFocus;
-
-        if (!hasFocus) {
-            touchInput.cancelTouchInput();
-            keyboardInput.releaseKeyboardInput();
-            touchInput.releaseMouseButtons();
-            if (virtualController != null) {
-                virtualController.releaseInput();
-            }
-            if (modernController != null) {
-                modernController.releaseInput();
-            }
-        }
-        if (controllerHandler != null) {
-            controllerHandler.setInputEnabled(hasFocus && grabbedInput);
-        }
-
-        // We can't guarantee the state of modifiers keys which may have
-        // lifted while focus was not on us. Clear the modifier state.
-        this.modifierFlags = 0;
-
-        // With Android native pointer capture, capture is lost when focus is lost,
-        // so it must be requested again when focus is regained.
-        if (inputCaptureProvider != null) {
-            inputCaptureProvider.onWindowFocusChanged(hasFocus);
-        }
-        // A copy made in another app goes once the stream is back in front.
-        if (clipboardSync != null) {
-            clipboardSync.focusChanged(hasFocus);
-        }
-        if (httpClipboardSync != null) {
-            httpClipboardSync.focusChanged(hasFocus);
-        }
-        if (hasFocus) {
-            // Let Android finish restoring IME focus before running a menu action.
-            getWindow().getDecorView().post(runWindowFocusActions);
-        }
+        lifecycle.onWindowFocusChanged(hasFocus);
     }
+
+    @Override public boolean isWindowedStream() { return videoOutput.isWindowedStream(); }
+    protected boolean windowCoversDisplay() { return videoOutput.windowCoversDisplay(); }
+    @Override public boolean usesFullDisplayForVideo() { return videoOutput.usesFullDisplayForVideo(); }
+    @Override public boolean keepsCornersClear() { return prefConfig != null && VideoScaling.keepsCornersClear(prefConfig.videoScaling); }
 
     @Override
-    public boolean isWindowedStream() {
-        return videoOutput.isWindowedStream();
-    }
-
-    protected boolean windowCoversDisplay() {
-        return videoOutput.windowCoversDisplay();
-    }
-
-    @Override
-    public boolean usesFullDisplayForVideo() {
-        return videoOutput.usesFullDisplayForVideo();
-    }
-
-    @SuppressLint("InlinedApi")
-    final Runnable hideSystemUi = new Runnable() {
-            @Override
-            public void run() {
-                View decor = getWindow().getDecorView();
-                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decor);
-
-                // Keep one edge-to-edge coordinate space. AdaptiveLayout applies the
-                // visible system-bar insets while windowed; fitting here as well would
-                // subtract them twice, particularly after leaving fullscreen on API 29.
-                if (isWindowedStream()) {
-                    Game.this.getWindow().getDecorView().setSystemUiVisibility(
-                            View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
-                            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
-                            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-                    controller.show(WindowInsetsCompat.Type.systemBars());
-                }
-                else {
-                    // Use immersive mode
-                    Game.this.getWindow().getDecorView().setSystemUiVisibility(
-                            View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
-                            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
-                            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
-                            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
-                            View.SYSTEM_UI_FLAG_FULLSCREEN |
-                            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    controller.hide(WindowInsetsCompat.Type.systemBars());
-                }
-            }
-    };
-
-    @Override
-    @TargetApi(Build.VERSION_CODES.N)
     public void onMultiWindowModeChanged(boolean isInMultiWindowMode) {
         super.onMultiWindowModeChanged(isInMultiWindowMode);
-        videoOutput.configureStreamWindow();
-        if (decoderRenderer == null) {
-            return;
-        }
-
-        // In multi-window, we don't want to use the full-screen layout
-        // flag. It will cause us to collide with the system UI.
-        // This function will also be called for PiP so we can cover
-        // that case here too.
-        if (isInMultiWindowMode) {
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        }
-        else {
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-        }
-
-        videoOutput.updatePipAutoEnter();
-        videoOutput.scheduleReconfigureCheck();
-
-        // Correct the system UI visibility flags
-        videoOutput.hideSystemUi(50);
+        lifecycle.onMultiWindowModeChanged(isInMultiWindowMode);
     }
 
     @Override
     protected void onDestroy() {
-        if (nativeMenuThread != null) nativeMenuThread.shutdownNow();
-        if (streamHealthThread != null) streamHealthThread.shutdownNow();
-        // A staged exit still waiting on the display ends here with the activity.
-        exitHandler.removeCallbacksAndMessages(null);
-        exitFinished = true;
-        streamConnection.stopConnection();
-        if (externalPresentation != null) {
-            externalPresentation.setOnDismissListener(null);
-            externalPresentation.dismiss();
-            externalPresentation = null;
-        }
-        ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE))
-                .unregisterDisplayListener(inputDisplayListener);
-        if (spinner != null) { spinner.dismiss(); spinner = null; }
-        SpinnerDialog.closeDialogs(this);
-        Dialog.closeDialogs(this);
-        getWindow().getDecorView().removeCallbacks(hideSystemUi);
-        getWindow().getDecorView().removeCallbacks(toggleGrab);
-        if (pipDisconnectIntent != null) {
-            unregisterReceiver(pipReceiver);
-            pipDisconnectIntent.cancel();
-        }
-        bitrateHandler.removeCallbacksAndMessages(null);
-        keyboardPanHandler.removeCallbacks(keyboardPan);
-        if (legacyKeyboard != null) legacyKeyboard.stop();
-
-        if (controllerHandler != null) {
-            controllerHandler.destroy();
-        }
-        if (keyboardTranslator != null) {
-            InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
-            inputManager.unregisterInputDeviceListener(keyboardTranslator);
-            inputManager.unregisterInputDeviceListener(pcKeyboardDeviceListener);
-        }
-
-        if (usbDriverServiceBound) {
-            unbindService(usbDriverServiceConnection);
-            usbDriverServiceBound = false;
-        }
-
-        // Destroy the capture provider
-        if (inputCaptureProvider != null) {
-            inputCaptureProvider.destroy();
-        }
-        LimeLog.info("Stream activity destroyed");
+        com.limelight.binding.input.GyroDiagnosticOverlay.detach(this);
+        lifecycle.onDestroy();
         super.onDestroy();
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        // singleTask can deliver a new shortcut launch to a stream still visible in PiP.
-        touchInput.setInputGrabState(false);
-        streamConnection.stopConnection();
-        finishNow();
-        startActivity(new Intent(intent));
+        lifecycle.onNewIntent(intent);
     }
 
     @Override
@@ -940,59 +512,12 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     protected void onResume() {
         super.onResume();
-        foreground = true;
-        if (streamRecovery.resumeStoppedStreamIfNeeded()) {
-            recoveryCancelledOnPause = false;
-            restoreInputOnResume = false;
-            return;
-        }
-        if (recoveryCancelledOnPause && !connected && !isFinishing()) {
-            displayedFailureDialog = true;
-            streamConnection.stopConnection();
-            if (spinner != null) { spinner.dismiss(); spinner = null; }
-            streamRecovery.showReconnectDialog(R.string.conn_terminated_title, getString(R.string.stream_recovery_paused));
-        }
-        recoveryCancelledOnPause = false;
-        if (restoreInputOnResume && connected) {
-            touchInput.setInputGrabState(true);
-        }
-        restoreInputOnResume = false;
-        overlays.updateHardwareMetricsPolling();
+        lifecycle.onResume();
     }
 
     @Override
     protected void onPause() {
-        touchInput.releaseDesktopInput();
-        if (trackpadPointer != null) trackpadPointer.stopMomentum();
-        if (gameTouchControls != null) gameTouchControls.releaseInput();
-        // Shown again on the next stream unless it was read.
-        overlays.dismissStreamMenuHint(false);
-        foreground = false;
-        recoveryCancelledOnPause = recoveryHandoffInProgress || pendingRecovery != null || (streamRecovery.isRecoveryAttempt() && connecting);
-        streamRecovery.cancelAutomaticRecovery();
-        overlays.stopHardwareMetricsPolling();
-        foregroundGeneration++;
-        streamMenuAction = null;
-        windowFocusActions.clear();
-        getWindow().getDecorView().removeCallbacks(runWindowFocusActions);
-        if (pendingConfirmation != null) {
-            pendingConfirmation.cancel();
-            launchConfirmationFinished();
-        }
-        if (streamMenu != null) {
-            restoreInputOnResume = restoreInputAfterMenu;
-            streamMenu.dismiss();
-        }
-        if (isFinishing()) {
-            // Stop any further input device notifications before we lose focus (and pointer capture)
-            if (controllerHandler != null) {
-                controllerHandler.stop();
-            }
-
-            // Ungrab input to prevent further input device notifications
-            touchInput.setInputGrabState(false);
-        }
-
+        lifecycle.onPause();
         super.onPause();
     }
 
@@ -1002,93 +527,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         // Home, or the screen going off; a finishing screen has been through finish or is handing off.
         if (!isFinishing() && !isChangingConfigurations()) streamConnection.playerLeft();
         com.limelight.preferences.LinkGate.release(this, this);
-        if (adaptiveLayout != null) adaptiveLayout.stop();
-        streamRecovery.rememberStreamForResume(true);
-
-        if (streamMenu != null) {
-            streamMenu.dismiss();
-        }
-
-        if (spinner != null) { spinner.dismiss(); spinner = null; }
-        SpinnerDialog.closeDialogs(this);
-        Dialog.closeDialogs(Game.this);
-
-        if (virtualController != null) {
-            virtualController.hide();
-        }
-        if (modernController != null) {
-            modernController.finishEditing(false);
-            modernController.hide();
-        }
-        if (micButton != null) micButton.setSuppressed(true);
-        if (menuButton != null) menuButton.setShown(false);
-
-        if (conn != null) {
-            int videoFormat = decoderRenderer.getActiveVideoFormat();
-
-            displayedFailureDialog = true;
-            streamConnection.stopConnection();
-
-            if (prefConfig.enableLatencyToast) {
-                int averageEndToEndLat = decoderRenderer.getAverageEndToEndLatency();
-                int averageDecoderLat = decoderRenderer.getAverageDecoderLatency();
-                String message = null;
-                if (averageEndToEndLat > 0) {
-                    message = getResources().getString(R.string.conn_client_latency)+" "+averageEndToEndLat+" ms";
-                    if (averageDecoderLat > 0) {
-                        message += " ("+getResources().getString(R.string.conn_client_latency_hw)+" "+averageDecoderLat+" ms)";
-                    }
-                }
-                else if (averageDecoderLat > 0) {
-                    message = getResources().getString(R.string.conn_hardware_latency)+" "+averageDecoderLat+" ms";
-                }
-
-                // Add the video codec to the post-stream toast
-                if (message != null) {
-                    message += " [";
-
-                    if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
-                        message += "H.264";
-                    }
-                    else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
-                        message += "HEVC";
-                    }
-                    else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0) {
-                        message += "AV1";
-                    }
-                    else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0) {
-                        message += "PyroWave";
-                    }
-                    else {
-                        message += "UNKNOWN";
-                    }
-
-                    if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0) {
-                        message += streamSdr10 && !Boolean.TRUE.equals(decoderRenderer.getHostHdrReport()) ?
-                                " 10-bit SDR" : " HDR";
-                    }
-
-                    message += "]";
-                }
-
-                if (message != null) {
-                    messages.alert(message, Toast.LENGTH_LONG);
-                }
-            }
-
-            // Clear the tombstone count if we terminated normally
-            synchronized (tombstonePrefs) {
-                if (!reportedCrash && tombstonePrefs.getInt("CrashCount", 0) != 0) {
-                    tombstonePrefs.edit()
-                            .putInt("CrashCount", 0)
-                            .putInt("LastNotifiedCrashCount", 0)
-                            .remove("CrashHostUuid")
-                            .apply();
-                }
-            }
-        }
-
-        if (streamRecovery.finishesWhenStopped()) finish();
+        lifecycle.onStopAfterLinkGate();
     }
 
     @Override
@@ -1096,19 +535,8 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         onBack(backByController);
     }
 
-    /** Back: leaves the layout editor or the PC keyboard, else opens the menu, focused when a controller or remote sent it. */
     void onBack(boolean byController) {
-        if (modernController != null && modernController.isEditing()) {
-            // Back leaves the layout editor without keeping its changes, as Cancel does.
-            modernController.finishEditing(false);
-        } else if (connected && keyboardInput.isPcKeyboardVisible()) {
-            keyboardInput.hidePcKeyboard();
-        } else if (connected) {
-            if (byController) showStreamMenuFromController();
-            else showStreamMenu();
-        } else {
-            super.onBackPressed();
-        }
+        if (!lifecycle.onBack(byController)) super.onBackPressed();
     }
 
     @Override
@@ -1116,169 +544,91 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         super.attachBaseContext(UiHelper.localeContext(base));
     }
 
-    public void leaveStreamFromController() {
-        menuActions.leaveStreamFromController();
-    }
-
-    public void showStreamMenu() {
-        menuActions.showStreamMenu(false);
-    }
-
+    public void leaveStreamFromController() { menuActions.leaveStreamFromController(); }
+    public void showStreamMenu() { menuActions.showStreamMenu(false); }
     /** A controller, remote or key opened the menu: its first tile shows focus at once, so the next press moves it. */
-    public void showStreamMenuFromController() {
-        menuActions.showStreamMenu(true);
-    }
+    public void showStreamMenuFromController() { menuActions.showStreamMenu(true); }
+    public void steerStreamMenu(int keyCode) { menuActions.steerStreamMenu(keyCode); }
 
-    java.util.concurrent.ScheduledExecutorService nativeMenuThread;
-
-    public void steerStreamMenu(int keyCode) {
-        menuActions.steerStreamMenu(keyCode);
-    }
-
-    /** The stream doctor's findings, evidence and connection facts; shared with the debug fixture. */
     static StringBuilder healthText(Context context, com.limelight.utils.StreamHealth.Report report, String connection) {
-        StringBuilder text = new StringBuilder(context.getString(R.string.health_intro, report.samples));
-        if (!report.recent || report.samples < 3) text.append("\n\n").append(context.getString(R.string.health_insufficient));
-        else if (report.findings.isEmpty()) text.append("\n\n").append(context.getString(R.string.health_no_issue));
-        int[] descriptions = {R.string.health_network, R.string.health_decoder, R.string.health_host,
-                R.string.health_presentation, R.string.health_heat};
-        for (com.limelight.utils.StreamHealth.Finding finding : report.findings) {
-            text.append("\n\n").append(finding == com.limelight.utils.StreamHealth.Finding.PERIODIC ?
-                    context.getString(R.string.health_periodic,
-                            com.limelight.utils.WifiDiagnostics.period(context, report.stallPeriodMs), report.stalls) :
-                    finding == com.limelight.utils.StreamHealth.Finding.BURSTS ?
-                    context.getString(R.string.health_bursts, report.lateSamples, report.samples) :
-                    context.getString(descriptions[finding.ordinal()]));
-        }
-        text.append("\n\n").append(context.getString(
-                report.hostIncludesSend ? R.string.health_evidence_send : R.string.health_evidence,
-                healthMeasurement(context, report.worstLossPercent), healthMeasurement(context, report.worstDecodeMs),
-                healthMeasurement(context, report.worstHostP95Ms), healthMeasurement(context, report.worstDisplayP95Ms)));
-        text.append("\n\n").append(context.getString(R.string.wifi_heading)).append('\n').append(connection);
-        return text;
+        return GameStatusText.healthText(context, report, connection);
     }
 
-    private static String healthMeasurement(Context context, float value) {
-        return Float.isFinite(value) && value >= 0 ? String.format(Locale.getDefault(), "%.1f", value) :
-                context.getString(R.string.latency_unavailable);
-    }
-
-    /**
-     * The doctor's bitrate trial runs only while nothing automatic owns the bitrate: the host's
-     * adaptive bitrate, automatic bitrate on this device (0x553C) or adaptive quality.
-     */
     static boolean healthTrialAllowed(boolean adaptiveBitrate, boolean rateChangeBitrate, boolean adaptiveQuality) {
-        return !adaptiveBitrate && !rateChangeBitrate && !adaptiveQuality;
+        return GameStatusText.healthTrialAllowed(adaptiveBitrate, rateChangeBitrate, adaptiveQuality);
     }
 
-    // Creates the on-screen controller the settings ask for, or brings the existing one back.
-    void showOnscreenController() {
-        if (prefConfig.modernOnscreenController()) {
-            if (modernController == null) {
-                String game = com.limelight.binding.input.TouchLayout.profileKey(getIntent().getStringExtra(EXTRA_PC_UUID),
-                        app.getAppUuid(), app.getAppId());
-                modernController = new com.limelight.binding.input.pad.ModernController(this,
-                        (FrameLayout) streamView.getParent(), new com.limelight.binding.input.HeldInputState.Sink() {
-                            // The WASD stick: Windows virtual-key codes, sent like the PC keyboard's keys.
-                            @Override public void key(int key, boolean down) { keyboardInput.sendOnScreenKey(key, down); }
-                            @Override public void mouse(int button, boolean down) { }
-                            @Override public void gamepad(int buttons, short leftX, short leftY, short rightX, short rightY,
-                                                          byte leftTrigger, byte rightTrigger) {
-                                // The same on-screen gamepad report as the classic controller.
-                                if (controllerHandler != null) controllerHandler.reportOscState(buttons,
-                                        leftX, leftY, rightX, rightY, leftTrigger, rightTrigger);
-                            }
-                        }, prefConfig, game);
-                modernController.setOnLayoutChanged(() -> {
-                    if (micButton != null) micButton.place();
-                    if (menuButton != null) menuButton.place();
-                });
-                modernController.refreshLayout();
-            }
-            modernController.show();
-            return;
-        }
-        if (virtualController == null) {
-            virtualController = new VirtualController(controllerHandler, (FrameLayout) streamView.getParent(), this);
-        }
-        virtualController.refreshLayout();
-        virtualController.show();
-    }
+    boolean onscreenControlsShown() { return onscreenControls.onscreenControlsShown(); }
+    void setPhysicalControllerConnected(boolean connected) { onscreenControls.setPhysicalControllerConnected(connected); }
+    void setControllerModels(java.util.List<String[]> models) { onscreenControls.setControllerModels(models); }
+    void onGameButtonsEditing() { onscreenControls.onGameButtonsEditing(); }
+    void hideOnscreenControllers() { onscreenControls.hideOnscreenControllers(); }
+    void showOnscreenController() { onscreenControls.showOnscreenController(); }
+    void ensureOnscreenControllers() { onscreenControls.ensureOnscreenControllers(); }
 
     interface RouteProbe { String problem(String host, int port); }
 
-    /** An immediate no-route error: no address toward the PC (yet), or its name does not resolve. */
-    static boolean routeMissing(java.io.IOException e) {
-        // Android's socket layer throws NoRouteToHostException for EHOSTUNREACH and
-        // BindException ("Address not available") for EADDRNOTAVAIL, without the errno.
-        if (e instanceof java.net.UnknownHostException || e instanceof java.net.NoRouteToHostException ||
-                e instanceof java.net.BindException) return true;
-        if (!(e.getCause() instanceof android.system.ErrnoException)) return false;
-        int errno = ((android.system.ErrnoException) e.getCause()).errno;
-        return errno == android.system.OsConstants.ENETUNREACH || errno == android.system.OsConstants.EHOSTUNREACH ||
-                errno == android.system.OsConstants.EADDRNOTAVAIL;
-    }
-
-    // What became of each value asked for, in plain words.
     static String rateChangeText(Context context, RateChangeResult result) {
-        StringBuilder text = new StringBuilder();
-        double mbps = result.bitrateKbps / 1000.0;
-        switch (result.bitrateStatus) {
-            case RateChangeResult.STATUS_APPLIED:
-                text.append(context.getString(R.string.stream_rate_change_bitrate_applied, mbps));
-                break;
-            case RateChangeResult.STATUS_CLAMPED:
-                text.append(context.getString(R.string.stream_rate_change_bitrate_clamped, mbps,
-                        rateChangeReason(context, result.bitrateReason)));
-                break;
-            case RateChangeResult.STATUS_REFUSED:
-                text.append(context.getString(R.string.stream_rate_change_bitrate_refused, mbps,
-                        rateChangeReason(context, result.bitrateReason)));
-                break;
-            default:
-                break;
-        }
-        String fps = BigDecimal.valueOf(result.fpsMillihz, 3).stripTrailingZeros().toPlainString();
-        int fpsText = result.fpsStatus == RateChangeResult.STATUS_APPLIED ? R.string.stream_rate_change_fps_applied :
-                result.fpsStatus == RateChangeResult.STATUS_CLAMPED ? R.string.stream_rate_change_fps_clamped :
-                result.fpsStatus == RateChangeResult.STATUS_REFUSED ? R.string.stream_rate_change_fps_refused : 0;
-        if (fpsText != 0) {
-            if (text.length() > 0) text.append('\n');
-            text.append(fpsText == R.string.stream_rate_change_fps_applied ? context.getString(fpsText, fps) :
-                    context.getString(fpsText, fps, rateChangeReason(context, result.fpsReason)));
-        }
-        return text.toString();
+        return GameStatusText.rateChangeText(context, result);
     }
 
     static String rateChangeReason(Context context, int reason) {
-        switch (reason) {
-            case RateChangeResult.REASON_INVALID: return context.getString(R.string.stream_rate_change_reason_invalid);
-            case RateChangeResult.REASON_DISABLED: return context.getString(R.string.stream_rate_change_reason_disabled);
-            case RateChangeResult.REASON_CODEC: return context.getString(R.string.stream_rate_change_reason_codec);
-            case RateChangeResult.REASON_HOST_LIMIT: return context.getString(R.string.stream_rate_change_reason_host_limit);
-            case RateChangeResult.REASON_ENCODER_LIMIT: return context.getString(R.string.stream_rate_change_reason_encoder_limit);
-            case RateChangeResult.REASON_ENCODER_FAILED: return context.getString(R.string.stream_rate_change_reason_encoder_failed);
-            case RateChangeResult.REASON_SUPERSEDED: return context.getString(R.string.stream_rate_change_reason_superseded);
-            default: return context.getString(R.string.stream_rate_change_reason_other);
-        }
-    }
-
-    final Runnable toggleGrab = new Runnable() {
-        @Override
-        public void run() {
-            touchInput.setInputGrabState(!grabbedInput);
-        }
-    };
-
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        return handleKeyDown(event) || super.onKeyDown(keyCode, event);
+        return GameStatusText.rateChangeReason(context, reason);
     }
 
     @Override
-    public boolean handleKeyDown(KeyEvent event) {
-        return keyboardInput.handleKeyDown(event);
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_UNKNOWN
+                && (event.getFlags() & KeyEvent.FLAG_FALLBACK) == 0
+                && com.limelight.binding.input.ControllerButtonMap.isScanCodeSource(
+                        com.limelight.binding.input.ControllerButtonMap.sourceForKey(
+                                event.getKeyCode(), event.getScanCode()))) {
+            int source = event.getSource();
+            InputDevice dev = event.getDevice();
+            boolean controller = (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                    || (dev != null && ((dev.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                            || (dev.getSources() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK));
+            if (controller) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && handleKeyDown(event)) return true;
+                if (event.getAction() == KeyEvent.ACTION_UP && handleKeyUp(event)) return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
+
+    boolean isSteamControllerLizardEvent(InputDevice device) {
+        return device != null
+                && steamControllerBleManager != null
+                && steamControllerBleManager.hasLiveLink()
+                && ((device.getVendorId() == com.limelight.binding.input.driver.SteamController2026Driver.VALVE_VENDOR_ID
+                        && device.getProductId() == com.limelight.binding.input.driver.SteamController2026Driver.PRODUCT_ID_BLE)
+                    || SteamControllerBleManager.looksLikeSteamControllerName(device.getName()));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_BLUETOOTH_CONNECT
+                && grantResults != null
+                && grantResults.length > 0
+                && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                && steamControllerBleManager != null
+                && !usbDriverReleased
+                && !isFinishing()
+                && !isDestroyed()) {
+            steamControllerBleManager.start();
+        }
+        // The microphone opens with a connection, so the stream joins again to use it.
+        if (requestCode == MIC_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && connected) {
+            streamRecovery.reconnectStream(false, true);
+        }
+
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) { return handleKeyDown(event) || super.onKeyDown(keyCode, event); }
+    @Override public boolean handleKeyDown(KeyEvent event) { return keyboardInput.handleKeyDown(event); }
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
@@ -1293,180 +643,69 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         }
     }
 
-    private boolean backByController;
-
-    @Override
-    public boolean handleKeyUp(KeyEvent event) {
-        return keyboardInput.handleKeyUp(event);
-    }
-
-    @Override
-    public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+    @Override public boolean handleKeyUp(KeyEvent event) { return keyboardInput.handleKeyUp(event); }
+    @Override public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
         return keyboardInput.handleKeyMultiple(event) || super.onKeyMultiple(keyCode, repeatCount, event);
     }
-
-    @Override
-    public boolean handleTextInput(CharSequence text) {
-        return keyboardInput.handleTextInput(text);
-    }
-
-    // The microphone opens with a connection, so the stream joins again to use it.
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == MIC_PERMISSION_REQUEST && grantResults.length > 0 &&
-                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && connected) {
-            streamRecovery.reconnectStream(false, true);
-        }
-    }
-
-    public void toggleKeyboard() {
-        keyboardInput.toggleKeyboard();
-    }
-
-    @Override
-    public boolean onGenericMotionEvent(MotionEvent event) {
-        return touchInput.handleMotionEvent(null, event) || super.onGenericMotionEvent(event);
-
-    }
-
-    @Override
-    public boolean onGenericMotion(View view, MotionEvent event) {
-        return touchInput.handleMotionEvent(view, event);
-    }
-
+    @Override public boolean handleTextInput(CharSequence text) { return keyboardInput.handleTextInput(text); }
+    @Override public void toggleKeyboard() { keyboardInput.toggleKeyboard(); }
+    @Override public boolean onGenericMotionEvent(MotionEvent event) { return touchInput.handleMotionEvent(null, event) || super.onGenericMotionEvent(event); }
+    @Override public boolean onGenericMotion(View view, MotionEvent event) { return touchInput.handleMotionEvent(view, event); }
     @SuppressLint("ClickableViewAccessibility")
-    @Override
-    public boolean onTouch(View view, MotionEvent event) {
-        return touchInput.onTouch(view, event);
-    }
+    @Override public boolean onTouch(View view, MotionEvent event) { return touchInput.onTouch(view, event); }
 
-    @Override
-    public void stageStarting(final String stage) {
-        streamConnection.stageStarting(stage);
-    }
+    @Override public void stageStarting(final String stage) { streamConnection.stageStarting(stage); }
 
     @Override
     public void stageComplete(String stage) {
+        // The host has accepted this stream's launch or resume: the second screen need not wait for the
+        // rest of the handshake and the first frame. The user can leave before this reaches the UI.
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            DualScreen.start(this);
+        });
     }
 
-    @Override
-    public void stageFailed(final String stage, final int portFlags, final int errorCode) {
-        streamConnection.stageFailed(stage, portFlags, errorCode);
-    }
+    @Override public void stageFailed(final String stage, final int portFlags, final int errorCode) { streamConnection.stageFailed(stage, portFlags, errorCode); }
 
-    /** A recorded decoder setup failure at a video stage: this device's failure, not the host's. */
     public static boolean isDecoderStageFailure(DecoderSetupFailure decoderFailure, String stage) {
-        return decoderFailure != null && stage.contains("video");
+        return GameStatusText.isDecoderStageFailure(decoderFailure, stage);
     }
 
-    /** The stream dialog's text for a failed stage: the decoder's reason, else the connection error, else the host's. */
     public static String startupFailureText(Context context, DecoderSetupFailure decoderFailure, String stage,
                                             String connectionErrorMessage, int errorCode) {
-        if (isDecoderStageFailure(decoderFailure, stage)) {
-            return decoderFailure.message(context);
-        }
-        if (connectionErrorMessage != null) {
-            return connectionErrorMessage;
-        }
-        return context.getString(errorCode == 0 ? R.string.startup_connection_failed :
-                R.string.startup_host_error, errorCode);
+        return GameStatusText.startupFailureText(context, decoderFailure, stage, connectionErrorMessage, errorCode);
     }
 
-    static String terminationDescription(int errorCode) {
-        String code = Math.abs(errorCode) > 1000 ? "0x" + Integer.toHexString(errorCode) : Integer.toString(errorCode);
-        switch (errorCode) {
-            case MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC: return code + " (no video traffic)";
-            case MoonBridge.ML_ERROR_NO_VIDEO_FRAME: return code + " (no complete video frame)";
-            case MoonBridge.ML_ERROR_UNEXPECTED_EARLY_TERMINATION: return code + " (ended right after starting)";
-            case MoonBridge.ML_ERROR_PROTECTED_CONTENT: return code + " (protected content)";
-            case MoonBridge.ML_ERROR_FRAME_CONVERSION: return code + " (frame conversion failed on the PC)";
-            case MoonBridge.CLIENT_ERROR_VULKAN_RENDERER: return code + " (Vulkan renderer failed on this device)";
-            case MoonBridge.CLIENT_ERROR_PACKED_444_REFUSED: return code + " (full chroma not available with this PC)";
-            case MoonBridge.CLIENT_ERROR_HOST_GONE: return code + " (the PC is gone)";
-            case MoonBridge.CLIENT_ERROR_DECODER: return code + " (video decoder failed on this device)";
-            // This device's own code for a connection that ended without any reason from the PC.
-            case -1: return code + " (connection lost, no reason from the PC)";
-            default: return code + " (reported by the PC)";
-        }
-    }
+    static String terminationDescription(int errorCode) { return GameStatusText.terminationDescription(errorCode); }
+    static String errorCodeText(int errorCode) { return GameStatusText.errorCodeText(errorCode); }
 
-    /** Large codes are hex values, small ones decimal. */
-    static String errorCodeText(int errorCode) {
-        return Math.abs(errorCode) > 1000 ? Integer.toHexString(errorCode) : Integer.toString(errorCode);
-    }
-
-    @Override
-    public void connectionTerminated(final int reportedErrorCode) {
-        streamConnection.connectionTerminated(reportedErrorCode);
-    }
-
-    @Override
-    public void connectionStatusUpdate(final int connectionStatus) {
-        streamConnection.connectionStatusUpdate(connectionStatus);
-    }
-
-    @Override
-    public void streamNetworkLost() {
-        streamConnection.streamNetworkLost();
-    }
-
-    @Override
-    public void streamNetworkReturned(final int change, final boolean metered) {
-        streamConnection.streamNetworkReturned(change, metered);
-    }
-
-    @Override
-    public void connectionStarted() {
-        streamConnection.connectionStarted();
-    }
-
-    @Override
-    public void automaticStartStopped() {
-        streamConnection.automaticStartStopped();
-    }
-
-    @Override
-    public void displayMessage(final String message) {
-        streamConnection.displayMessage(message);
-    }
-
-    @Override
-    public void streamMoved(String device) {
-        streamConnection.streamMoved(device);
-    }
-
-    @Override
-    public void launchConfirmationRequired(LaunchConfirmation confirmation) {
-        streamConnection.launchConfirmationRequired(confirmation);
-    }
-
-    @Override
-    public void launchConfirmationFinished() {
-        streamConnection.launchConfirmationFinished();
-    }
-
-    @Override
-    public void launchActionCompleted(String message) {
-        streamConnection.launchActionCompleted(message);
-    }
-
-    @Override
-    public void displayTransientMessage(final String message) {
-        streamConnection.displayTransientMessage(message);
-    }
+    @Override public void connectionTerminated(final int reportedErrorCode) { streamConnection.connectionTerminated(reportedErrorCode); }
+    @Override public void connectionStatusUpdate(final int connectionStatus) { streamConnection.connectionStatusUpdate(connectionStatus); }
+    @Override public void streamNetworkLost() { streamConnection.streamNetworkLost(); }
+    @Override public void streamNetworkReturned(final int change, final boolean metered) { streamConnection.streamNetworkReturned(change, metered); }
+    @Override public void connectionStarted() { streamConnection.connectionStarted(); }
+    @Override public void automaticStartStopped() { streamConnection.automaticStartStopped(); }
+    @Override public void displayMessage(final String message) { streamConnection.displayMessage(message); }
+    @Override public void streamMoved(String device) { streamConnection.streamMoved(device); }
+    @Override public void launchConfirmationRequired(LaunchConfirmation confirmation) { streamConnection.launchConfirmationRequired(confirmation); }
+    @Override public void launchConfirmationFinished() { streamConnection.launchConfirmationFinished(); }
+    @Override public void launchActionCompleted(String message) { streamConnection.launchActionCompleted(message); }
+    @Override public void displayTransientMessage(final String message) { streamConnection.displayTransientMessage(message); }
 
     @Override
     public void rumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
-        LimeLog.info(String.format((Locale)null, "Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor));
-
+        if (rumbleLogFilter.shouldLogMotor(controllerNumber, lowFreqMotor, highFreqMotor)) {
+            LimeLog.info(String.format((Locale)null, "Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor));
+        }
         controllerHandler.handleRumble(controllerNumber, lowFreqMotor, highFreqMotor);
     }
 
     @Override
     public void rumbleTriggers(short controllerNumber, short leftTrigger, short rightTrigger) {
-        LimeLog.info(String.format((Locale)null, "Rumble on gamepad triggers %d: %04x %04x", controllerNumber, leftTrigger, rightTrigger));
-
+        if (rumbleLogFilter.shouldLogTriggers(controllerNumber, leftTrigger, rightTrigger)) {
+            LimeLog.info(String.format((Locale)null, "Rumble on gamepad triggers %d: %04x %04x", controllerNumber, leftTrigger, rightTrigger));
+        }
         controllerHandler.handleRumbleTriggers(controllerNumber, leftTrigger, rightTrigger);
     }
 
@@ -1476,48 +715,41 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
     }
 
-    @Override
-    public void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz) {
-        controllerHandler.handleSetMotionEventState(controllerNumber, motionType, reportRateHz);
-    }
-
-    @Override
-    public void setControllerLED(short controllerNumber, byte r, byte g, byte b) {
-        controllerHandler.handleSetControllerLED(controllerNumber, r, g, b);
-    }
+    @Override public void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz) { controllerHandler.handleSetMotionEventState(controllerNumber, motionType, reportRateHz); }
+    @Override public void setControllerLED(short controllerNumber, byte r, byte g, byte b) { controllerHandler.handleSetControllerLED(controllerNumber, r, g, b); }
 
     @Override
     public void linkNotice(int state, int ceilingKbps, int currentKbps) {
         LinkNoticeStatus status = LinkNoticeStatus.parse(state, ceilingKbps, currentKbps);
         runOnUiThread(() -> {
             linkNotice = status;
+            // A cut before the PC's answer to the bitrate query: that answer may hold it.
+            if (status != null) adaptation.pcLowered();
+            if (!adaptation.clientTookBitrate && rateChanges != null && rateChanges.automatic() != null) {
+                if (state == 0) rateChanges.automatic().syncHostLink(1, 1);
+                else if (status != null) rateChanges.automatic().syncHostLink(status.currentKbps, status.ceilingKbps);
+            }
+            adaptation.noteLinkLowered(status);
             if (performanceOverlayView != null) overlays.updatePerformanceOverlay();
         });
     }
 
-    @Override
-    public void rateChange(RateChangeResult result) {
-        runOnUiThread(() -> adaptation.onRateChange(result));
+    @Override public void rateChange(RateChangeResult result) { runOnUiThread(() -> adaptation.onRateChange(result)); }
+    @Override public void dvrState(int requestId, int state, int reason, int bufferedSecs, int capacitySecs, int recordingSecs,
+                                   long quotaUsedBytes, long quotaLimitBytes) {
+        runOnUiThread(() -> { if (streamDvr != null) streamDvr.onState(requestId, state, reason, bufferedSecs, recordingSecs); });
     }
-
-    @Override
-    public void textInput(int kind, int inputType, int flags, int element) {
-        runOnUiThread(() -> keyboardInput.onHostTextField(kind, inputType, flags, element));
+    @Override public void dvrClip(int requestId, int outcome, int reason, int durationSecs, long fileBytes) {
+        runOnUiThread(() -> { if (streamDvr != null) streamDvr.onClip(requestId, outcome, reason, durationSecs, fileBytes); });
     }
-
-    @Override
-    public void clipboardSync(String text) {
-        runOnUiThread(() -> {
-            if (clipboardSync != null) clipboardSync.received(text);
-        });
+    @Override public void quickSuspend(int requestId, int state, int reason, int suspendedCount, long suspendedSinceUnixMs) {
+        runOnUiThread(() -> menuActions.onQuickSuspendControl(requestId, state, reason, suspendedCount, suspendedSinceUnixMs));
     }
-
-    @Override
-    public void clipboardSyncRefused(int reason) {
-        runOnUiThread(() -> {
-            if (clipboardSync != null) clipboardSync.refused(reason);
-        });
-    }
+    @Override public void textInput(int kind, int inputType, int flags, int element) { runOnUiThread(() -> keyboardInput.onHostTextField(kind, inputType, flags, element)); }
+    @Override public void clipboardSync(String text) { runOnUiThread(() -> { if (clipboardSync != null) clipboardSync.received(text); }); }
+    @Override public void clipboardSyncRefused(int reason) { runOnUiThread(() -> { if (clipboardSync != null) clipboardSync.refused(reason); }); }
+    @Override public void launchCurtainChanged() { streamConnection.launchCurtain.changed(); }
+    @Override public void partyAudio(byte[] payload) { runOnUiThread(() -> menuActions.onPartyAudioWire(payload)); }
 
     @Override
     public void cursorShape(byte[] message) {
@@ -1526,12 +758,20 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     }
 
     @Override
-    public void controllerAudio(int kind, byte[] payload) { controllerHandler.handleControllerAudio(kind, payload); }
+    public void cursorPosition(boolean visible, int xNorm, int yNorm, int seq) {
+        HostCursorShapes shapes = hostCursorShapes;
+        if (shapes != null) shapes.acceptPosition(visible, xNorm, yNorm);
+    }
 
     @Override
-    public void controllerHaptics(short controllerNumber, int sequence, byte[] pcm) {
-        controllerHandler.handleControllerHaptics(controllerNumber, sequence, pcm);
+    public void cursorState(int flags, int xNorm, int yNorm, int clipLeft, int clipTop, int clipRight, int clipBottom,
+                            int seq) {
+        if (automaticMouse == null) return;
+        runOnUiThread(() -> touchInput.onCursorState(flags, xNorm, yNorm, clipLeft, clipTop, clipRight, clipBottom));
     }
+
+    @Override public void controllerAudio(int kind, byte[] payload) { controllerHandler.handleControllerAudio(kind, payload); }
+    @Override public void controllerHaptics(short controllerNumber, int sequence, byte[] pcm) { controllerHandler.handleControllerHaptics(controllerNumber, sequence, pcm); }
 
     @Override
     public void setAdaptiveTriggers(short controllerNumber, byte eventFlags, byte typeLeft,
@@ -1540,62 +780,31 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     }
 
     @Override
-    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+    public void steamHaptic(short controllerNumber, byte[] report) {
+        controllerHandler.handleSteamHaptic(controllerNumber, report);
+    }
+
+    @Override
+    public void steamSettings(short controllerNumber, byte command, byte[] triples) {
+        controllerHandler.handleSteamSettings(controllerNumber, command, triples);
+    }
+
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        if (decoderRenderer != null) decoderRenderer.updateRenderSize(width, height);
         streamConnection.startConnectionOnSurface();
     }
+    @Override public void surfaceCreated(SurfaceHolder holder) { streamConnection.configureVideoSurface(holder.getSurface()); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) { streamConnection.destroyVideoSurface(); }
 
-    @Override
-    public void surfaceCreated(SurfaceHolder holder) {
-        streamConnection.configureVideoSurface(holder.getSurface());
-    }
-
-    static int hdrStatusText(HdrPolicy.Status status) {
-        return hdrStatusText(status, false, false);
-    }
-
-    /**
-     * @param pyroWaveHostUpdate an HLG-only screen gets HDR10 on PyroWave because the host offers
-     *                           no HLG there (MediaCodecDecoderRenderer.isPyroWaveHlgNeedingHostUpdate)
-     * @param pyroWaveHlgRefused the same because this display's window refused HLG
-     *                           (MediaCodecDecoderRenderer.isPyroWaveHlgRefusedByDisplay)
-     */
+    static int hdrStatusText(HdrPolicy.Status status) { return hdrStatusText(status, false, false); }
     static int hdrStatusText(HdrPolicy.Status status, boolean pyroWaveHostUpdate, boolean pyroWaveHlgRefused) {
-        if (status == HdrPolicy.Status.PQ_ON_HLG_SCREEN && pyroWaveHostUpdate) {
-            return R.string.stream_hdr_pq_on_hlg_screen_host_update;
-        }
-        if (status == HdrPolicy.Status.PQ_ON_HLG_SCREEN && pyroWaveHlgRefused) {
-            return R.string.stream_hdr_pq_on_hlg_screen_display_refused;
-        }
-        switch (status) {
-            case NOT_NEGOTIATED: return R.string.stream_hdr_not_negotiated;
-            case HOST_SDR: return R.string.stream_hdr_host_sdr;
-            case NO_METADATA: return R.string.stream_hdr_no_metadata;
-            case OUTPUT_NOT_PQ: return R.string.stream_hdr_output_not_pq;
-            case PQ_ON_HLG_SCREEN: return R.string.stream_hdr_pq_on_hlg_screen;
-            case SHOWN_AS_SDR: return R.string.stream_hdr_vulkan_shown_as_sdr;
-            default: return 0;
-        }
+        return GameStatusText.hdrStatusText(status, pyroWaveHostUpdate, pyroWaveHlgRefused);
     }
-
-    static int vulkanHdrLimitText(HdrFormatPolicy.DrawnLimit limit) {
-        switch (limit) {
-            case DOLBY_VISION: return R.string.stream_hdr_vulkan_no_dolby_vision;
-            default: return 0;
-        }
+    static int vulkanHdrLimitText(HdrFormatPolicy.DrawnLimit limit, boolean forFrameWarp) {
+        return GameStatusText.vulkanHdrLimitText(limit, forFrameWarp);
     }
-
-    /** The once-per-PC words for a PyroWave limit; the Dolby Vision text takes HDR10 or HLG. */
     static int pyroWaveHdrLimitText(HdrFormatPolicy.DrawnLimit limit) {
-        switch (limit) {
-            case DOLBY_VISION: return R.string.stream_hdr_pyrowave_no_dolby_vision;
-            case HDR10_PLUS: return R.string.stream_hdr_pyrowave_no_hdr10_plus;
-            default: return 0;
-        }
-    }
-
-    @Override
-    public void surfaceDestroyed(SurfaceHolder holder) {
-        streamConnection.destroyVideoSurface();
+        return GameStatusText.pyroWaveHdrLimitText(limit);
     }
 
     @Override
@@ -1608,6 +817,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
 
     @Override
     public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
+        if (decoderRenderer != null) decoderRenderer.updateRenderSize(width, height);
         texture.setDefaultBufferSize(prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.width : width,
                 prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.height : height);
     }
@@ -1620,55 +830,20 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         return true;
     }
 
-    @Override
-    public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-    }
-
-    @Override
-    public void mouseMove(int deltaX, int deltaY) {
-        touchInput.mouseMove(deltaX, deltaY);
-    }
-
-    @Override
-    public void mouseButtonEvent(int buttonId, boolean down) {
-        touchInput.mouseButtonEvent(buttonId, down);
-    }
-
-    @Override
-    public void mouseVScroll(byte amount) {
-        conn.sendMouseScroll(amount);
-    }
-
-    @Override
-    public void mouseHScroll(byte amount) {
-        conn.sendMouseHScroll(amount);
-    }
-
-    @Override
-    public void keyboardEvent(boolean buttonDown, short keyCode) {
-        keyboardInput.keyboardEvent(buttonDown, keyCode);
-    }
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 
     @Override
     public void onSystemUiVisibilityChange(int visibility) {
-        // Don't do anything if we're not connected
-        if (!connected) {
-            return;
-        }
-
-        // This flag is set for all devices
-        if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
-            videoOutput.hideSystemUi(2000);
-        }
-        else if ((visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0) {
+        if (!connected) return;
+        if ((visibility & View.SYSTEM_UI_FLAG_FULLSCREEN) == 0 || (visibility & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) == 0) {
             videoOutput.hideSystemUi(2000);
         }
     }
 
     @Override
     public void onPerfUpdate(final String video, final String network, final String decode, final CharSequence statisticsText,
-                             final CharSequence compactText) {
-        overlays.onPerfUpdate(video, network, decode, statisticsText, compactText);
+                             final CharSequence compactText, final CharSequence microText) {
+        overlays.onPerfUpdate(video, network, decode, statisticsText, compactText, microText);
     }
 
     @Override
@@ -1685,17 +860,17 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         videoOutput.updatePipAutoEnter();
     }
 
+    @Override public void onSafeAreaChanged(int left, int top, int right, int bottom) {
+        if (modernController != null) modernController.setSafeInsets(left, top, right, bottom);
+    }
+
     @Override
     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
         switch (keyEvent.getAction()) {
-            case KeyEvent.ACTION_DOWN:
-                return handleKeyDown(keyEvent);
-            case KeyEvent.ACTION_UP:
-                return handleKeyUp(keyEvent);
-            case KeyEvent.ACTION_MULTIPLE:
-                return keyboardInput.handleKeyMultiple(keyEvent);
-            default:
-                return false;
+            case KeyEvent.ACTION_DOWN: return handleKeyDown(keyEvent);
+            case KeyEvent.ACTION_UP: return handleKeyUp(keyEvent);
+            case KeyEvent.ACTION_MULTIPLE: return keyboardInput.handleKeyMultiple(keyEvent);
+            default: return false;
         }
     }
 }

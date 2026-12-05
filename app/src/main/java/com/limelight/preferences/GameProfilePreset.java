@@ -67,11 +67,11 @@ public enum GameProfilePreset {
     void apply(HostStreamProfile own, int qualityKbps) {
         switch (this) {
             case COMPETITIVE:
-                own.pacing = PreferenceConfiguration.DEFAULT_FRAME_PACING;
+                FramePacingChoice.save(own, PreferenceConfiguration.DEFAULT_FRAME_PACING);
                 break;
             case SMOOTHNESS:
-                own.pacing = "smoothness";
-                own.vrr = Boolean.FALSE;
+                FramePacingChoice.save(own, FramePacingChoice.SMOOTHNESS);
+                own.vrr = false;
                 break;
             case QUALITY:
                 own.bitrate = qualityKbps;

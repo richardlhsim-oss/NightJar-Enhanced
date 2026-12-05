@@ -6,8 +6,6 @@
     <string name="refresh_diag_battery_saver">The screen stays at %2$s Hz, not the %1$s Hz asked for: battery saver limits it.</string>
     <string name="refresh_diag_thermal">The screen stays at %2$s Hz, not the %1$s Hz asked for: the device is hot and limits it to 60 Hz.</string>
     <string name="refresh_diag_unexplained">The screen stays at %2$s Hz, not the %1$s Hz asked for. Android gives no reason (modes: %3$s Hz).</string>
-    <string name="stream_vrr_old_android">Variable refresh needs Android 16, so the screen runs at its top rate. With a Rubylight PC, it switches to a matching lower rate only when the game’s frame rate would judder at the top rate and the screen can switch without blanking.</string>
-    <string name="stream_vrr_no_arr">This screen has no adaptive refresh rate, so variable refresh runs at the top rate. With a Rubylight PC, the screen switches to a matching lower rate only when the game’s frame rate would judder at the top rate and it can switch without blanking.</string>
     <string name="stream_vrr_arr_half_rate">The screen shows only %1$d of %2$d FPS: Android is holding it at half the stream’s rate.</string>
     <string name="stream_hdr_mode_unsupported">This screen mode can’t show HDR, so the stream is in SDR.</string>
     <string name="stream_hdr_not_negotiated">HDR was asked for, but the PC sent no HDR video, so the stream is in SDR.</string>
@@ -18,10 +16,11 @@
     <string name="stream_hdr_pq_on_hlg_screen">This screen shows HDR only as HLG, but the PC sends HDR10, so brightness and colors may look wrong.</string>
     <string name="stream_hdr_vulkan_shown_as_sdr">%1$s shown as SDR: the display refused HDR from “Render through Vulkan”.</string>
     <string name="stream_hdr_vulkan_no_dolby_vision">Dolby Vision needs “Render through Vulkan” off, so the stream is HDR10.</string>
+    <string name="stream_hdr_frame_warp_no_dolby_vision">Dolby Vision needs Frame Warp off, so the stream is HDR10.</string>
     <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+ is not passed on with “Render through Vulkan” on this Android version, so the stream is HDR10 without it.</string>
     <string name="stream_hdr_pyrowave_no_dolby_vision">Dolby Vision needs HEVC or AV1, so PyroWave streams %1$s.</string>
     <string name="stream_hdr_pyrowave_no_hdr10_plus">HDR10+ needs HEVC or AV1, so PyroWave streams HDR10 without it.</string>
-    <string name="stream_hdr_pq_on_hlg_screen_host_update">This screen shows HDR only as HLG, but the PC sends HDR10 on PyroWave, so brightness and colors may look wrong. Updating the PC’s host adds HLG on PyroWave.</string>
+    <string name="stream_hdr_pq_on_hlg_screen_host_update">This screen shows HDR only as HLG, but the PC sends HDR10 on PyroWave, so brightness and colors may look wrong. Updating the PC’s streaming app adds HLG on PyroWave.</string>
     <string name="stream_hdr_pq_on_hlg_screen_display_refused">This screen shows HDR only as HLG, but it refused HLG from PyroWave, so the PC sends HDR10 and brightness and colors may look wrong.</string>
     <string name="stream_hdr_pyrowave_hlg_lost">This screen took HLG from PyroWave before the stream, then didn’t show the stream as HLG.</string>
 </resources>

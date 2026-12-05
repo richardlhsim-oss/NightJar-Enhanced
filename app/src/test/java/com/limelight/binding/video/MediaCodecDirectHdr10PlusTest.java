@@ -1,0 +1,329 @@
+package com.limelight.binding.video;
+
+import android.app.Activity;
+import android.app.Application;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecInfo.CodecCapabilities;
+import android.media.MediaCodecInfo.CodecProfileLevel;
+import android.media.MediaFormat;
+import android.os.Bundle;
+import android.view.Display;
+import android.view.WindowManager;
+
+import com.limelight.PcViewLifecycleTest;
+import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.preferences.HdrFormatChoice;
+import com.limelight.preferences.PreferenceConfiguration;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.MediaCodecInfoBuilder.CodecCapabilitiesBuilder;
+import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowMediaCodecList;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.Assert.*;
+
+/**
+ * Direct-surface HDR10+ output without Vulkan (nightjar#272): decoder HDR10+ profile preference,
+ * {@code KEY_PROFILE} configuration with fallback, {@code KEY_HDR10_PLUS_INFO} output inspection,
+ * runtime {@code PARAMETER_KEY_HDR10_PLUS_INFO} forwarding, and overlay labeling.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 29, application = Application.class,
+        shadows = {PcViewLifecycleTest.NoNativeMoonBridge.class, MediaCodecDirectHdr10PlusTest.FakeCodec.class},
+        instrumentedPackages = "com.limelight.nvstream.jni")
+public class MediaCodecDirectHdr10PlusTest {
+    private static final String HEVC_HDR10 = "c2.qti.hevc.decoder.hdr10";
+    private static final String HEVC_HDR10_PLUS = "c2.qti.hevc.decoder.low_latency";
+    private static final String AV1_HDR10 = "c2.qti.av1.decoder.hdr10";
+    private static final String AV1_HDR10_PLUS = "c2.qti.av1.decoder.low_latency";
+
+    private static final byte[] HDR10_PLUS_T35_A = {
+            (byte) 0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x11, 0x22, 0x33
+    };
+    private static final byte[] HDR10_PLUS_T35_B = {
+            (byte) 0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x44, 0x55, 0x66
+    };
+
+    @Implements(MediaCodec.class)
+    public static class FakeCodec extends ShadowMediaCodec {
+        static final List<Bundle> parameters = new ArrayList<>();
+        static final List<MediaFormat> configuredFormats = new ArrayList<>();
+        static boolean refuseHdr10PlusProfile;
+        static RuntimeException refuseParameters;
+        static int dequeueIndex = 0;
+        static ByteBuffer inputBuffer = ByteBuffer.allocate(256);
+
+        @Implementation public static MediaCodec createByCodecName(String name) throws IOException {
+            return MediaCodec.createDecoderByType("video/avc");
+        }
+
+        @Implementation public void configure(MediaFormat format, android.view.Surface surface,
+                                              android.media.MediaCrypto crypto, int flags) {
+            configuredFormats.add(format);
+            if (refuseHdr10PlusProfile && MediaCodecSession.isHdr10PlusProfile(format)) {
+                throw new IllegalArgumentException("unsupported HDR10+ profile");
+            }
+        }
+
+        @Implementation public void start() {}
+        @Implementation public void setVideoScalingMode(int mode) {}
+        @Implementation public void setOnFrameRenderedListener(MediaCodec.OnFrameRenderedListener listener,
+                                                               android.os.Handler handler) {}
+        @Implementation public MediaFormat getInputFormat() {
+            return configuredFormats.isEmpty() ? MediaFormat.createVideoFormat("video/hevc", 1920, 1080) :
+                    configuredFormats.get(configuredFormats.size() - 1);
+        }
+
+        @Implementation public void setParameters(Bundle params) {
+            if (refuseParameters != null) throw refuseParameters;
+            parameters.add(params);
+        }
+
+        @Implementation public int dequeueInputBuffer(long timeoutUs) {
+            return dequeueIndex;
+        }
+
+        @Implementation public ByteBuffer getInputBuffer(int index) {
+            inputBuffer.clear();
+            return inputBuffer;
+        }
+
+        @Implementation public void queueInputBuffer(int index, int offset, int size, long ptsUs, int flags) {}
+        @Implementation public void release() {}
+    }
+
+    @Before
+    public void setUp() {
+        FakeCodec.parameters.clear();
+        FakeCodec.configuredFormats.clear();
+        FakeCodec.refuseHdr10PlusProfile = false;
+        FakeCodec.refuseParameters = null;
+        FakeCodec.dequeueIndex = 0;
+        FakeCodec.inputBuffer = ByteBuffer.allocate(256);
+        ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+        MediaCodecHelper.forgetCodecList();
+        ShadowMediaCodecList.addCodec(decoder("c2.qti.avc.decoder", "video/avc", CodecProfileLevel.AVCProfileHigh));
+        ShadowMediaCodecList.addCodec(decoder(HEVC_HDR10, "video/hevc", CodecProfileLevel.HEVCProfileMain10HDR10));
+        ShadowMediaCodecList.addCodec(decoder(HEVC_HDR10_PLUS, "video/hevc",
+                CodecProfileLevel.HEVCProfileMain10HDR10, CodecProfileLevel.HEVCProfileMain10HDR10Plus));
+        ShadowMediaCodecList.addCodec(decoder(AV1_HDR10, "video/av01", CodecProfileLevel.AV1ProfileMain10HDR10));
+        ShadowMediaCodecList.addCodec(decoder(AV1_HDR10_PLUS, "video/av01",
+                CodecProfileLevel.AV1ProfileMain10HDR10, CodecProfileLevel.AV1ProfileMain10HDR10Plus));
+    }
+
+    @After
+    public void tearDown() {
+        MediaCodecHelper.forgetCodecList();
+    }
+
+    private static MediaCodecInfo decoder(String name, String mime, int... profiles) {
+        CodecProfileLevel[] levels = new CodecProfileLevel[profiles.length];
+        for (int i = 0; i < profiles.length; i++) {
+            levels[i] = new CodecProfileLevel();
+            levels[i].profile = profiles[i];
+            levels[i].level = 0;
+        }
+        return MediaCodecInfoBuilder.newBuilder().setName(name).setIsHardwareAccelerated(true)
+                .setIsSoftwareOnly(false).setCapabilities(
+                        CodecCapabilitiesBuilder.newBuilder()
+                                .setMediaFormat(MediaFormat.createVideoFormat(mime, 3840, 2160))
+                                .setProfileLevels(levels)
+                                .setColorFormats(new int[] {CodecCapabilities.COLOR_FormatYUV420Flexible}).build())
+                .build();
+    }
+
+    private static void setDisplayHdrTypes(Activity activity, int... types) {
+        Display display = activity.getSystemService(WindowManager.class).getDefaultDisplay();
+        Shadows.shadowOf(display).setDisplayHdrCapabilities(display.getDisplayId(), 1000, 500, 0.05f, types);
+    }
+
+    private static MediaCodecDecoderRenderer createRenderer(Activity activity, HdrFormatChoice hdrChoice) {
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
+        prefs.hdrFormat = hdrChoice;
+        return new MediaCodecDecoderRenderer(activity, prefs, null, 0, false, true, "", null);
+    }
+
+    /** Wraps an ST 2094-40 T.35 payload in an HEVC Annex B prefix SEI NAL unit followed by a slice. */
+    private static byte[] hevcAuWithHdr10Plus(byte[] t35) {
+        byte[] au = new byte[4 + 2 + 2 + t35.length + 1 + 6];
+        int p = 0;
+        au[p++] = 0; au[p++] = 0; au[p++] = 0; au[p++] = 1;
+        au[p++] = (byte) (39 << 1); au[p++] = 1; // PREFIX_SEI_NUT
+        au[p++] = 4; // user_data_registered_itu_t_t35
+        au[p++] = (byte) t35.length;
+        System.arraycopy(t35, 0, au, p, t35.length);
+        p += t35.length;
+        au[p++] = (byte) 0x80; // rbsp_trailing_bits
+        au[p++] = 0; au[p++] = 0; au[p++] = 0; au[p++] = 1;
+        au[p++] = (byte) (1 << 1); au[p++] = 1; // TRAIL_R slice
+        return au;
+    }
+
+    /** Wraps an ST 2094-40 T.35 payload in an AV1 metadata OBU followed by a frame OBU. */
+    private static byte[] av1TuWithHdr10Plus(byte[] t35) {
+        int payloadLen = 1 + t35.length + 1;
+        byte[] tu = new byte[2 + payloadLen + 3];
+        int p = 0;
+        tu[p++] = (byte) ((5 << 3) | 0x02); // OBU_METADATA with obu_has_size_field=1
+        tu[p++] = (byte) payloadLen;
+        tu[p++] = 4; // METADATA_TYPE_ITUT_T35
+        System.arraycopy(t35, 0, tu, p, t35.length);
+        p += t35.length;
+        tu[p++] = (byte) 0x80; // trailing_bits
+        tu[p++] = (byte) ((6 << 3) | 0x02); // OBU_FRAME
+        tu[p++] = 1;
+        tu[p++] = 0x00;
+        return tu;
+    }
+
+    @Test
+    public void decoderSelectionPrefersHdr10PlusProfilesOnHdr10PlusDisplays() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            setDisplayHdrTypes(activity.get(),
+                    Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS);
+            MediaCodecDecoderRenderer hdr10PlusRenderer = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            assertEquals(HEVC_HDR10_PLUS, hdr10PlusRenderer.hevcDecoder.getName());
+            assertEquals(AV1_HDR10_PLUS, hdr10PlusRenderer.av1Decoder.getName());
+
+            // Explicit "HDR10 only" keeps HDR10-first selection.
+            MediaCodecDecoderRenderer hdr10Only = createRenderer(activity.get(), HdrFormatChoice.HDR10);
+            assertEquals(HEVC_HDR10, hdr10Only.hevcDecoder.getName());
+            assertEquals(AV1_HDR10, hdr10Only.av1Decoder.getName());
+
+            // Display without HDR10+ keeps HDR10-first selection.
+            setDisplayHdrTypes(activity.get(), Display.HdrCapabilities.HDR_TYPE_HDR10);
+            MediaCodecDecoderRenderer hdr10Display = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            assertEquals(HEVC_HDR10, hdr10Display.hevcDecoder.getName());
+            assertEquals(AV1_HDR10, hdr10Display.av1Decoder.getName());
+        }
+    }
+
+    @Test
+    public void configureRequestsHdr10PlusProfileAndFallsBackIfDecoderRefusesIt() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            setDisplayHdrTypes(activity.get(),
+                    Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS);
+            MediaCodecDecoderRenderer renderer = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_H265_MAIN10);
+            ReflectionHelpers.setField(renderer, "initialWidth", 2388);
+            ReflectionHelpers.setField(renderer, "initialHeight", 1080);
+            ReflectionHelpers.setField(renderer, "refreshRate", 120);
+
+            assertEquals(0, renderer.initializeDecoder(false));
+            assertEquals(CodecProfileLevel.HEVCProfileMain10HDR10Plus,
+                    FakeCodec.configuredFormats.get(0).getInteger(MediaFormat.KEY_PROFILE));
+            assertTrue(renderer.directHdr10Plus);
+            assertTrue(renderer.directHdr10PlusProfileSupported);
+
+            // If a decoder rejects KEY_PROFILE = HEVCProfileMain10HDR10Plus, configure retries cleanly without it.
+            FakeCodec.configuredFormats.clear();
+            FakeCodec.refuseHdr10PlusProfile = true;
+            assertEquals(0, renderer.initializeDecoder(false));
+            assertTrue(renderer.hdr10PlusProfileRefused);
+            MediaFormat accepted = FakeCodec.configuredFormats.get(FakeCodec.configuredFormats.size() - 1);
+            assertFalse(accepted.containsKey(MediaFormat.KEY_PROFILE));
+        }
+    }
+
+    @Test
+    public void directHdr10PlusForwardsChangedMetadataAndReportsOverlayWithoutVulkan() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            setDisplayHdrTypes(activity.get(),
+                    Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS);
+            MediaCodecDecoderRenderer renderer = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_H265_MAIN10);
+            ReflectionHelpers.setField(renderer, "initialWidth", 2388);
+            ReflectionHelpers.setField(renderer, "initialHeight", 1080);
+            ReflectionHelpers.setField(renderer, "refreshRate", 120);
+            ReflectionHelpers.setField(renderer, "currentHdrMode", Boolean.TRUE);
+            assertEquals(0, renderer.initializeDecoder(false));
+
+            // Before any HDR10+ metadata arrives, overlay stays plain "HDR".
+            assertFalse(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+            assertEquals("HDR", HdrFormatPolicy.overlayWord(renderer.announcedHdrFormat, renderer.dolbyVisionActive,
+                    MediaCodecHdrControl.directPassesHdr10Plus(renderer)));
+
+            // First frame with HDR10+ SEI forwards PARAMETER_KEY_HDR10_PLUS_INFO and activates "HDR10+" label.
+            byte[] auA = hevcAuWithHdr10Plus(HDR10_PLUS_T35_A);
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, auA, auA.length);
+            assertEquals(1, FakeCodec.parameters.size());
+            assertArrayEquals(HDR10_PLUS_T35_A,
+                    FakeCodec.parameters.get(0).getByteArray(MediaCodec.PARAMETER_KEY_HDR10_PLUS_INFO));
+            assertTrue(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+            assertEquals("HDR10+", HdrFormatPolicy.overlayWord(renderer.announcedHdrFormat, renderer.dolbyVisionActive,
+                    MediaCodecHdrControl.directPassesHdr10Plus(renderer)));
+
+            // Identical metadata on the next frame skips redundant setParameters calls.
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, auA, auA.length);
+            assertEquals(1, FakeCodec.parameters.size());
+
+            // Changed metadata forwards the new T.35 payload.
+            byte[] auB = hevcAuWithHdr10Plus(HDR10_PLUS_T35_B);
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, auB, auB.length);
+            assertEquals(2, FakeCodec.parameters.size());
+            assertArrayEquals(HDR10_PLUS_T35_B,
+                    FakeCodec.parameters.get(1).getByteArray(MediaCodec.PARAMETER_KEY_HDR10_PLUS_INFO));
+        }
+    }
+
+    @Test
+    public void refusedRuntimeHdr10PlusParameterDoesNotCrashAndOutputFormatConfirmsHdr10Plus() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            setDisplayHdrTypes(activity.get(),
+                    Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS);
+            MediaCodecDecoderRenderer renderer = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_AV1_MAIN10);
+            ReflectionHelpers.setField(renderer, "initialWidth", 2388);
+            ReflectionHelpers.setField(renderer, "initialHeight", 1080);
+            ReflectionHelpers.setField(renderer, "refreshRate", 120);
+            ReflectionHelpers.setField(renderer, "currentHdrMode", Boolean.TRUE);
+            assertEquals(0, renderer.initializeDecoder(false));
+            assertEquals(CodecProfileLevel.AV1ProfileMain10HDR10Plus,
+                    FakeCodec.configuredFormats.get(0).getInteger(MediaFormat.KEY_PROFILE));
+
+            FakeCodec.refuseParameters = new UnsupportedOperationException("not supported");
+            byte[] tuA = av1TuWithHdr10Plus(HDR10_PLUS_T35_A);
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, tuA, tuA.length);
+            assertTrue(renderer.directHdr10PlusParamRefused);
+            assertFalse(renderer.directHdr10PlusParamApplied);
+            assertTrue(FakeCodec.parameters.isEmpty());
+            // In-band HDR10+ decoder profile still reports HDR10+ active once metadata is seen in stream.
+            assertTrue(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+
+            // Subsequent metadata changes do not retry refused setParameters.
+            FakeCodec.refuseParameters = null;
+            byte[] tuB = av1TuWithHdr10Plus(HDR10_PLUS_T35_B);
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, tuB, tuB.length);
+            assertTrue(FakeCodec.parameters.isEmpty());
+
+            // Output format carrying KEY_HDR10_PLUS_INFO independently confirms direct HDR10+.
+            renderer.directHdr10PlusProfileSupported = false;
+            renderer.directHdr10PlusNoted = null;
+            assertFalse(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+            MediaFormat output = MediaFormat.createVideoFormat("video/raw", 2388, 1080);
+            output.setByteBuffer(MediaFormat.KEY_HDR10_PLUS_INFO, ByteBuffer.wrap(HDR10_PLUS_T35_A));
+            renderer.framePresenter.onOutputFormatChanged(output);
+            assertTrue(renderer.directHdr10PlusOutputConfirmed);
+            assertTrue(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+        }
+    }
+}

@@ -1,8 +1,8 @@
 <resources>
-    <string name="gpu_driver_title">Snapdragon GPU driver</string>
+    <string name="gpu_driver_title">Custom GPU driver</string>
     <string name="gpu_driver_system">System GPU driver</string>
-    <string name="gpu_driver_explanation">PyroWave can use an Adreno driver ZIP with meta.json and arm64 libraries. Choose a package you trust that supports your GPU and Android version. Changes apply to the next stream and only affect this app. If loading fails, the app uses the system driver. After a crash with a custom driver, the next launch returns to the system driver. Compatibility and performance still depend on your phone and driver.</string>
-    <string name="gpu_driver_unsupported">Custom drivers require Android 10 or newer, a 64-bit arm64 app and an Adreno GPU. This device uses the system GPU driver.</string>
+    <string name="gpu_driver_explanation">Loads a custom Adreno or Mali (MediaTek) Vulkan driver ZIP (with meta.json and arm64 libraries) for PyroWave and Vulkan rendering. Use only packages you trust that match your GPU and Android version. Applies on the next stream to Nightjar only, and falls back to the system driver after a load error or crash.</string>
+    <string name="gpu_driver_unsupported">Custom drivers require Android 10 or newer, a 64-bit arm64 app and an Adreno or Mali (MediaTek) GPU. This device uses the system GPU driver.</string>
     <string name="gpu_driver_system_fallback">Using the system GPU driver after a custom-driver failure.</string>
     <string name="gpu_driver_import">Import driver ZIP</string>
     <string name="gpu_driver_no_picker">Install a file picker to import a driver ZIP.</string>
@@ -11,4 +11,12 @@
     <string name="gpu_driver_imported">Imported and selected: %1$s</string>
     <string name="gpu_driver_working">Checking the driver…</string>
     <string name="gpu_driver_error">Driver operation failed: %1$s</string>
+    <string name="gpu_driver_failed_open">Custom driver failed: Android did not let Nightjar load it. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_load">Custom driver failed: its library did not load on this phone, often because it needs a library this Android version lacks. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_start">Custom driver failed: it loaded but did not start Vulkan on this phone. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_no_gpu">Custom driver failed: it loaded but found no GPU it supports on this phone. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_not_vulkan">Custom driver failed: its library is not an Android Vulkan driver, so it may be built for another system. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_features">Custom driver failed: it runs on this GPU but lacks features PyroWave needs. Using the system GPU driver.</string>
+    <string name="gpu_driver_failed_hdr">Custom driver failed: it has no HDR output for PyroWave. Using the system GPU driver; an SDR stream can still use the custom driver.</string>
+    <string name="gpu_driver_failed_stream">Custom driver failed: it passed its check but did not start the stream. Using the system GPU driver.</string>
 </resources>

@@ -3,60 +3,19 @@
 
 use super::apps::AppRole;
 use super::capabilities::{Family, Feature, HostCapabilities};
+use super::launch_warning::LaunchWarning;
 use super::luminance::DisplayLuminance;
 use super::transport::encode_query;
-use super::xml;
-use super::{der, Error};
+use super::{
+    Error, LAUNCH_READ_TIMEOUT, LONG_CONNECT_TIMEOUT, Scheme, ServerInfo, der, launch_failure, xml,
+};
 use crate::sdp::AudioConfiguration;
 use rubylight_protocol::clipboard_sync;
 use rubylight_protocol::fec_report::{FecChoice, LAUNCH_PARAMETER};
 use rubylight_protocol::rate_change;
+use std::time::Duration;
 
-/// What the PC's displays do during the stream (Rubylight's `hostDisplay`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum HostDisplay {
-    /// The host's own settings decide; nothing is sent.
-    #[default]
-    HostDefault,
-    Exclusive,
-    ExtendedPrimary,
-    Extended,
-    ExtendedIsolated,
-    ExtendedPrimaryIsolated,
-    Physical,
-}
-
-impl HostDisplay {
-    pub fn wire_value(self) -> Option<&'static str> {
-        match self {
-            Self::HostDefault => None,
-            Self::Exclusive => Some("exclusive"),
-            Self::ExtendedPrimary => Some("extended_primary"),
-            Self::Extended => Some("extended"),
-            Self::ExtendedIsolated => Some("extended_isolated"),
-            Self::ExtendedPrimaryIsolated => Some("extended_primary_isolated"),
-            Self::Physical => Some("physical"),
-        }
-    }
-
-    /// Only a stream chooses; Remote Monitor and Remote Input keep the host's settings.
-    pub fn for_role(self, role: AppRole) -> Self {
-        if role == AppRole::Stream {
-            self
-        } else {
-            Self::HostDefault
-        }
-    }
-
-    /// Whether the launch asks for a virtual display; the host default keeps the setting.
-    pub fn requests_virtual_display(self, virtual_display_setting: bool) -> bool {
-        match self {
-            Self::HostDefault => virtual_display_setting,
-            Self::Physical => false,
-            _ => true,
-        }
-    }
-}
+pub use nightjar_policy::http::HostDisplay;
 
 /// Everything Nightjar sends to start or resume a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +61,9 @@ pub struct LaunchRequest {
     /// Rubylight's prepared controller list (`rlControllers`), empty for none.
     pub prepared_controllers: String,
     pub gamepad_mask: u32,
+    /// The slots in `gamepad_mask` that hold PlayStation controllers (`psmap`), so a host can
+    /// prepare DualShock or DualSense pads for them; sent masked by `gamepad_mask`.
+    pub playstation_mask: u32,
     pub persist_gamepads: bool,
     /// The video FEC to ask for (`rlFecPercentage`); `None`, and any host without
     /// `Feature::ClientFec`, keep the host's own.
@@ -115,9 +77,25 @@ pub struct LaunchRequest {
     /// Asks a Rubylight host for clipboard sync (`rlClipboardSync=1`); it offers 0x5508 on
     /// DESCRIBE when the device's clipboard permissions allow it.
     pub clipboard_sync: bool,
+    /// Asks a host that follows a game's start ([`Feature::LaunchCurtain`]) for its curtain
+    /// state (`rlLaunchCurtain=1`, control message 0x5548), so the client can cover the PC's
+    /// desktop and launchers until the game is in front. Only a stream with a picture asks.
+    pub launch_curtain: bool,
+    /// Opts this stream into Couch Party Audio control sync (`rlPartyAudio=1`, `0x554C`) when
+    /// the host advertises [`Feature::PartyAudio`].
+    pub party_audio: bool,
     /// The display's luminance, sent at launch to hosts other than Rubylight (which gets it in
     /// the DisplayCaps control message); `None` leaves it to the host.
     pub display_luminance: Option<DisplayLuminance>,
+    /// RTX HDR for this stream (`rlRtxHdr`): `Some` turns it on or off over the app's choice,
+    /// `None` follows the app. Sent only for an enhancement the host offers
+    /// ([`HostCapabilities::nvidia_enhancements`]).
+    pub rtx_hdr: Option<bool>,
+    /// RTX Video enhancement for this stream (`rlRtxVideo`), as `rtx_hdr`.
+    pub rtx_video: Option<bool>,
+    /// "HDR10 only": asks an HDR stream without HDR10+ and HDR Vivid (`rlHdrDynamic=0`). Sent
+    /// only to hosts with [`HostCapabilities::hdr_dynamic_control`].
+    pub hdr_static_only: bool,
 }
 
 impl Default for LaunchRequest {
@@ -147,12 +125,18 @@ impl Default for LaunchRequest {
             ri_key_id: 0,
             prepared_controllers: String::new(),
             gamepad_mask: 0,
+            playstation_mask: 0,
             persist_gamepads: false,
             fec: None,
             rate_change: false,
             confirm_replace: false,
             clipboard_sync: false,
+            launch_curtain: false,
+            party_audio: false,
             display_luminance: None,
+            rtx_hdr: None,
+            rtx_video: None,
+            hdr_static_only: false,
         }
     }
 }
@@ -168,10 +152,162 @@ pub const CONFIRM_REPLACE: &str = "rlConfirmReplace";
 /// The 410 a host that confirms replacement (Rubylight, Vibepollo) refuses a launch with while
 /// another app runs; any other 410 is not a prompt.
 const REPLACE_PROMPT: &str = "An app is already running. Launch this app again within 60 seconds to confirm that you want to close it.";
+const TERMINATE_PROMPT: &str = "This will close the active stream but leave Remote Monitor and Remote Input connected. Launch Terminate again within 60 seconds to confirm this was intentional.";
 
 /// Whether a refused launch asks the user to confirm closing the running app.
 pub fn asks_to_confirm_replace(error: &Error) -> bool {
     matches!(error, Error::Status { code: 410, message } if message == REPLACE_PROMPT)
+}
+
+/// Whether a refused Terminate control-tile launch asks for confirmation.
+pub fn asks_to_confirm_terminate(error: &Error) -> bool {
+    matches!(error, Error::Status { code: 410, message } if message == TERMINATE_PROMPT)
+}
+
+fn reports_410(error: &Error, messages: &[&str]) -> bool {
+    let Error::Status { code: 410, message } = error else {
+        return false;
+    };
+    let trimmed = message.trim().strip_suffix('.').unwrap_or(message.trim());
+    messages
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(trimmed))
+}
+
+/// Whether a 410 reply reports that a remote role control tile succeeded.
+pub fn is_role_completed(role: AppRole, error: &Error) -> bool {
+    match role {
+        AppRole::RemoteMonitor => reports_410(
+            error,
+            &[
+                "Remote monitor disconnected",
+                "Remote Monitor disconnected successfully",
+            ],
+        ),
+        AppRole::InputOnly => reports_410(
+            error,
+            &[
+                "Remote input disconnected",
+                "Remote Input disconnected successfully",
+            ],
+        ),
+        AppRole::Stream => false,
+    }
+}
+
+/// Whether a 410 reply reports that a Terminate control tile succeeded.
+pub fn is_terminate_completed(error: &Error) -> bool {
+    reports_410(
+        error,
+        &[
+            "Application terminated",
+            "Active stream terminated. Remote Monitor and Remote Input remain connected",
+            "App terminated",
+        ],
+    )
+}
+
+/// Generates a random 16-byte remote input key.
+pub fn random_ri_key() -> [u8; 16] {
+    super::crypto::random::<16>()
+}
+
+impl super::HostClient {
+    /// Starts an app. Waits up to [`LAUNCH_READ_TIMEOUT`] while the host prepares the session,
+    /// then fails with [`super::LaunchUnanswered`]. None when the host declined without an error status.
+    pub fn launch(
+        &self,
+        request: &LaunchRequest,
+        server_info: &ServerInfo,
+    ) -> Result<Option<Launched>, Error> {
+        self.start("launch", request, server_info)
+    }
+
+    /// Rejoins the running app.
+    pub fn resume(
+        &self,
+        request: &LaunchRequest,
+        server_info: &ServerInfo,
+    ) -> Result<Option<Launched>, Error> {
+        self.start("resume", request, server_info)
+    }
+
+    fn start(
+        &self,
+        verb: &str,
+        request: &LaunchRequest,
+        server_info: &ServerInfo,
+    ) -> Result<Option<Launched>, Error> {
+        self.launch_with_timeout(verb, request, server_info, LAUNCH_READ_TIMEOUT)
+    }
+
+    pub fn launch_with_timeout(
+        &self,
+        verb: &str,
+        request: &LaunchRequest,
+        server_info: &ServerInfo,
+        read_timeout: Duration,
+    ) -> Result<Option<Launched>, Error> {
+        self.launch_with_capabilities(
+            verb,
+            request,
+            &server_info.capabilities,
+            server_info.nvidia_server(),
+            read_timeout,
+        )
+    }
+
+    pub fn launch_with_capabilities(
+        &self,
+        verb: &str,
+        request: &LaunchRequest,
+        caps: &HostCapabilities,
+        nvidia: bool,
+        read_timeout: Duration,
+    ) -> Result<Option<Launched>, Error> {
+        let query = request.query(caps, nvidia);
+        let started = std::time::Instant::now();
+        let raw = self
+            .request_text(
+                Scheme::Https,
+                verb,
+                Some(&query),
+                LONG_CONNECT_TIMEOUT,
+                Some(read_timeout),
+            )
+            .map_err(|e| launch_failure(e, started.elapsed(), read_timeout))?;
+        parse_launch_reply(&raw, verb == "resume")
+    }
+
+    /// Disconnects a secondary role tile (`RemoteMonitor` or `InputOnly`) via `/launch`.
+    pub fn disconnect_role(&self, role: AppRole) -> Result<bool, Error> {
+        let app_id = match role {
+            AppRole::RemoteMonitor => 2_147_483_502,
+            AppRole::InputOnly => 2_147_483_503,
+            AppRole::Stream => return Err(Error::InvalidArgument("Not a remote role".into())),
+        };
+        let query = format!(
+            "appid={app_id}&rikey={}&rikeyid=0&localAudioPlayMode=0",
+            der::hex_encode(&random_ri_key())
+        );
+        let parsed = self
+            .request_text(
+                super::Scheme::Https,
+                "launch",
+                Some(&query),
+                super::LONG_CONNECT_TIMEOUT,
+                Some(super::READ_TIMEOUT),
+            )
+            .and_then(|raw| {
+                xml::parse_reply(&raw)?.required_text("gamesession")?;
+                Ok(())
+            });
+        match parsed {
+            Ok(()) => Ok(false),
+            Err(err) if is_role_completed(role, &err) => Ok(true),
+            Err(err) => Err(err),
+        }
+    }
 }
 
 impl LaunchRequest {
@@ -307,11 +443,17 @@ impl LaunchRequest {
         q.push_str(&format!(
             "&remoteControllersBitmap={gamepads}&gcmap={gamepads}"
         ));
+        // Additive: hosts that do not read it ignore it.
+        let playstation = self.playstation_mask & gamepads & 0xFFFF;
+        q.push_str(&format!("&psmap={playstation}"));
         let persist = self.role != AppRole::RemoteMonitor && self.persist_gamepads;
         q.push_str(&format!("&gcpersist={}", u8::from(persist)));
         // The display's luminance as Moonlight V+ sends it to Sunshine-family hosts; a Rubylight
         // host gets it in the DisplayCaps control message once the stream runs.
-        if let Some(luminance) = self.display_luminance.filter(|_| !input_only && caps.family() != Family::Rubylight) {
+        if let Some(luminance) = self
+            .display_luminance
+            .filter(|_| !input_only && caps.family() != Family::Rubylight)
+        {
             q.push_str(&luminance.query_parameters());
         }
         if caps.family() == Family::Rubylight {
@@ -323,11 +465,41 @@ impl LaunchRequest {
         if let Some(fec) = self.fec.filter(|_| caps.has(Feature::ClientFec)) {
             q.push_str(&format!("&{LAUNCH_PARAMETER}={}", fec.as_param()));
         }
-        if self.clipboard_sync && caps.family() == Family::Rubylight {
+        if self.clipboard_sync
+            && self.role != AppRole::RemoteMonitor
+            && caps.family() == Family::Rubylight
+        {
             q.push_str(&format!("&{}=1", clipboard_sync::LAUNCH_PARAMETER));
         }
         if self.rate_change {
             q.push_str(&format!("&{}=1", rate_change::LAUNCH_PARAMETER));
+        }
+        if self.launch_curtain && self.role == AppRole::Stream && caps.has(Feature::LaunchCurtain) {
+            q.push_str(&format!(
+                "&{}=1",
+                rubylight_protocol::launch_curtain::LAUNCH_PARAMETER
+            ));
+        }
+        if self.party_audio && self.role == AppRole::Stream && caps.party_audio_control() {
+            q.push_str(&format!(
+                "&{}=1",
+                rubylight_protocol::party_audio::LAUNCH_PARAMETER
+            ));
+        }
+        if !input_only {
+            for (name, value) in rubylight_protocol::nvidia_enhance::launch_parameters(
+                caps.nvidia_enhancements(),
+                self.rtx_hdr,
+                self.rtx_video,
+            ) {
+                q.push_str(&format!("&{name}={value}"));
+            }
+        }
+        if self.hdr_static_only && self.hdr && !input_only && caps.hdr_dynamic_control() {
+            q.push_str(&format!(
+                "&{}=0",
+                rubylight_protocol::hdr::DYNAMIC_LAUNCH_PARAMETER
+            ));
         }
         q.push_str(CORE_LAUNCH_PARAMETERS);
         q
@@ -339,6 +511,8 @@ impl LaunchRequest {
 pub struct Launched {
     /// `sessionUrl0`: the RTSP URL (rtsp:// or rtspenc://); missing on old GFE.
     pub rtsp_session_url: Option<String>,
+    /// A non-fatal setup fallback to show once the stream runs ([`LaunchWarning`]).
+    pub warning: Option<LaunchWarning>,
 }
 
 /// Reads a launch (`resume` false) or resume reply; None when the host answered 0.
@@ -350,343 +524,9 @@ pub fn parse_launch_reply(text: &str, resume: bool) -> Result<Option<Launched>, 
     }
     Ok(Some(Launched {
         rtsp_session_url: root.find_text("sessionUrl0"),
+        warning: super::launch_warning::parse(text, &root),
     }))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::capabilities::{Availability, Reason};
-    use super::super::serverinfo::{tests::RUBYLIGHT, ServerInfo};
-    use super::*;
-
-    fn rubylight() -> HostCapabilities {
-        rubylight_host(true)
-    }
-
-    /// The Rubylight fixture, with or without `DisplayScaleVersion`.
-    fn rubylight_host(display_scale: bool) -> HostCapabilities {
-        // The fixture's virtual display driver is not ready; make it ready.
-        let mut xml = RUBYLIGHT.replace(
-            "<VirtualDisplayDriverReady>false</VirtualDisplayDriverReady>",
-            "<VirtualDisplayDriverReady>true</VirtualDisplayDriverReady>",
-        );
-        if display_scale {
-            xml = xml.replace("</root>", "<DisplayScaleVersion>1</DisplayScaleVersion></root>");
-        }
-        ServerInfo::parse(&xml, 47989).unwrap().capabilities
-    }
-
-    fn request() -> LaunchRequest {
-        LaunchRequest {
-            app_id: 881_448_767,
-            ri_key: core::array::from_fn(|i| i as u8),
-            ri_key_id: -2_147_483_525,
-            ..Default::default()
-        }
-    }
-
-    const KEY: &str = "000102030405060708090A0B0C0D0E0F";
-
-    #[test]
-    fn plain_sunshine_launch() {
-        let caps = HostCapabilities::UNKNOWN;
-        assert_eq!(
-            request().query(&caps, false),
-            format!(
-                "appid=881448767&mode=1920x1080x60&additionalStates=1&sops=1&rikey={KEY}&rikeyid=-2147483525\
-                 &localAudioPlayMode=0&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
-            )
-        );
-    }
-
-    #[test]
-    fn ten_bit_sdr_says_hdr_mode_zero_and_hdr_still_wins() {
-        // Without hdrMode=0 a host streams the 10-bit format as HDR (hardware lane 4a: every
-        // 10-bit SDR stream to desktop Nightjar ended at once on an SDR display).
-        for caps in [HostCapabilities::UNKNOWN, rubylight()] {
-            let sdr = LaunchRequest {
-                ten_bit_sdr: true,
-                ..request()
-            };
-            assert_eq!(
-                sdr.query(&caps, false),
-                request()
-                    .query(&caps, false)
-                    .replace("&localAudioPlayMode=", "&hdrMode=0&localAudioPlayMode=")
-            );
-            let hdr = LaunchRequest { hdr: true, ..sdr.clone() };
-            let q = hdr.query(&caps, false);
-            assert!(q.contains("&hdrMode=1&") && !q.contains("hdrMode=0"), "{q}");
-            let input = LaunchRequest {
-                role: AppRole::InputOnly,
-                ..sdr
-            };
-            assert!(!input.query(&caps, false).contains("hdrMode"));
-        }
-        assert!(!request().query(&rubylight(), false).contains("hdrMode"));
-    }
-
-    #[test]
-    fn the_display_scale_goes_when_chosen_with_or_without_the_virtual_display_switch() {
-        let query = |virtual_display, dpi| {
-            LaunchRequest { virtual_display, virtual_display_dpi: dpi, ..request() }.query(&rubylight(), false)
-        };
-        assert!(!query(true, 0).contains("rlDisplayScale"), "0 keeps the PC's own scale");
-        assert!(query(true, 200).contains("&scaleFactor=100&rlDisplayScale=200"), "the render resolution stays 100 %");
-        // The host makes a virtual display of its own by default (per_client), so the switch
-        // being off does not mean a physical display; the host ignores the scale on one.
-        let off = query(false, 200);
-        assert!(off.contains("&rlDisplayScale=200&") && !off.contains("virtualDisplay"), "{off}");
-        // An input-only launch has no display.
-        let input_only = LaunchRequest { role: AppRole::InputOnly, virtual_display_dpi: 200, ..request() }.query(&rubylight(), false);
-        assert!(!input_only.contains("rlDisplayScale"), "{input_only}");
-    }
-
-    #[test]
-    fn hosts_without_display_scale_version_get_no_display_scale() {
-        // Older Rubylight hosts (2.6.x, 3.0.0-rc.5) ignore rlDisplayScale.
-        let request = LaunchRequest { virtual_display: true, virtual_display_dpi: 200, ..request() };
-        let older = rubylight_host(false);
-        assert_eq!(
-            older.availability(Feature::DisplayScale),
-            Availability::Unsupported(Some(Reason::UpdateHost))
-        );
-        let query = request.query(&older, false);
-        assert!(query.contains("&virtualDisplay=1&scaleFactor=100&"), "{query}");
-        assert!(!query.contains("rlDisplayScale"), "{query}");
-        assert!(request.query(&rubylight_host(true), false).contains("&rlDisplayScale=200&"));
-    }
-
-    #[test]
-    fn rubylight_launch_with_every_extension() {
-        let request = LaunchRequest {
-            app_uuid: "u 1".into(),
-            width: 2560,
-            height: 1440,
-            fps: 60,
-            client_refresh_rate_x100: 5994,
-            virtual_display: true,
-            virtual_display_scale: 150,
-            virtual_display_dpi: 175,
-            host_display: HostDisplay::ExtendedPrimary,
-            vrr: true,
-            hdr: true,
-            play_local_audio: true,
-            audio: AudioConfiguration::SURROUND_71,
-            prepared_controllers: "0:dualsense".into(),
-            gamepad_mask: 3,
-            persist_gamepads: true,
-            ..request()
-        };
-        assert_eq!(
-            request.query(&rubylight(), false),
-            format!(
-                "appid=881448767&appuuid=u%201&mode=2560x1440x59.94&virtualDisplay=1&scaleFactor=150\
-                 &rlDisplayScale=175&hostDisplay=extended_primary&clientVrrRequested=1&vrr=1&additionalStates=1&sops=1\
-                 &rikey={KEY}&rikeyid=-2147483525&hdrMode=1&clientHdrCapVersion=0\
-                 &clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1\
-                 &clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0&localAudioPlayMode=1\
-                 &surroundAudioInfo=104792072&rlControllers=0:dualsense&remoteControllersBitmap=3&gcmap=3\
-                 &gcpersist=1&rlConfirmReplace=0&corever=1"
-            )
-        );
-        assert_eq!(request.stream_frame_rate_millihz(&rubylight(), 60), 59_940);
-        assert_eq!(request.stream_frame_rate_millihz(&rubylight(), 30), 30_000);
-    }
-
-    #[test]
-    fn clipboard_sync_is_asked_only_of_a_rubylight_host() {
-        let asked = LaunchRequest {
-            clipboard_sync: true,
-            ..request()
-        };
-        assert_eq!(
-            asked.query(&rubylight(), false),
-            request()
-                .query(&rubylight(), false)
-                .replace("&corever=1", "&rlClipboardSync=1&corever=1")
-        );
-        // Other hosts get exactly today's query.
-        let caps = HostCapabilities::UNKNOWN;
-        assert_eq!(asked.query(&caps, false), request().query(&caps, false));
-        assert!(!request()
-            .query(&rubylight(), false)
-            .contains("rlClipboardSync"));
-    }
-
-    #[test]
-    fn the_fec_choice_goes_only_to_a_host_that_takes_it() {
-        let xml = RUBYLIGHT.replace("</root>", "<FecControlVersion>1</FecControlVersion></root>");
-        assert_ne!(xml, RUBYLIGHT);
-        let fec_host = ServerInfo::parse(&xml, 47989).unwrap().capabilities;
-        assert!(fec_host.has(Feature::ClientFec));
-        let plain = request().query(&fec_host, false);
-        assert!(!plain.contains("rlFecPercentage"), "no choice, no parameter");
-        for (choice, value) in [
-            (FecChoice::Host, "host"),
-            (FecChoice::Auto, "auto"),
-            (FecChoice::Fixed(0), "0"),
-            (FecChoice::Fixed(255), "255"),
-        ] {
-            let asked = LaunchRequest {
-                fec: Some(choice),
-                ..request()
-            };
-            assert_eq!(
-                asked.query(&fec_host, false),
-                plain.replace("&corever=1", &format!("&rlFecPercentage={value}&corever=1"))
-            );
-            // Hosts without the extension get exactly today's query.
-            for caps in [HostCapabilities::UNKNOWN, rubylight()] {
-                assert_eq!(asked.query(&caps, false), request().query(&caps, false));
-            }
-        }
-    }
-
-    #[test]
-    fn rate_changes_are_asked_for_at_launch_only_when_wanted() {
-        for caps in [HostCapabilities::UNKNOWN, rubylight()] {
-            let plain = request().query(&caps, false);
-            assert!(!plain.contains("rlRateChange"));
-            let asked = LaunchRequest {
-                rate_change: true,
-                fec: Some(FecChoice::Auto),
-                ..request()
-            };
-            let fec = LaunchRequest {
-                fec: Some(FecChoice::Auto),
-                ..request()
-            };
-            assert_eq!(
-                asked.query(&caps, false),
-                fec.query(&caps, false)
-                    .replace("&corever=1", "&rlRateChange=1&corever=1")
-            );
-        }
-    }
-
-    #[test]
-    fn only_a_rubylight_host_hears_whether_the_launch_confirms_the_replace() {
-        let confirmed = LaunchRequest {
-            confirm_replace: true,
-            ..request()
-        };
-        let plain = request().query(&rubylight(), false);
-        assert!(
-            plain.contains("&gcpersist=0&rlConfirmReplace=0&corever=1"),
-            "{plain}"
-        );
-        assert_eq!(
-            confirmed.query(&rubylight(), false),
-            plain.replace("rlConfirmReplace=0", "rlConfirmReplace=1")
-        );
-        // Vibepollo and the rest keep their 60-second relaunch rule and today's query.
-        let caps = HostCapabilities::UNKNOWN;
-        assert_ne!(caps.family(), Family::Rubylight);
-        assert_eq!(confirmed.query(&caps, false), request().query(&caps, false));
-        assert!(!request().query(&caps, false).contains(CONFIRM_REPLACE));
-    }
-
-    #[test]
-    fn display_luminance_goes_to_other_hosts_at_launch_and_to_rubylight_by_control_message() {
-        let lit = LaunchRequest {
-            display_luminance: DisplayLuminance::from_display(1000.0, 0.005, 400.0, f32::NAN),
-            ..request()
-        };
-        let other = HostCapabilities::UNKNOWN;
-        assert!(lit.query(&other, false).ends_with(
-            "&gcpersist=0&minBrightness=0.005&maxBrightness=1000.0&maxAverageBrightness=400.0&corever=1"
-        ), "{}", lit.query(&other, false));
-        assert_eq!(lit.query(&rubylight(), false), request().query(&rubylight(), false));
-        let input = LaunchRequest { role: AppRole::InputOnly, ..lit.clone() };
-        assert!(!input.query(&other, false).contains("Brightness"));
-        let small = LaunchRequest { small_stream_input_only: true, ..input };
-        assert!(!small.query(&other, false).contains("Brightness"));
-        // Unknown luminance: nothing, and the host picks its own.
-        assert_eq!(request().query(&other, false), lit.query(&other, false).replace(
-            "&minBrightness=0.005&maxBrightness=1000.0&maxAverageBrightness=400.0", ""));
-    }
-
-    #[test]
-    fn only_the_replace_prompt_asks_to_confirm() {
-        let status = |code, message: &str| Error::Status {
-            code,
-            message: message.into(),
-        };
-        assert!(asks_to_confirm_replace(&status(410, REPLACE_PROMPT)));
-        // 410 also reports finished actions; other codes are refusals.
-        assert!(!asks_to_confirm_replace(&status(
-            410,
-            "Application terminated"
-        )));
-        assert!(!asks_to_confirm_replace(&status(409, REPLACE_PROMPT)));
-        assert!(!asks_to_confirm_replace(&Error::NotFound(
-            REPLACE_PROMPT.into()
-        )));
-    }
-
-    #[test]
-    fn roles_and_gamestream_quirks() {
-        let monitor = LaunchRequest {
-            role: AppRole::RemoteMonitor,
-            gamepad_mask: 1,
-            persist_gamepads: true,
-            vrr: true,
-            ..request()
-        };
-        let q = monitor.query(&rubylight(), false);
-        assert!(q.contains("&remote_monitor=1&mode="));
-        assert!(q.contains("&remoteControllersBitmap=0&gcmap=0&gcpersist=0"));
-        let input = LaunchRequest {
-            role: AppRole::InputOnly,
-            hdr: true,
-            vrr: true,
-            ..request()
-        };
-        let q = input.query(&rubylight(), false);
-        assert!(q.contains("&input_only=1") && !q.contains("hdrMode") && !q.contains("Vrr"));
-        assert!(!q.contains("rlMicOnly"));
-        let mic = LaunchRequest {
-            mic_only: true,
-            ..input.clone()
-        };
-        assert!(mic
-            .query(&rubylight(), false)
-            .contains("&input_only=1&rlMicOnly=1&mode="));
-        let small = LaunchRequest {
-            small_stream_input_only: true,
-            ..input
-        };
-        assert!(!small.query(&rubylight(), false).contains("input_only"));
-
-        let gfe = LaunchRequest {
-            width: 2560,
-            height: 1440,
-            fps: 120,
-            ..request()
-        };
-        let q = gfe.query(&HostCapabilities::UNKNOWN, true);
-        assert!(q.contains("&mode=2560x1440x0&") && q.contains("&sops=0&"));
-    }
-
-    #[test]
-    fn launch_replies() {
-        let ok = "<root status_code=\"200\"><gamesession>1</gamesession><sessionUrl0>rtspenc://10.0.0.2:48010</sessionUrl0></root>";
-        assert_eq!(
-            parse_launch_reply(ok, false).unwrap(),
-            Some(Launched {
-                rtsp_session_url: Some("rtspenc://10.0.0.2:48010".into())
-            })
-        );
-        assert_eq!(
-            parse_launch_reply("<root status_code=\"200\"><resume>0</resume></root>", true)
-                .unwrap(),
-            None
-        );
-        assert!(parse_launch_reply(ok, true).is_err());
-        assert!(matches!(
-            parse_launch_reply("<root status_code=\"503\" status_message=\"busy\"><gamesession>0</gamesession></root>", false),
-            Err(Error::Status { code: 503, .. })
-        ));
-    }
-}
+mod tests;

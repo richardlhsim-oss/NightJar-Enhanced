@@ -146,4 +146,46 @@ public class KeyboardTranslatorTest {
         assertTrue(KeyboardTranslator.altHeld(KeyEvent.META_ALT_ON, true));
         assertFalse(KeyboardTranslator.altHeld(KeyEvent.META_SHIFT_ON, false));
     }
+
+    @Test
+    public void iso102ndScanCodeMediaAndJapaneseKeysMapToWindowsVirtualKeys() {
+        KeyboardTranslator translator = new KeyboardTranslator();
+        assertEquals((short) 0x80E2, translator.translate(KeyEvent.KEYCODE_BACKSLASH, 86, -1));
+        assertNotEquals((short) 0x80E2, translator.translate(KeyEvent.KEYCODE_BACKSLASH, 43, -1));
+        assertEquals((short) 0x80B0, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_MEDIA_NEXT));
+        assertEquals((short) 0x80B1, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_MEDIA_PREVIOUS));
+        assertEquals((short) 0x80B2, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_MEDIA_STOP));
+        assertEquals((short) 0x80B3, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        assertEquals((short) 0x8015, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_KANA));
+        assertEquals((short) 0x801C, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_HENKAN));
+        assertEquals((short) 0x801D, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_MUHENKAN));
+        assertEquals((short) 0x80F0, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_EISU));
+        assertEquals((short) 0x80F2, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_KATAKANA_HIRAGANA));
+        assertEquals((short) 0x80F3, KeyboardTranslator.translateKeyCode(KeyEvent.KEYCODE_ZENKAKU_HANKAKU));
+    }
+
+    // nightjar#223: physical keyboards on Android 17 / OEM devices can report keycodes above getMaxKeyCode() or < 0.
+    @Test
+    public void keyboardMappingIgnoresOutOfBoundsDeviceKeyCodesWithoutCrashing() {
+        int maxKeyCode = 315;
+        KeyboardTranslator.KeyboardMapping mapping = new KeyboardTranslator.KeyboardMapping(null, maxKeyCode, loc -> {
+            if (loc == KeyEvent.KEYCODE_Q) return KeyEvent.KEYCODE_A;
+            if (loc == KeyEvent.KEYCODE_A) return KeyEvent.KEYCODE_Q;
+            if (loc == KeyEvent.KEYCODE_W) return maxKeyCode + 1;
+            if (loc == KeyEvent.KEYCODE_E) return 10000;
+            if (loc == KeyEvent.KEYCODE_R) return -1;
+            if (loc == KeyEvent.KEYCODE_T) return maxKeyCode;
+            return KeyEvent.KEYCODE_UNKNOWN;
+        });
+
+        assertEquals(KeyEvent.KEYCODE_Q, mapping.getQwertyKeyCodeForDeviceKeyCode(KeyEvent.KEYCODE_A));
+        assertEquals(KeyEvent.KEYCODE_A, mapping.getQwertyKeyCodeForDeviceKeyCode(KeyEvent.KEYCODE_Q));
+        assertEquals(KeyEvent.KEYCODE_T, mapping.getQwertyKeyCodeForDeviceKeyCode(maxKeyCode));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(KeyEvent.KEYCODE_UNKNOWN));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(maxKeyCode + 1));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(10000));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(-1));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(Integer.MIN_VALUE));
+        assertEquals(KeyEvent.KEYCODE_UNKNOWN, mapping.getQwertyKeyCodeForDeviceKeyCode(Integer.MAX_VALUE));
+    }
 }

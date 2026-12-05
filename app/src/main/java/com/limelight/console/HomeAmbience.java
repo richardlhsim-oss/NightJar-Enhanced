@@ -1,6 +1,8 @@
 package com.limelight.console;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Choreographer;
 import android.view.View;
 import android.view.animation.AnimationUtils;
@@ -12,6 +14,17 @@ import com.limelight.ui.BackdropView;
 import com.limelight.ui.InputSource;
 import com.limelight.ui.Motion;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -22,6 +35,8 @@ import java.util.function.Supplier;
  * per frame at most, so a held key costs neither a text layout nor an animation per card.
  */
 final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.FrameCallback {
+    private static final int MAX_HEADER_GENRES = 2;
+
     private final Context context;
     private final BackdropView backdrop;
     private final View hero;
@@ -31,12 +46,17 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
     private final Function<String, ComputerDetails> hosts;
     private final Supplier<CoverLoaders> covers;
     private final BooleanSupplier fast;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<String, List<String>> cachedGenres = new HashMap<>();
+    private ExecutorService factsReader;
 
     private ShelfAdapter.Item pending;
     private String shown;
     private boolean queued;
+    private boolean destroyed;
     private InputSource input = InputSource.NONE;
     private int vendor;
+    private HomeHeroStage stage;
 
     /** Either part may be missing (a layout without the backdrop or the hero, as on a phone). */
     HomeAmbience(Context context, BackdropView backdrop, View hero, Function<String, ComputerDetails> hosts,
@@ -50,6 +70,17 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
         this.hosts = hosts;
         this.covers = covers;
         this.fast = fast;
+    }
+
+    /** The hero of a phone or a handheld is about this game now: the ambient is that game's, and so is the art. */
+    void heroShown(HomeModel.GameCard card) {
+        refresh(new ShelfAdapter.Item(card.key, card, null));
+        if (stage != null) stage.hero(card);
+    }
+
+    /** The hero's art: it is told the covers that arrive and the words this writes. */
+    void setStage(HomeHeroStage stage) {
+        this.stage = stage;
     }
 
     @Override
@@ -89,6 +120,7 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
     void onArt(com.limelight.nvstream.http.NvApp app) {
         ShelfAdapter.Item item = pending;
         if (item != null && item.game != null && item.game.appId == app.getAppId()) askBackdrop(item);
+        if (stage != null) stage.onArt(app);
     }
 
     private void askBackdrop(ShelfAdapter.Item item) {
@@ -163,6 +195,7 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
         setText(title, titleOf(item));
         setText(hints, hintText(item));
         written = text(item);
+        if (item.game != null) loadCachedGenres(item);
     }
 
     /** What Go does on a card: a game opens its page, a PC its library. */
@@ -170,10 +203,10 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
         return context.getString(game ? R.string.console_hint_open : R.string.library_open);
     }
 
-    /** The line under the title: a game's store and state, then the keys of the device in the hand (none for touch and a mouse). */
+    /** The line under the title: a game's facts (store, state, genres, play time, last played), then the keys of the device in the hand. */
     private CharSequence hintText(ShelfAdapter.Item item) {
         CharSequence line = HomeHints.line(context, input, vendor, goWord(context, item.game != null), context.getString(R.string.console_hint_options));
-        String facts = item.game == null ? null : factsOf(context, item.game);
+        String facts = item.game == null ? null : factsOf(context, item.game, cachedGenres.get(item.key), System.currentTimeMillis());
         if (facts == null) return line == null ? "" : line;
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(facts);
         text.setSpan(new android.text.style.ForegroundColorSpan(androidx.core.content.ContextCompat.getColor(context, R.color.nj_color_label_secondary)),
@@ -181,12 +214,101 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
         return line == null ? text : text.append("    ").append(line);
     }
 
-    /** What a poster no longer says: the store and Running or Suspended. Null for a game with neither. */
+    /** What the header shows under the title: store, state, play time and last played. Null when a game has none. */
     static String factsOf(Context context, HomeModel.GameCard card) {
+        return factsOf(context, card, Collections.emptyList(), System.currentTimeMillis());
+    }
+
+    /** {@link #factsOf(Context, HomeModel.GameCard)} with optional cached IGDB genres and explicit clock for tests. */
+    static String factsOf(Context context, HomeModel.GameCard card, List<String> genres, long nowMs) {
+        List<String> parts = new ArrayList<>(5);
         String store = card.storeName();
+        if (store != null && !store.isEmpty()) parts.add(store);
         CharSequence state = ShelfAdapter.CardHolder.stateOf(context, card);
-        if (store == null) return state == null ? null : state.toString();
-        return state == null ? store : store + " · " + state;
+        if (state != null && state.length() > 0) parts.add(state.toString());
+        if (genres != null && !genres.isEmpty()) {
+            int count = Math.min(MAX_HEADER_GENRES, genres.size());
+            for (int i = 0; i < count; i++) {
+                String g = genres.get(i);
+                if (g != null && !g.isEmpty()) parts.add(g);
+            }
+        }
+        String playtime = formatPlaytime(context, card.playtimeMinutes());
+        if (playtime != null) parts.add(playtime);
+        if (card.lastPlayed != null && card.lastPlayed > 0) {
+            CharSequence when = PlayedWhen.of(context, card.lastPlayed * 1000L, nowMs);
+            if (when != null && when.length() > 0) parts.add(when.toString());
+        }
+        if (parts.isEmpty()) return null;
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) out.append(" · ");
+            out.append(parts.get(i));
+        }
+        return out.toString();
+    }
+
+    /** Formats a positive play time in minutes as a concise localized duration (e.g. "45 min", "2.5 h", "42 h"). */
+    static String formatPlaytime(Context context, Long minutes) {
+        if (minutes == null || minutes <= 0) return null;
+        if (minutes < 60) {
+            return context.getString(R.string.wifi_period_minutes, String.valueOf(minutes));
+        }
+        String hours;
+        if (minutes >= 600 || minutes % 60 == 0) {
+            hours = String.valueOf((minutes + 30) / 60);
+        } else {
+            double h = Math.round((minutes / 60.0) * 10.0) / 10.0;
+            hours = (h == Math.rint(h)) ? String.valueOf((long) h) : String.format(Locale.getDefault(), "%.1f", h);
+        }
+        return context.getString(R.string.game_info_hours, hours);
+    }
+
+    /** Reads cached IGDB genres off the main thread without issuing network requests, updating the header if still focused. */
+    private void loadCachedGenres(ShelfAdapter.Item item) {
+        if (destroyed || cachedGenres.containsKey(item.key)) return;
+        HomeModel.GameCard card = item.game;
+        if (card == null) return;
+        if (factsReader == null) {
+            factsReader = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "home-hero-facts");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        final String key = item.key;
+        final GameInfo.Game game = new GameInfo.Game(
+                card.title,
+                card.source == null ? null : card.source.gameId,
+                card.source == null ? null : card.source.storeSource,
+                card.source == null ? null : card.source.storeId);
+        try {
+            factsReader.execute(() -> {
+                List<String> found = extractGenres(GameInfo.get(context).cachedFacts(game));
+                main.post(() -> {
+                    if (destroyed) return;
+                    cachedGenres.put(key, found);
+                    ShelfAdapter.Item current = pending;
+                    if (!found.isEmpty() && current != null && key.equals(current.key)) {
+                        setText(hints, hintText(current));
+                    }
+                });
+            });
+        } catch (RuntimeException ignored) {
+            // Shut down.
+        }
+    }
+
+    static List<String> extractGenres(JSONObject facts) {
+        if (facts == null) return Collections.emptyList();
+        JSONArray array = facts.optJSONArray("genres");
+        if (array == null || array.length() == 0) return Collections.emptyList();
+        List<String> out = new ArrayList<>(Math.min(MAX_HEADER_GENRES, array.length()));
+        for (int i = 0; i < array.length() && out.size() < MAX_HEADER_GENRES; i++) {
+            String value = array.optString(i, "").trim();
+            if (!value.isEmpty()) out.add(value);
+        }
+        return out;
     }
 
     /** The next input came from {@code source} (null says nothing): the hints name that device's keys, at once. */
@@ -200,10 +322,16 @@ final class HomeAmbience implements ShelfAdapter.FocusListener, Choreographer.Fr
 
     /** Drops the pending frame callback: the screen is going away. */
     void destroy() {
+        destroyed = true;
         Choreographer.getInstance().removeFrameCallback(this);
         queued = false;
         pending = null;
+        if (factsReader != null) {
+            factsReader.shutdownNow();
+            factsReader = null;
+        }
         if (hero != null) hero.animate().cancel();
+        if (stage != null) stage.destroy();
     }
 
     private static void setText(TextView view, CharSequence text) {

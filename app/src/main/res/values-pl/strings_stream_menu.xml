@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">ekran %1$s Hz</string>
     <string name="overlay_compact_rtt">RTT %1$s ms</string>
     <string name="overlay_compact_loss">Utrata %1$s%%</string>
+    <string name="overlay_micro">Mikro</string>
+    <string name="overlay_micro_rtt">%1$sms</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">Krycie</string>
     <string name="overlay_compact_waiting">Oczekiwanie na wideo</string>
-    <string name="link_notice_lowered">Host obniżył przepływność do %1$s Mb/s: sieć</string>
+    <string name="link_notice_lowered">Komputer obniżył przepływność do %1$s Mb/s: sieć</string>
+    <string name="link_notice_keep">Komputer obniżył szybkość transmisji do %1$s Mb/s. Aby ją zachować, otwórz Centrum sterowania i włącz „Zachowaj moją szybkość transmisji”.</string>
+    <string name="link_notice_lowered_only">Komputer obniżył szybkość transmisji do %1$s Mb/s z powodu sieci.</string>
+    <string name="stream_keep_bitrate">Zachowaj moją szybkość transmisji</string>
+    <string name="stream_keep_bitrate_off">Od następnego strumienia decyduje komputer; ten zachowuje swoją szybkość transmisji.</string>
     <string name="overlay_health_good">Strumień dobry</string>
     <string name="overlay_health_fair">Strumień ma problemy</string>
     <string name="overlay_health_poor">Strumień słaby</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">Sterowanie</string>
     <string name="stream_section_display">Ekran</string>
     <string name="stream_section_quality">Jakość</string>
-    <string name="stream_section_host">Host</string>
+    <string name="stream_section_host">Komputer</string>
     <string name="stream_microphone">Mikrofon</string>
     <string name="stream_cursor_show">Pokaż kursor myszy</string>
     <string name="stream_cursor_hide">Ukryj kursor myszy</string>
-    <string name="stream_keyboard_keys_hide">Ukryj dodatkowe klawisze</string>
     <string name="stream_overlay_page">Nakładka i diagnostyka</string>
     <string name="stream_picture_in_picture">Obraz w obrazie</string>
     <string name="stream_quit_game">Zamknij grę</string>
     <string name="stream_quit_game_confirm">Zamknąć grę na komputerze?\nNiezapisany postęp zostanie utracony.</string>
     <string name="stream_end_session">Zakończ sesję</string>
-    <string name="stream_end_session_confirm">Zakończyć sesję strumieniowania na PC?
-Gra nadal działa.</string>
+    <string name="stream_end_session_confirm">Zakończyć sesję na PC?\nPC odzyskuje swój ekran i dźwięk. Gra nadal na nim działa.</string>
     <string name="stream_close_game">Zamknij grę</string>
-    <string name="stream_close_game_confirm">Zamknąć grę na PC?
-Niezapisany postęp zostanie utracony.</string>
+    <string name="stream_close_game_confirm">Zamknąć grę na komputerze?\nNiezapisany postęp zostanie utracony.</string>
     <string name="stream_choice_selected">Wybrane</string>
     <string name="stream_choice_not_selected">Niewybrane</string>
     <string name="stream_web_ui_leaves">Otwarcie przeglądarki opuszcza strumień; gra nadal działa na komputerze.</string>
-    <string name="stream_menu_hint">Aby otworzyć menu strumienia, %1$s.</string>
+    <string name="stream_menu_hint">Aby otworzyć Centrum sterowania, %1$s.</string>
     <string name="stream_menu_hint_swipe">przesuń od krawędzi ekranu, aby wrócić</string>
     <string name="stream_menu_hint_buttons">przesuń w górę od dołu i kliknij Wstecz</string>
     <string name="stream_menu_hint_back">naciśnij Wstecz</string>
-    <string name="stream_menu_hint_controller">naciśnij Start + Back + LB + RB na kontrolerze</string>
+    <string name="stream_menu_hint_controller">naciśnij %1$s na kontrolerze</string>
     <string name="stream_menu_hint_keyboard">naciśnij %1$s</string>
     <string name="stream_menu_hint_or">%1$s lub %2$s</string>
     <string name="stream_menu_hint_list">%1$s, %2$s</string>
@@ -50,12 +55,12 @@ Niezapisany postęp zostanie utracony.</string>
     <string name="stream_menu_shortcuts">Skróty</string>
     <string name="stream_menu_start_menu">Menu Start</string>
     <string name="stream_shortcut_pick_keys">Wybierz od 1 do 8 klawiszy.</string>
-    <string name="stream_menu_model_failed">Nie udało się wyświetlić menu strumienia: %1$s</string>
+    <string name="stream_menu_model_failed">Nie udało się wyświetlić Centrum sterowania: %1$s</string>
     <string name="stream_menu_button_show">Pokaż przycisk menu</string>
     <string name="stream_menu_button_hide">Ukryj przycisk menu</string>
-    <string name="stream_menu_settings">Menu strumienia</string>
+    <string name="stream_menu_settings">Centrum sterowania</string>
     <string name="title_floating_menu_button">Pływający przycisk menu</string>
-    <string name="summary_floating_menu_button">Okrągły przycisk nad strumieniem, który otwiera menu</string>
+    <string name="summary_floating_menu_button">Pokazuj ruchomy przycisk na ekranie, który otwiera Centrum sterowania jednym dotknięciem.</string>
     <string name="stream_tile_keyboard">Klawiatura</string>
     <string name="stream_tile_pc_keyboard">Klawiatura PC</string>
     <string name="stream_tile_mouse">Mysz</string>
@@ -72,6 +77,8 @@ Niezapisany postęp zostanie utracony.</string>
     <string name="stream_tile_pc_commands">Polecenia PC</string>
     <string name="stream_tile_diagnostics">Diagnostyka</string>
     <string name="stream_tile_session_graphics">Sesja i grafika</string>
+    <string name="stream_tile_suspend_game">Wstrzymaj grę</string>
+    <string name="stream_tile_resume_game">Wznów grę</string>
     <string name="stream_tile_more">Więcej</string>
     <string name="stream_tile_return">Wróć do strumienia</string>
     <string name="stream_tile_add_shortcut">Dodaj skrót</string>
@@ -82,4 +89,7 @@ Niezapisany postęp zostanie utracony.</string>
     <string name="stream_shortcut_key_unsupported">%1$s nie może być częścią skrótu: dotknij, aby usunąć.</string>
     <string name="stream_shortcut_no_keyboard">Skrót nie został wysłany: to urządzenie nie może wysyłać klawiatury do komputera.</string>
     <string name="stream_shortcut_not_sent">Skrót nie został wysłany: strumień nie przyjmuje teraz wejścia.</string>
+    <string name="stream_diagnostics">Diagnostyka strumienia i urządzenia</string>
+    <string name="diagnostics_copy">Kopiuj diagnostykę</string>
+    <string name="diagnostics_copied">Skopiowano diagnostykę</string>
 </resources>

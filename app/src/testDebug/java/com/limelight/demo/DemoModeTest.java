@@ -127,7 +127,7 @@ public class DemoModeTest {
         try {
             MaterialToolbar toolbar = page.get().findViewById(R.id.host_profile_toolbar);
             assertEquals("Living-room PC", toolbar.getTitle().toString());
-            assertEquals("Rubylight 2.2.21", toolbar.getSubtitle().toString());
+            assertEquals("Rubylight 6.4.5", toolbar.getSubtitle().toString());
             PreferenceFragment fragment = (PreferenceFragment) page.get().getFragmentManager()
                     .findFragmentById(R.id.host_profile_settings);
             List<String> groups = new ArrayList<>();
@@ -136,11 +136,14 @@ public class DemoModeTest {
                 if (preference instanceof android.preference.PreferenceCategory) groups.add(preference.getTitle().toString());
             }
             assertEquals(List.of(demo.getString(R.string.settings_section_video), demo.getString(R.string.pc_settings_display),
-                    demo.getString(R.string.pc_settings_connection), demo.getString(R.string.pc_settings_host),
-                    demo.getString(R.string.settings_section_debug)), groups);
-            for (String key : new String[] {"host_display", "virtual", "scale", "web_ui"}) {
+                    demo.getString(R.string.settings_section_audio),
+                    // Debug only on request or while the PC sets its value, as in Settings.
+                    demo.getString(R.string.pc_settings_connection), demo.getString(R.string.pc_settings_host)), groups);
+            for (String key : new String[] {"host_display", "scale", "web_ui"}) {
                 assertNotNull(key, fragment.findPreference(key));
             }
+            // Display arrangement holds the virtual display switch on a host with display modes.
+            assertNull(fragment.findPreference("virtual"));
         } finally { page.pause().stop().destroy(); }
     }
 
@@ -210,18 +213,18 @@ public class DemoModeTest {
         Context context = RuntimeEnvironment.getApplication();
         String[] samples = new String[2];
         DemoMetrics.sample = "av1";
-        DemoMetrics.update(context, (video, network, decode, statistics, compact) -> {
+        DemoMetrics.update(context, (video, network, decode, statistics, compact, micro) -> {
             assertTrue(video.contains("AV1"));
             assertTrue(video.contains("FSR 1"));
             assertTrue(statistics.toString().contains("119.9 FPS"));
             assertTrue(compact.toString().startsWith("● 119.9 FPS · 8 ms RTT · 0.1% loss"));
             samples[0] = decode;
         }, 0);
-        DemoMetrics.update(context, (video, network, decode, statistics, compact) -> samples[1] = decode, 2);
+        DemoMetrics.update(context, (video, network, decode, statistics, compact, micro) -> samples[1] = decode, 2);
         assertNotEquals(samples[0], samples[1]);
         // The overlay describes the sample that plays: the 8-bit fallback is labelled H.264, not AV1 HDR.
         DemoMetrics.sample = "h264";
-        DemoMetrics.update(context, (video, network, decode, statistics, compact) -> {
+        DemoMetrics.update(context, (video, network, decode, statistics, compact, micro) -> {
             assertTrue(video.contains("H.264 · 8-bit SDR"));
             assertFalse(video.contains("AV1"));
             assertTrue(statistics.toString().contains("H.264 · SDR"));
@@ -252,12 +255,12 @@ public class DemoModeTest {
             assertFalse(overlay.getText().toString().contains("\n"));
             overlay.performLongClick();
             assertEquals(Integer.MAX_VALUE, overlay.getMaxLines());
-            // Six stream lines, then the host's CPU and GPU, as a Rubylight host's hardware readings show them.
+            // Six stream lines, then the PC's CPU and GPU, as a Rubylight PC's hardware readings show them.
             String[] lines = overlay.getText().toString().split("\n");
             assertEquals(8, lines.length);
             assertTrue(overlay.getText().toString().contains("119.9 FPS"));
-            assertTrue(lines[6], lines[6].startsWith("Host CPU: "));
-            assertTrue(lines[7], lines[7].startsWith("Host GPU 0: "));
+            assertTrue(lines[6], lines[6].startsWith("PC CPU: "));
+            assertTrue(lines[7], lines[7].startsWith("PC GPU 0: "));
             assertFalse(overlay.getText().toString().contains("p95"));
         } finally { restored.destroy(); }
     }
@@ -267,7 +270,7 @@ public class DemoModeTest {
         try {
             StreamSettings screen = controller.get();
             // Robolectric's device has neither an Adreno GPU nor USB host support: the release checks hide both rows.
-            for (String[] row : new String[][] {{"input", "category_usb_controllers"}, {"advanced", "gpu_driver"}}) {
+            for (String[] row : new String[][] {{"controller", "category_usb_controllers"}, {"advanced", "gpu_driver"}}) {
                 ReflectionHelpers.callInstanceMethod(screen, "showSection", ReflectionHelpers.ClassParameter.from(String.class, row[0]));
                 ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS);
                 screen.getFragmentManager().executePendingTransactions();
@@ -328,6 +331,7 @@ public class DemoModeTest {
         assertFalse(store.hasPin());
         assertEquals(PinStore.Mode.OFF, store.mode());
         PinGate.resetForTests();
+        PinStore.clearForTests(context);
     }
 
     @Test public void driverScreenReadsAsOnASupportedPhoneAndImportsNothing() {
@@ -353,13 +357,12 @@ public class DemoModeTest {
 
     @Test public void streamMenuOffersTheMicrophoneAndTogglesItWithoutRecording() {
         Intent intent = new Intent(RuntimeEnvironment.getApplication(), DemoGameActivity.class).putExtra("state", "compact");
-        // The menu's grid comes from the shared model, which JVM tests read from nightjar-policy's sources.
-        com.limelight.ui.StreamMenuModel.use(new com.limelight.ui.RustStreamMenuModel());
         var stream = Robolectric.buildActivity(DemoGameActivity.class, intent).create();
         try {
             stream.get().onBackPressed();
             StreamMenu menu = ReflectionHelpers.getField(stream.get(), "menu");
-            MaterialButton microphone = menu.row(StreamMenu.Item.MICROPHONE);
+            // The Control Center opens on Quick; the microphone is on Audio.
+            MaterialButton microphone = menu.reveal(StreamMenu.Item.MICROPHONE);
             assertNotNull(microphone);
             assertTrue(microphone.isChecked());
             microphone.performClick();
@@ -367,7 +370,6 @@ public class DemoModeTest {
             assertTrue(menu.sheet().isShowing());
         } finally {
             stream.destroy();
-            com.limelight.ui.StreamMenuModel.use(null);
         }
     }
 }

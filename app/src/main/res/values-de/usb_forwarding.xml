@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">USB-Geräte weiterleiten</string>
-    <string name="summary_usb_forwarding">Fügt dem Stream-Menü USB-Geräte hinzu: Ein hier angeschlossenes Gerät, etwa ein Grafiktablett oder ein Sicherheitsschlüssel, funktioniert dann am PC. Der PC muss USB-Weiterleitung anbieten.</string>
+    <string name="title_usb_forwarding">USB-Weiterleitung</string>
+    <string name="summary_usb_forwarding">Leite angeschlossene USB-Geräte (wie Grafiktabletts oder Sicherheitsschlüssel) über das Kontrollzentrum an den PC weiter. Erfordert PC-Unterstützung.</string>
     <string name="stream_usb_devices">USB-Geräte</string>
     <string name="usb_forwarding_pick_title">USB-Gerät weiterleiten</string>
+    <string name="usb_forwarding_auto_button">Automatisch</string>
+    <string name="usb_forwarding_auto_title">Immer weiterleiten, wenn angesteckt</string>
     <string name="usb_forwarding_none">Kein USB-Gerät zum Weiterleiten. Hubs und Controller, die diese App selbst steuert, werden nicht angezeigt.</string>
     <string name="usb_forwarding_detach">%1$s trennen</string>
     <string name="usb_forwarding_asking">PC wird gebeten, %1$s zu verbinden …</string>

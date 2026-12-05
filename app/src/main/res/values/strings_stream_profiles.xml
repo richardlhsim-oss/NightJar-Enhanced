@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Profiles, under the presets) -->
     <string name="profiles_title">Profiles</string>
     <string name="profiles_subtitle">Profile</string>
-    <string name="profiles_summary_none">None: streams use the main settings</string>
+    <string name="profiles_summary_none">None (using main settings)</string>
     <string name="profiles_summary_in_use">In use: %1$s</string>
     <string name="profiles_summary_auto">Chosen by network when a stream starts</string>
     <string name="profiles_section_list">Your profiles</string>
@@ -61,13 +61,13 @@
     <string name="profiles_location_continue">Continue</string>
     <string name="profiles_location_denied">No location access: every Wi-Fi counts as other Wi-Fi. You can allow it later in Android’s app settings.</string>
     <string name="profiles_wifi_unreadable">Can’t read the Wi-Fi name. Check that this device is on Wi-Fi and location is on, or type the name.</string>
-    <string name="profiles_order">When a stream starts, each value comes from the first of these that sets it: this game, this PC, the profile, then the main settings. On mobile data, Bitrate on mobile data then caps the bitrate. Changes never apply to a stream that is already running.</string>
+    <string name="profiles_order">Settings apply in order: game, PC, profile, then main settings. On mobile data, Mobile data bitrate cap limits the bitrate. Changes apply on the next stream.</string>
     <string name="profiles_order_no_mobile">When a stream starts, each value comes from the first of these that sets it: this game, this PC, the profile, then the main settings. Changes never apply to a stream that is already running.</string>
     <string name="profiles_privacy">Home Wi-Fi names stay on this device and are never sent or logged.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Bitrate on mobile data</string>
-    <string name="summary_mobile_bitrate">Caps the bitrate when a stream starts on mobile data or on Wi-Fi that Android marks as metered, such as a phone’s hotspot. It caps every profile, PC and game value too. Off uses the same bitrate as on other networks.</string>
+    <string name="title_mobile_bitrate">Mobile data bitrate cap</string>
+    <string name="summary_mobile_bitrate">Maximum bitrate used on mobile data or metered hotspots to save data. Off uses your normal bitrate on all networks.</string>
     <string name="mobile_bitrate_off">Off</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -97,7 +97,7 @@
     <string name="layers_from_pc">set for this PC</string>
     <string name="layers_from_game">set for this game</string>
     <string name="layers_from_mobile_limit">mobile data limit</string>
-    <string name="layers_pacing_vrr">Adaptive refresh is on, so the stream uses Lowest latency.</string>
+    <string name="layers_pacing_vrr">Variable refresh rate is on, so the stream uses Lowest latency.</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Settings: %1$s</string>
@@ -119,7 +119,14 @@
     <string name="game_preset_smoothness">Smoothness</string>
     <string name="game_preset_smoothness_summary">Sets the smoothest frame pacing, which holds frames back and adds delay, and turns adaptive refresh off for this game. Bitrate is unchanged.</string>
     <string name="game_preset_quality">Quality</string>
-    <string name="game_preset_quality_summary" formatted="false">Sets the bitrate to 150% of the PC’s, or of the main settings’ if the PC has none, up to the host limit. Frame pacing and adaptive refresh are unchanged; on a weak connection the larger frames can add delay.</string>
+    <string name="game_preset_quality_summary" formatted="false">Sets the bitrate to 150% of the PC’s, or of the main settings’ if the PC has none, up to the PC’s limit. Frame pacing and adaptive refresh are unchanged; on a weak connection the larger frames can add delay.</string>
     <string name="game_preset_custom">Custom</string>
     <string name="game_preset_custom_summary">Your own values, set below.</string>
+    <string name="profiles_screen">Profile for this screen</string>
+    <string name="profiles_screen_none">No profile for this screen</string>
+    <string name="profiles_screen_summary">Nightjar is on %1$s. A stream started there uses this profile, ahead of the network and the profile in use.</string>
+    <string name="profiles_screen_built_in">This device’s screen</string>
+    <string name="profiles_marker_screen">Kept for %1$s</string>
+    <string name="profiles_screen_forget">Forget screen</string>
+    <string name="layers_part_profile_screen">profile %1$s, kept for this screen</string>
 </resources>

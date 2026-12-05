@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">À l’ouverture de Nightjar</string>
-    <string name="summary_open_on_start">Vos PC, ou un compte à rebours de 3 secondes vers un jeu.</string>
+    <string name="title_open_on_start">Écran de démarrage</string>
+    <string name="summary_open_on_start">Choisit l’écran au lancement : Accueil, liste des PC ou compte à rebours annulable de 3 secondes pour lancer votre dernier jeu ou favori.</string>
     <string name="open_play_menu">Ouvrir au lancement de Nightjar</string>
     <string name="open_play_menu_stop">Ne plus ouvrir au lancement de Nightjar</string>
     <string name="open_play_countdown">Démarrage sur %1$s dans %2$d</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">Pas de réseau, Nightjar s\'est donc ouvert normalement.</string>
     <string name="open_play_waiting_network">En attente du réseau…</string>
     <string name="open_play_no_answer">%1$s n’a pas répondu à temps.</string>
-    <string-array name="open_on_start_names">
-        <item>Afficher mes PC</item>
-        <item>Reprendre mon dernier jeu</item>
-        <item>Un jeu choisi</item>
-    </string-array>
 </resources>

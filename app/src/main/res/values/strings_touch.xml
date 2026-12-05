@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_touch_off_help">Touch is off. Swipe back or press Back for the stream menu.</string>
+    <string name="stream_touch_off_help">Touch is off. Swipe back or press Back for the Control Center.</string>
     <string name="title_local_cursor_speed">Local cursor speed</string>
-    <string name="title_trackpad_acceleration">Pointer acceleration</string>
-    <string name="summary_trackpad_acceleration">Fast swipes move the pointer farther than slow ones, so small moves stay precise. For Trackpad and Local cursor.</string>
-    <string name="title_trackpad_acceleration_curve">Acceleration strength</string>
+    <string name="title_trackpad_acceleration">Trackpad acceleration</string>
+    <string name="summary_trackpad_acceleration">Slow swipes aim precisely while fast swipes travel farther. Turn off for 1:1 movement; applies on next stream.</string>
     <string-array name="trackpad_acceleration_curve_names">
+        <item>@string/settings_choice_off</item>
         <item>Gentle</item>
         <item>Medium</item>
         <item>Strong</item>
     </string-array>
-    <string name="title_trackpad_momentum">Glide after a flick</string>
-    <string name="summary_trackpad_momentum">After a quick flick the pointer keeps moving and slows down. Touch the screen to stop it. For Trackpad and Local cursor.</string>
-    <string name="title_trackpad_momentum_glide">Glide distance</string>
+    <string name="title_trackpad_momentum">Trackpad flick inertia</string>
+    <string name="summary_trackpad_momentum">Let the cursor coast briefly after a fast flick; touch again to stop immediately. Applies to Trackpad and Local cursor modes.</string>
     <string-array name="trackpad_momentum_glide_names">
+        <item>@string/settings_choice_off</item>
         <item>Short</item>
         <item>Medium</item>
         <item>Long</item>
     </string-array>
     <string name="title_trackpad_area">Trackpad area</string>
-    <string name="summary_trackpad_area">Trackpad and Local cursor gestures start only in this part of the screen. Touches that start elsewhere are ignored.</string>
+    <string name="summary_trackpad_area">Screen region that responds to Trackpad and Local cursor gestures. Pick one half to rest your other thumb freely.</string>
     <string-array name="trackpad_area_names">
         <item>Full screen</item>
         <item>Right half</item>
@@ -28,7 +28,7 @@
         <item>Top half</item>
     </string-array>
     <string name="title_three_finger_tap">Three-finger tap</string>
-    <string name="summary_three_finger_tap">What a quick tap with three fingers does in Trackpad, Direct mouse and Local cursor modes.</string>
+    <string name="summary_three_finger_tap">Action for a quick three-finger tap: Android keyboard, PC keyboard (with F-keys/Ctrl/Win), Keyboard &amp; mouse panel, Middle click, or Off.</string>
     <string-array name="three_finger_tap_names">
         <item>@string/desktop_controls_system_keyboard</item>
         <item>Middle click</item>
@@ -38,11 +38,13 @@
     </string-array>
 
     <string-array name="trackpad_acceleration_curve_values" translatable="false">
+        <item>off</item>
         <item>gentle</item>
         <item>medium</item>
         <item>strong</item>
     </string-array>
     <string-array name="trackpad_momentum_glide_values" translatable="false">
+        <item>off</item>
         <item>short</item>
         <item>medium</item>
         <item>long</item>
@@ -63,7 +65,11 @@
     </string-array>
     <string name="stream_cursor_shape_rejected">Nightjar can’t draw the PC’s cursor shape, so it shows the default arrow.</string>
     <string name="title_four_finger_tap">Four-finger tap</string>
-    <string name="summary_four_finger_tap">What a quick tap with four fingers does in Trackpad, Direct mouse and Local cursor modes.</string>
-    <string name="title_multi_touch_finger_taps">Finger taps in Multi-touch</string>
-    <string name="summary_multi_touch_finger_taps">Three- and four-finger taps run their actions in Multi-touch too, and the PC doesn’t get those touches. Leave it off for games that use three or four fingers.</string>
+    <string name="summary_four_finger_tap">Action for a quick four-finger tap: Android keyboard, PC keyboard (with F-keys/Ctrl/Win), Keyboard &amp; mouse panel, Middle click, or Off.</string>
+    <string name="title_multi_touch_finger_taps">Finger taps in Multi-touch mode</string>
+    <string name="title_finger_tap_on_cancel">Recover canceled multi-finger taps</string>
+    <string name="summary_finger_tap_on_cancel">Still trigger three- and four-finger tap actions when Android cancels the gesture early. Enable only if multi-finger taps fail to register.</string>
+    <string name="summary_multi_touch_finger_taps">Trigger three- and four-finger tap shortcuts during Multi-touch mode instead of sending those taps to the PC.</string>
+    <string name="title_pinch_to_zoom">Pinch to zoom</string>
+    <string name="summary_pinch_to_zoom">Pinch with two fingers to zoom and pan the stream anytime in Touch mode. Leave off to reserve two-finger gestures for scrolling.</string>
 </resources>

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">Zgłoś problem</string>
-    <string name="report_problem_summary">Udostępnij raport bez danych osobowych</string>
+    <string name="report_problem_summary">Udostępnij raport diagnostyczny bez danych osobowych.</string>
     <string name="report_problem_details">Udostępnij raport bez danych osobowych.\nTy decydujesz, dokąd go wysłać.</string>
     <string name="report_problem_share">Udostępnij raport o problemie</string>
     <string name="report_problem_failed">Nie udało się udostępnić raportu.\nSprawdź pamięć i zainstaluj aplikację do udostępniania plików.</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">Nie teraz</string>
     <string name="stream_restore_help">Strumień przerwany.\nOtwórz listę aplikacji komputera, aby wznowić.</string>
     <string name="stream_presets">Profile</string>
-    <string name="stream_presets_help">Natywny strumieniuje w rozdzielczości i częstotliwości odświeżania tego ekranu ze wszystkimi ustawieniami niskiego opóźnienia włączonymi.\nOszczędzanie baterii zachowuje tę rozdzielczość przy 30 FPS.\nProfile komputerów nadal mają pierwszeństwo.</string>
-    <string name="summary_frame_pacing">Równoważy czas reakcji i płynność, gdy VRR jest wyłączone.</string>
-    <string name="summary_language">Wybierz język aplikacji.</string>
-    <string name="overlay_mode_help">Wyłączone ukrywa nakładkę. Kompaktowa pokazuje jedną linię: renderowane FPS, czas odpowiedzi sieci (RTT) i utratę klatek, za kropką, która zmienia kolor na bursztynowy lub czerwony, gdy strumień ma problemy. Statystyki pokazują bieżące pomiary strumienia. Debugowanie dodaje percentyle czasów i diagnostykę dekodera; przewiń, aby zobaczyć wszystkie szczegóły. Możesz ją też zmienić w menu strumienia.</string>
+    <string name="stream_presets_help">Natywny: rozdzielczość i odświeżanie ekranu z ustawieniami niskiego opóźnienia.\nPłynny TV: rozdzielczość i odświeżanie ekranu z najpłynniejszym tempem ruchu.\nWi-Fi / Poza domem: 2/3 rozdzielczości przy 60 FPS dla słabszych sieci.\nOszczędzanie baterii: 2/3 rozdzielczości przy 30 FPS.\nNadpisania dla konkretnego komputera nadal mają pierwszeństwo.</string>
+    <string name="summary_frame_pacing">Najniższe opóźnienie wyświetla klatki natychmiast. Zrównoważone i Najpłynniej czekają na odświeżenie ekranu, zapewniając równomierniejszy ruch przy nieco wyższym opóźnieniu.</string>
+    <string name="summary_language">Język wyświetlania menu Nightjar.</string>
+    <string name="overlay_mode_help">Wyłączone ukrywa nakładkę. Kompaktowa pokazuje jedną linię: renderowane FPS, czas odpowiedzi sieci (RTT) i utratę klatek, za kropką, która zmienia kolor na bursztynowy lub czerwony, gdy strumień ma problemy. Mikro pokazuje te same trzy wartości bez etykiet, mniejszym tekstem, dla nakładki włączonej na stałe. Statystyki pokazują bieżące pomiary strumienia. Debugowanie dodaje percentyle czasów i diagnostykę dekodera; przewiń, aby zobaczyć wszystkie szczegóły. Możesz ją też zmienić w Centrum sterowania.</string>
     <string name="overlay_statistics">Statystyki</string>
     <string name="overlay_debug">Debugowanie</string>
     <string name="overlay_copy">Kopiuj statystyki</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Ping %1$s · Jitter %2$s · Utrata %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">Szybkość niezmierzona: test się nie powiódł</string>
-    <string name="pair_connection_fix">Użyj tej samej sieci i uruchom host.\nSprawdź jego zaporę, a potem spróbuj ponownie.</string>
+    <string name="pair_connection_fix">Użyj tej samej sieci i uruchom aplikację do strumieniowania na komputerze.\nSprawdź jego zaporę, a potem spróbuj ponownie.</string>
     <string name="pair_try_again">Spróbuj ponownie</string>
     <string name="discovery_add">Dodaj komputer ręcznie</string>
     <string name="discovery_help">Pomoc w parowaniu</string>
     <string name="wol_help_title">Skonfiguruj Wake-on-LAN</string>
-    <string name="summary_wol_help">Dowiedz się, jak wybudzić uśpiony komputer z aplikacji.</string>
-    <string name="wol_help_text">1. Sparuj, gdy komputer jest włączony.\n2. Włącz Wake-on-LAN na komputerze.\n3. Użyj sieci LAN, a potem wybierz Wybudź komputer.</string>
+    <string name="wol_help_text">Wybudza uśpiony komputer z tego urządzenia. Komputer musi mieć włączone Wake-on-LAN i przewodowe połączenie z siecią, a to urządzenie musiało już raz połączyć się z nim, gdy był wybudzony.</string>
+    <string name="connection_test_cant_connect">Nie można połączyć się z tym komputerem</string>
+    <string name="connection_test_cant_connect_step">Sprawdź, czy komputer jest włączony i w tej sieci, a potem spróbuj ponownie.</string>
+    <string name="connection_test_stutters">Strumień będzie się zacinał</string>
+    <string name="connection_test_step_loss">Sieć gubi dane. Podłącz to urządzenie lub komputer kablem albo podejdź bliżej routera.</string>
+    <string name="connection_test_step_jitter">Opóźnienie ciągle się zmienia. Połącz się kablem albo wstrzymaj inne pobierania w tej sieci.</string>
+    <string name="connection_test_step_speed">Połączenie jest wolniejsze, niż wymaga strumień. Zmniejsz szybkość transmisji w Ustawieniach.</string>
+    <string name="connection_test_good">Nadaje się do strumieniowania</string>
 </resources>

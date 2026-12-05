@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_gamepad_menu_combo">Tasten zum Ein-/Ausblenden des Kontrollzentrums</string>
+    <string name="summary_list_gamepad_menu_combo">Halte diese Tasten gleichzeitig, um das Kontrollzentrum vom Controller aus zu öffnen, und erneut, um es zu schließen. Wähle eine Kombination, die deine Spiele nicht nutzen; die zum Verlassen des Streams ist nicht wählbar.</string>
+    <string name="gamepad_menu_combo_unset">Nicht festgelegt</string>
+    <string name="gamepad_menu_combo_reset">Zurücksetzen</string>
+</resources>

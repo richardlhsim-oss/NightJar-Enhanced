@@ -114,7 +114,7 @@ public final class ShortcutPanel {
 
         LinearLayout second = row();
         addChord(second, R.drawable.ic_copy, "Copy", ctrl, KeyEvent.KEYCODE_C);
-        addChord(second, R.drawable.ic_clipboard, "Paste", ctrl, KeyEvent.KEYCODE_V);
+        addChord(second, R.drawable.ic_clipboard_receive, "Paste", ctrl, KeyEvent.KEYCODE_V);
         addChord(second, R.drawable.ic_delete, "Cut", ctrl, KeyEvent.KEYCODE_X);
         addChord(second, R.drawable.ic_arrow_back, "Undo", ctrl, KeyEvent.KEYCODE_Z);
         addChord(second, R.drawable.ic_refresh, "Redo", ctrl, KeyEvent.KEYCODE_Y);

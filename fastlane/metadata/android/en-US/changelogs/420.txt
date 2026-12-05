@@ -1,0 +1,3 @@
+• Removed the automatic "Why did my stream stutter?" modal popup on Android refresh-rate drops.
+• Fixed importing Qualcomm GPU driver ZIPs with @-versioned .so libraries (e.g. v886.6) and automatic system-Vulkan fallback when a custom driver fails MediaCodec frame import.
+• On-screen controls now announce and stream device gyro/accelerometer when Use device motion sensors is enabled.

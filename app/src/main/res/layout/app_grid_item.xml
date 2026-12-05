@@ -10,8 +10,8 @@
             android:importantForAccessibility="no" />
         <com.limelight.ui.StatusDisc android:id="@+id/grid_status" android:layout_width="wrap_content" android:layout_height="wrap_content"
             android:layout_gravity="bottom|end" android:layout_margin="7dp" android:visibility="gone" android:importantForAccessibility="no" />
-        <com.limelight.ui.MarqueeLabel android:id="@+id/grid_role" style="@style/Widget.Nightjar.CardChip" android:layout_gravity="bottom|start"
-            android:layout_margin="@dimen/space_s" android:maxLines="1" android:ellipsize="end" android:drawablePadding="@dimen/space_xs"
+        <com.limelight.ui.MarqueeLabel android:id="@+id/grid_role" style="@style/Widget.Nightjar.CardChip.Compact"
+            android:layout_gravity="bottom|start" android:layout_margin="4dp"
             android:visibility="gone" android:importantForAccessibility="no" />
     </com.limelight.ui.CoverFrame>
 </com.limelight.ui.GridCover>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_rumble_feel">Rung</string>
+    <string name="summary_list_rumble_feel">Điều chỉnh cường độ rung. Tiêu chuẩn dùng độ rung gốc của trò chơi; Mạnh tăng lực rung cho mô-tơ nhỏ, Nhẹ làm dịu rung quá mạnh.</string>
+    <string name="rumble_feel_standard">Tiêu chuẩn</string>
+    <string name="rumble_feel_strong">Mạnh</string>
+    <string name="rumble_feel_subtle">Nhẹ</string>
+</resources>

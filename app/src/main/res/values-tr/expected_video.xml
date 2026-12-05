@@ -6,8 +6,6 @@
     <string name="refresh_diag_battery_saver">Ekran istenen %1$s Hz yerine %2$s Hz’de kalıyor: pil tasarrufu sınırlıyor.</string>
     <string name="refresh_diag_thermal">Ekran istenen %1$s Hz yerine %2$s Hz’de kalıyor: cihaz sıcak ve hızı 60 Hz ile sınırlıyor.</string>
     <string name="refresh_diag_unexplained">Ekran istenen %1$s Hz yerine %2$s Hz’de kalıyor. Android bir neden belirtmiyor (modlar: %3$s Hz).</string>
-    <string name="stream_vrr_old_android">Değişken yenileme hızı Android 16 gerektirir, bu yüzden ekran en yüksek hızda çalışır. Rubylight yüklü bir bilgisayarla, yalnızca oyunun kare hızı en yüksek hızda takılacaksa ve ekran kararmadan geçebiliyorsa uygun daha düşük bir hıza geçer.</string>
-    <string name="stream_vrr_no_arr">Bu ekranda uyarlanabilir yenileme hızı yok, bu yüzden en yüksek hızda çalışır. Rubylight yüklü bir bilgisayarla, yalnızca oyunun kare hızı en yüksek hızda takılacaksa ve ekran kararmadan geçebiliyorsa uygun daha düşük bir hıza geçer.</string>
     <string name="stream_vrr_arr_half_rate">Ekran %2$d FPS’nin yalnızca %1$d kadarını gösteriyor: Android onu akış hızının yarısında tutuyor.</string>
     <string name="stream_hdr_mode_unsupported">Bu ekran modu HDR gösteremez, bu yüzden yayın SDR.</string>
     <string name="stream_hdr_not_negotiated">HDR istendi ancak PC HDR video göndermedi, bu yüzden yayın SDR.</string>
@@ -18,10 +16,11 @@
     <string name="stream_hdr_pq_on_hlg_screen">Bu ekran HDR’yi yalnızca HLG olarak gösterir ancak bilgisayar HDR10 gönderiyor, bu yüzden parlaklık ve renkler yanlış görünebilir.</string>
     <string name="stream_hdr_vulkan_shown_as_sdr">%1$s SDR olarak gösteriliyor: ekran “Vulkan ile işle” HDR’sini reddetti.</string>
     <string name="stream_hdr_vulkan_no_dolby_vision">Dolby Vision için “Vulkan ile işle” kapalı olmalı, bu yüzden yayın HDR10.</string>
-    <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+ için “Vulkan ile işle” kapalı olmalı, bu yüzden yayın HDR10+ olmadan HDR10.</string>
+    <string name="stream_hdr_frame_warp_no_dolby_vision">Dolby Vision için Frame Warp kapalı olmalı, bu yüzden yayın HDR10.</string>
+    <string name="stream_hdr_vulkan_no_hdr10_plus">HDR10+, bu Android sürümünde “Vulkan ile işle” ile aktarılmıyor; bu yüzden yayın HDR10+ olmadan HDR10.</string>
     <string name="stream_hdr_pyrowave_no_dolby_vision">Dolby Vision için HEVC veya AV1 gerekir, bu yüzden PyroWave %1$s olarak yayınlar.</string>
     <string name="stream_hdr_pyrowave_no_hdr10_plus">HDR10+ için HEVC veya AV1 gerekir, bu yüzden PyroWave HDR10+ olmadan HDR10 yayınlar.</string>
-    <string name="stream_hdr_pq_on_hlg_screen_host_update">Bu ekran HDR’yi yalnızca HLG olarak gösterir ancak bilgisayar PyroWave ile HDR10 gönderiyor, bu yüzden parlaklık ve renkler yanlış görünebilir. Bilgisayardaki ana makine yazılımını güncellemek PyroWave’e HLG ekler.</string>
+    <string name="stream_hdr_pq_on_hlg_screen_host_update">Bu ekran HDR’yi yalnızca HLG olarak gösterir ancak bilgisayar PyroWave ile HDR10 gönderiyor, bu yüzden parlaklık ve renkler yanlış görünebilir. Bilgisayarın yayın uygulamasını güncellemek PyroWave’e HLG ekler.</string>
     <string name="stream_hdr_pq_on_hlg_screen_display_refused">Bu ekran HDR’yi yalnızca HLG olarak gösterir ancak PyroWave’den gelen HLG’yi reddetti, bu yüzden bilgisayar HDR10 gönderiyor ve parlaklık ve renkler yanlış görünebilir.</string>
     <string name="stream_hdr_pyrowave_hlg_lost">Bu ekran yayından önce PyroWave’den HLG’yi kabul etti, ancak ardından yayını HLG olarak göstermedi.</string>
 </resources>

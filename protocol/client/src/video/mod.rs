@@ -15,6 +15,7 @@ mod depacketizer;
 mod queue;
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use depacketizer::Depacketizer;
 use queue::RtpQueue;
@@ -140,14 +141,22 @@ pub struct Frame {
     pub rtp_timestamp: u32,
     pub hdr_active: bool,
     pub colorspace: u8,
-    data: Vec<u8>,
+    data: FrameBytes,
     buffers: Vec<FrameBuffer>,
 }
 
 impl Frame {
     /// All buffers back to back.
     pub fn data(&self) -> &[u8] {
-        &self.data
+        self.data.as_slice()
+    }
+
+    /// The frame's bytes as a reference a decoder can keep past the call that submits the frame
+    /// (FFmpeg's reference-counted packets), with [`FRAME_PADDING`] zero bytes after them. Bytes
+    /// still held when the frame is recycled are not reused: they are freed when the last holder
+    /// lets go, and the pool makes up for them.
+    pub fn shared_data(&self) -> FrameBytes {
+        self.data.clone()
     }
 
     pub fn buffers(&self) -> &[FrameBuffer] {
@@ -156,9 +165,87 @@ impl Frame {
 
     /// Each buffer's type and bytes, in order.
     pub fn buffer_slices(&self) -> impl Iterator<Item = (BufferType, &[u8])> {
-        self.buffers
-            .iter()
-            .map(|b| (b.kind, &self.data[b.range.clone()]))
+        let data = self.data.as_slice();
+        self.buffers.iter().map(move |b| (b.kind, &data[b.range.clone()]))
+    }
+}
+
+/// Zero bytes after every completed frame's data, inside its allocation: FFmpeg's
+/// `AV_INPUT_BUFFER_PADDING_SIZE`, the most its bitstream readers read past a packet's end. With
+/// them a decoder can take the frame's bytes as they are instead of copying them into a padded
+/// packet.
+pub const FRAME_PADDING: usize = 64;
+
+/// A completed frame's bytes, shared by reference count, followed by [`FRAME_PADDING`] zero bytes.
+/// The bytes are written only while unshared (before the frame is handed out, and again once it
+/// is recycled with no other holder), so the bytes and the padding stay as they are while any
+/// reference lives.
+#[derive(Clone, Debug)]
+pub struct FrameBytes(Arc<Vec<u8>>);
+
+impl Default for FrameBytes {
+    fn default() -> Self {
+        Self::seal(Arc::default())
+    }
+}
+
+impl From<Vec<u8>> for FrameBytes {
+    /// `bytes` with the padding after them, as a completed frame carries them.
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::seal(Arc::new(bytes))
+    }
+}
+
+impl FrameBytes {
+    /// The unshared `storage`, with the padding written after its bytes. Storage that is shared
+    /// after all (never the pool's) is copied rather than written.
+    fn seal(mut storage: Arc<Vec<u8>>) -> Self {
+        if Arc::get_mut(&mut storage).is_none() {
+            storage = Arc::new(storage.as_ref().clone());
+        }
+        let bytes = Arc::get_mut(&mut storage).expect("unshared above");
+        bytes.reserve(FRAME_PADDING);
+        bytes.spare_capacity_mut()[..FRAME_PADDING].fill(std::mem::MaybeUninit::new(0));
+        Self(storage)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes and the [`FRAME_PADDING`] zero bytes after them.
+    pub fn padded(&self) -> &[u8] {
+        // SAFETY: `seal` reserved the padding past the length and initialised it, and the
+        // vector is not written while this reference shares it.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr(), self.0.len() + FRAME_PADDING) }
+    }
+
+    /// Whether this is the only reference to the bytes.
+    pub fn unshared(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
+
+    /// A raw reference for C code to hold (a free callback's opaque pointer), given back with
+    /// [`FrameBytes::from_raw`].
+    pub fn into_raw(self) -> *const std::ffi::c_void {
+        Arc::into_raw(self.0).cast()
+    }
+
+    /// The reference [`FrameBytes::into_raw`] made.
+    ///
+    /// # Safety
+    /// `raw` came from `into_raw` and is given back once.
+    pub unsafe fn from_raw(raw: *const std::ffi::c_void) -> Self {
+        // SAFETY: caller guarantees `raw` came from `FrameBytes::into_raw` and is reclaimed once.
+        Self(unsafe { Arc::from_raw(raw.cast()) })
+    }
+
+    /// The storage, emptied, for the next frame; None while another holder still has the bytes
+    /// (they are freed when it lets go).
+    fn reclaim(self) -> Option<Arc<Vec<u8>>> {
+        let mut storage = self.0;
+        Arc::get_mut(&mut storage)?.clear();
+        Some(storage)
     }
 }
 
@@ -223,6 +310,9 @@ pub enum VideoSignal {
     FrameReceived { frame: u32, ltr: bool },
     /// `connectionSawFrame`: the first packet of a frame block arrived (connection quality).
     FrameSeen { frame: u32 },
+    /// A batch of per-packet arrivals for the host's congestion control (0x5547), only after
+    /// [`VideoReceiver::enable_transport_feedback`]. No C counterpart.
+    TransportFeedback(rubylight_protocol::transport_feedback::TransportFeedback),
 }
 
 /// Receives the receiver's output. Calls happen inside [`VideoReceiver::receive`] and the
@@ -232,8 +322,10 @@ pub trait VideoSink {
     /// makes the receiver call [`VideoSink::flush_frames`], drop its state and request a key
     /// frame, as the C core does when its 15-frame queue overflows.
     fn frame(&mut self, frame: Frame) -> Result<(), Frame>;
-    /// Discard every queued frame that has not reached the decoder.
-    fn flush_frames(&mut self) {}
+    /// Discard every queued frame that has not reached the decoder, returning how many.
+    fn flush_frames(&mut self) -> usize {
+        0
+    }
     fn signal(&mut self, signal: VideoSignal);
     /// One packet of the records envelope of the frame being assembled, in order, as soon as
     /// it is in the envelope (only with [`VideoConfig::early_chunks`]). `first` starts a new
@@ -263,8 +355,10 @@ impl VideoSink for Vec<VideoEvent> {
         Ok(())
     }
 
-    fn flush_frames(&mut self) {
+    fn flush_frames(&mut self) -> usize {
+        let before = self.len();
         self.retain(|event| !matches!(event, VideoEvent::Frame(_)));
+        before - self.len()
     }
 
     fn signal(&mut self, signal: VideoSignal) {
@@ -295,8 +389,14 @@ pub struct VideoStats {
     pub decrypt_failures: u64,
     /// Frames handed to the sink.
     pub frames_completed: u64,
-    /// Times the depacketizer dropped its frame state (each lost or skipped frame).
+    /// Times the depacketizer dropped its frame state (each lost or skipped frame), except
+    /// [`VideoStats::decoder_drops`]: network loss only.
     pub frame_drops: u64,
+    /// Frames dropped because the decode queue overflowed: the overflowing frame, the queued
+    /// frames flushed with it and every whole frame dropped while waiting for the key frame it
+    /// requested. Local, not network loss; a frame lost or abandoned meanwhile stays in
+    /// [`VideoStats::frame_drops`].
+    pub decoder_drops: u64,
 }
 
 /// A packet waiting in the RTP queue. The buffer holds `packet_size + 16` bytes.
@@ -351,7 +451,8 @@ fn is_before32(x: u32, y: u32) -> bool {
 struct Pools {
     packet_size: usize,
     packets: Vec<Box<[u8]>>,
-    frames: Vec<(Vec<u8>, Vec<FrameBuffer>)>,
+    /// Unshared, empty frame storage: an `Arc` that is reused too, so a frame allocates nothing.
+    frames: Vec<(Arc<Vec<u8>>, Vec<FrameBuffer>)>,
 }
 
 const PACKET_POOL_LIMIT: usize = 4096;
@@ -372,15 +473,18 @@ impl Pools {
         }
     }
 
-    fn frame_storage(&mut self) -> (Vec<u8>, Vec<FrameBuffer>) {
+    /// Empty, unshared storage for a frame's bytes and buffers.
+    fn frame_storage(&mut self) -> (Arc<Vec<u8>>, Vec<FrameBuffer>) {
         self.frames.pop().unwrap_or_default()
     }
 
-    fn recycle_frame(&mut self, mut data: Vec<u8>, mut buffers: Vec<FrameBuffer>) {
+    /// Takes a frame's storage back. Bytes a decoder still holds (FFmpeg keeping a packet past
+    /// its call) stay its own until it lets go, and are freed then; their buffers list is kept.
+    fn recycle_frame(&mut self, data: FrameBytes, mut buffers: Vec<FrameBuffer>) {
         if self.frames.len() < FRAME_POOL_LIMIT {
-            data.clear();
             buffers.clear();
-            self.frames.push((data, buffers));
+            let storage = data.reclaim().unwrap_or_default();
+            self.frames.push((storage, buffers));
         }
     }
 }
@@ -401,6 +505,8 @@ pub struct VideoReceiver {
     decryptor: Option<decrypt::Decryptor>,
     pools: Pools,
     stats: VideoStats,
+    /// Arrival feedback (0x5547) while the host takes it.
+    feedback: Option<rubylight_protocol::transport_feedback::FeedbackTally>,
 }
 
 impl VideoReceiver {
@@ -415,8 +521,15 @@ impl VideoReceiver {
                 frames: Vec::new(),
             },
             stats: VideoStats::default(),
+            feedback: None,
             config,
         }
+    }
+
+    /// Reports when each datagram arrived ([`VideoSignal::TransportFeedback`]), for a host that
+    /// lists 0x5547 in `a=x-rl-control`.
+    pub fn enable_transport_feedback(&mut self) {
+        self.feedback.get_or_insert_with(Default::default);
     }
 
     pub fn config(&self) -> &VideoConfig {
@@ -447,16 +560,41 @@ impl VideoReceiver {
         if datagram.len() < 12 + header {
             return;
         }
-        let mut buf = self.pools.packet();
-        let len = if let Some(decryptor) = &self.decryptor {
-            // Drop shards of frames already reassembled before spending time on decryption.
-            let frame = le32(datagram, 12);
-            if frame != 0 && frame < self.queue.current_frame_number() {
-                self.pools.recycle_packet(buf);
+        // Unencrypted streams count every arrived datagram before queue filtering; encrypted
+        // streams must authenticate first so forged UDP datagrams cannot move the feedback base.
+        if self.decryptor.is_none()
+            && let Some(tally) = self.feedback.as_mut()
+        {
+            let id = rubylight_protocol::transport_feedback::packet_id(datagram, false);
+            if let Some(report) = id.and_then(|id| tally.packet(id, now_us)) {
+                sink.signal(VideoSignal::TransportFeedback(report));
+            }
+        }
+        // A datagram the queue would reject (its frame or block is finished) is dropped before a
+        // packet buffer is taken for it. Encrypted ones drop stale frames from the clear header
+        // first, and check the rest after decryption.
+        if self.decryptor.is_none() {
+            if self.queue.rejects_datagram(datagram) {
                 return;
             }
+        } else {
+            let frame = le32(datagram, 12);
+            if frame != 0 && is_before32(frame, self.queue.current_frame_number()) {
+                return;
+            }
+        }
+        let mut buf = self.pools.packet();
+        let len = if let Some(decryptor) = &self.decryptor {
             match decryptor.open(datagram, &mut buf) {
-                Some(len) => len,
+                Some(len) => {
+                    if let Some(tally) = self.feedback.as_mut() {
+                        let id = rubylight_protocol::transport_feedback::packet_id(datagram, true);
+                        if let Some(report) = id.and_then(|id| tally.packet(id, now_us)) {
+                            sink.signal(VideoSignal::TransportFeedback(report));
+                        }
+                    }
+                    len
+                }
                 None => {
                     self.stats.decrypt_failures += 1;
                     self.pools.recycle_packet(buf);
@@ -498,10 +636,29 @@ impl VideoReceiver {
         }
     }
 
+    /// Whether [`frame_decoded`](Self::frame_decoded) has been told of a key frame.
+    #[cfg(test)]
+    pub(crate) fn idr_decoded(&self) -> bool {
+        self.depacketizer.idr_decoded()
+    }
+
     /// The decoder needs a key frame (`DR_NEED_IDR`, `requestDecoderRefresh`): flushes the
     /// sink's queued frames, drops the frame in progress at its end and requests a key frame.
     pub fn request_decoder_refresh(&mut self, sink: &mut impl VideoSink) {
         self.depacketizer.request_decoder_refresh(sink);
+    }
+
+    /// From now on every loss waits for a key frame and asks for one, as without RFI: the
+    /// decoder that negotiated RFI was replaced by one that never asked for it.
+    pub fn recover_with_idr_only(&mut self) {
+        self.depacketizer.require_idr();
+        self.queue.rfi = false;
+    }
+
+    /// Whether losses still recover with reference frame invalidation (`recover_with_idr_only`).
+    #[cfg(test)]
+    pub(crate) fn rfi_recovery(&self) -> bool {
+        self.queue.rfi
     }
 
     /// The host display's HDR mode from the control stream; frames report it and use BT.2020
@@ -517,6 +674,11 @@ impl VideoReceiver {
 
     pub fn stats(&self) -> VideoStats {
         self.stats
+    }
+
+    /// [`VideoStats::decoder_drops`] alone, for the caller that publishes only it.
+    pub fn decoder_drops(&self) -> u64 {
+        self.stats.decoder_drops
     }
 
     /// Returns a frame's buffers once the caller is done with it, to be reused.

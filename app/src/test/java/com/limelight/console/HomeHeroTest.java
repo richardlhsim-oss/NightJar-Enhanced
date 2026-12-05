@@ -70,8 +70,17 @@ public class HomeHeroTest {
 
     @Test
     public void theCoverFollowsTheWindowAndFitsTheHeight() {
-        assertEquals(290, HomeHero.coverWidth(412, 915));
-        assertTrue("a short window narrows the cover", HomeHero.coverWidth(412, 500) < 290);
+        assertEquals("the compact 7.0 share of the width where the window is high enough", 216, HomeHero.coverWidth(412, 932, 1f));
+        assertEquals("the same in pixels of a denser screen", 432, HomeHero.coverWidth(824, 1864, 2f));
+        assertEquals(216, HomeHero.coverWidth(412, 915, 1f));
+        // 800 high: 280 around the cover and 188 for the first shelf's heading and upper half leave 332, capped at 189 wide.
+        assertEquals(189, HomeHero.coverWidth(360, 800, 1f));
+        assertTrue("its height and the rest fit the window", 189 * 3 / 2 + HomeHero.AROUND_COVER_DP + HomeHero.SHELF_HEADING_DP + HomeHero.SHELF_HALF_DP <= 800);
+        assertEquals("a low window keeps the cover as high as a shelf's own and shows less of the shelf", 152, HomeHero.coverWidth(360, 640, 1f));
+        assertEquals("until only the heading is left of it", 152, HomeHero.coverWidth(360, 600, 1f));
+        assertTrue("then the cover shrinks", HomeHero.coverWidth(360, 520, 1f) < 152);
+        assertTrue("a short window narrows the cover", HomeHero.coverWidth(412, 460, 1f) < 216);
+        assertTrue("but it stays a cover", HomeHero.coverWidth(800, 360, 1f) >= 360 * .28f / 1.5f - 1);
     }
 
     @Test
@@ -163,13 +172,14 @@ public class HomeHeroTest {
         assertTrue(HomeSearch.matches(games, "zelda").isEmpty());
     }
 
-    /** The spec's stops, not a straight ramp: the shelf's words under the bar must not read through it. */
+    /** The spec's stops, reaching full canvas opacity before the floating pill so scrolled shelves never read through it. */
     @Test
     public void theFootFadeUsesTheDesignStops() {
-        assertArrayEquals(new float[] {0f, 0.42f, 0.72f, 1f}, HomeChrome.FOOT_STOPS, 0f);
+        assertArrayEquals(new float[] {0f, 0.22f, 0.48f, 1f}, HomeChrome.FOOT_STOPS, 0f);
         int[] colors = HomeChrome.footColors(0xFF101820);
         assertEquals(0, colors[0] >>> 24);
-        assertEquals(158, colors[1] >>> 24);
+        assertEquals(184, colors[1] >>> 24);
+        assertEquals(255, colors[2] >>> 24);
         assertEquals(255, colors[3] >>> 24);
     }
 

@@ -5,7 +5,7 @@
     <item android:top="2.5dp" android:bottom="2.5dp" android:left="2.5dp" android:right="2.5dp">
         <shape android:shape="rectangle">
             <corners android:radius="14.5dp" />
-            <stroke android:width="3dp" android:color="?attr/colorPrimary" />
+            <stroke android:width="3dp" android:color="?attr/glassRing" />
         </shape>
     </item>
     <item android:top="4.5dp" android:bottom="4.5dp" android:left="4.5dp" android:right="4.5dp">

@@ -54,8 +54,8 @@ for try in 1 2 3; do
 	echo "Flathub try $try failed, retrying in $((try * 20)) s" >&2
 	sleep $((try * 20))
 done
-flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --force-clean --repo="$work/repo" --state-dir="$work/state" "$work/build" "$manifest" >"$work/builder.log" 2>&1 ||
+flatpak-builder --user --default-branch=stable --install-deps-from=flathub --disable-rofiles-fuse --force-clean --repo="$work/repo" --state-dir="$work/state" "$work/build" "$manifest" >"$work/builder.log" 2>&1 ||
 	{ tail -n 40 "$work/builder.log" >&2; exit 1; }
 bundle=$out/nightjar-desktop-$version-$arch.flatpak
-flatpak build-bundle --runtime-repo="$flathub" "$work/repo" "$bundle" "$app_id"
+flatpak build-bundle --runtime-repo="$flathub" "$work/repo" "$bundle" "$app_id" stable
 echo "$bundle: $(du -h "$bundle" | cut -f1)"

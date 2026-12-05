@@ -11,7 +11,7 @@
 //! through their ioctls instead, as Linux's own USB/IP host does: SET_CONFIGURATION,
 //! SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT) and a port reset.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -22,301 +22,64 @@ use super::server::{Completion, Direction, Reply, Transfer, UsbDevice};
 // Only the Linux backend uses it outside its test.
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
 mod abi;
+mod descriptors;
+mod kernel;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux;
 
-/// A Linux errno, positive, from an ioctl. Linux's values on every host, so the tests run
-/// anywhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Errno(pub i32);
-
-pub const EINTR: Errno = Errno(4);
-pub const EAGAIN: Errno = Errno(11);
-pub const EBUSY: Errno = Errno(16);
-pub const ENODEV: Errno = Errno(19);
-pub const EINVAL: Errno = Errno(22);
-
-impl Errno {
-    /// The negated errno a reply carries.
-    pub fn status(self) -> i32 {
-        -self.0
-    }
-}
-
-impl std::fmt::Display for Errno {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "errno {}", self.0)
-    }
-}
-
-/// `usbdevfs_urb.type`.
-pub const URB_ISO: u8 = 0;
-pub const URB_INTERRUPT: u8 = 1;
-pub const URB_CONTROL: u8 = 2;
-pub const URB_BULK: u8 = 3;
-
-/// `usbdevfs_urb.flags`, which share the USB/IP flags' values.
-pub const URB_SHORT_NOT_OK: u32 = 0x01;
-pub const URB_ISO_ASAP: u32 = 0x02;
-pub const URB_ZERO_PACKET: u32 = 0x40;
-
-/// `struct usbdevfs_urb`; as many [`IsoFrame`]s as `number_of_packets` follow it.
-#[repr(C)]
-#[derive(Debug)]
-pub struct Urb {
-    pub kind: u8,
-    pub endpoint: u8,
-    pub status: i32,
-    pub flags: u32,
-    pub buffer: *mut u8,
-    pub buffer_length: i32,
-    pub actual_length: i32,
-    pub start_frame: i32,
-    pub number_of_packets: i32,
-    pub error_count: i32,
-    pub signr: u32,
-    pub usercontext: usize,
-}
-
-/// `struct usbdevfs_iso_packet_desc`. `status` is a negated errno in an unsigned field.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct IsoFrame {
-    pub length: u32,
-    pub actual_length: u32,
-    pub status: u32,
-}
-
-/// One URB and its packets in one allocation, as the kernel reads them.
-pub struct UrbBox {
-    urb: std::ptr::NonNull<Urb>,
-    packets: usize,
-}
-
-// The kernel and the reaper only touch the URB under the device's state lock or after it
-// left the kernel.
-unsafe impl Send for UrbBox {}
-
-impl UrbBox {
-    fn layout(packets: usize) -> std::alloc::Layout {
-        let size = std::mem::size_of::<Urb>() + packets * std::mem::size_of::<IsoFrame>();
-        std::alloc::Layout::from_size_align(size, std::mem::align_of::<Urb>())
-            .expect("a URB's layout")
-    }
-
-    pub fn new(packets: usize) -> Self {
-        let layout = Self::layout(packets);
-        // Zeroed: a valid Urb (null buffer) and packets.
-        let raw = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<Urb>();
-        let urb =
-            std::ptr::NonNull::new(raw).unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
-        Self { urb, packets }
-    }
-
-    pub fn as_ptr(&self) -> *mut Urb {
-        self.urb.as_ptr()
-    }
-
-    pub fn urb(&self) -> &Urb {
-        unsafe { self.urb.as_ref() }
-    }
-
-    pub fn urb_mut(&mut self) -> &mut Urb {
-        unsafe { self.urb.as_mut() }
-    }
-
-    pub fn frames(&self) -> &[IsoFrame] {
-        unsafe { std::slice::from_raw_parts(frames_of(self.as_ptr()), self.packets) }
-    }
-
-    pub fn frames_mut(&mut self) -> &mut [IsoFrame] {
-        unsafe { std::slice::from_raw_parts_mut(frames_of(self.as_ptr()), self.packets) }
-    }
-}
-
-impl Drop for UrbBox {
-    fn drop(&mut self) {
-        unsafe { std::alloc::dealloc(self.urb.as_ptr().cast(), Self::layout(self.packets)) }
-    }
-}
-
-/// The packets that follow `urb`.
-///
-/// # Safety
-/// `urb` points at a URB allocated with its packets, as [`UrbBox`] does.
-pub unsafe fn frames_of(urb: *mut Urb) -> *mut IsoFrame {
-    urb.cast::<u8>().add(std::mem::size_of::<Urb>()).cast()
-}
-
-/// What [`Kernel::wait`] saw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ready {
-    /// A URB completed: reap it.
-    Completed,
-    /// Nothing within the timeout.
-    Idle,
-    /// The device was unplugged; what still completes can be reaped.
-    Gone,
-}
-
-/// The usbfs ioctls of one open device.
-pub trait Kernel: Send + Sync + 'static {
-    /// The device descriptor and every configuration's descriptors, as `read` returns them.
-    fn descriptors(&self) -> Result<Vec<u8>, Errno>;
-    /// The active configuration's value, 0 when unconfigured (GET_CONFIGURATION).
-    fn configuration(&self) -> Result<u8, Errno>;
-    /// `enum usb_device_speed`, which USB/IP's speeds follow; 0 when the kernel does not know.
-    fn speed(&self) -> Result<u32, Errno>;
-    fn claim(&self, interface: u8) -> Result<(), Errno>;
-    fn release(&self, interface: u8) -> Result<(), Errno>;
-    /// Unbinds the kernel driver that has `interface`.
-    fn disconnect_driver(&self, interface: u8) -> Result<(), Errno>;
-    /// Lets the kernel bind a driver to `interface` again.
-    fn connect_driver(&self, interface: u8) -> Result<(), Errno>;
-    fn set_configuration(&self, value: u8) -> Result<(), Errno>;
-    fn set_interface(&self, interface: u8, alternate: u8) -> Result<(), Errno>;
-    /// Clears a halt on `endpoint` (an address, with the IN bit) and resets its toggle.
-    fn clear_halt(&self, endpoint: u8) -> Result<(), Errno>;
-    fn reset(&self) -> Result<(), Errno>;
-    /// Hands `urb` to the kernel.
-    ///
-    /// # Safety
-    /// `urb`, its packets and its buffer stay valid and in place until [`Kernel::reap`]
-    /// returns it, or until [`Kernel::close`] if it never does.
-    unsafe fn submit(&self, urb: *mut Urb) -> Result<(), Errno>;
-    /// Cancels `urb`; it still completes, with -ENOENT, and is reaped.
-    fn discard(&self, urb: *mut Urb) -> Result<(), Errno>;
-    /// A completed URB, its status and lengths written, or None when none has.
-    fn reap(&self) -> Result<Option<*mut Urb>, Errno>;
-    fn wait(&self, timeout: Duration) -> Result<Ready, Errno>;
-    /// Closes the file descriptor; every call after fails.
-    fn close(&self);
-}
-
-/// One interface of a configuration, at alternate setting 0.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Interface {
-    pub number: u8,
-    pub class: u8,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Configuration {
-    pub value: u8,
-    pub interfaces: Vec<Interface>,
-    /// Every endpoint address of every alternate setting, with its transfer type.
-    pub endpoints: Vec<(u8, u8)>,
-}
-
-/// What the descriptors say about the device.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Descriptors {
-    pub vendor: u16,
-    pub product: u16,
-    pub bcd_device: u16,
-    pub class: u8,
-    pub subclass: u8,
-    pub protocol: u8,
-    pub configurations: Vec<Configuration>,
-}
-
-impl Descriptors {
-    /// Parses what usbfs's `read` returns: the device descriptor, then each configuration's.
-    pub fn parse(raw: &[u8]) -> Result<Self, String> {
-        let device = raw
-            .get(..18)
-            .filter(|d| d[0] >= 18 && d[1] == 1)
-            .ok_or("no device descriptor")?;
-        let mut parsed = Self {
-            bcd_device: u16::from_le_bytes([device[12], device[13]]),
-            vendor: u16::from_le_bytes([device[8], device[9]]),
-            product: u16::from_le_bytes([device[10], device[11]]),
-            class: device[4],
-            subclass: device[5],
-            protocol: device[6],
-            configurations: Vec::new(),
-        };
-        let mut at = usize::from(device[0]);
-        while at < raw.len() {
-            let head = raw
-                .get(at..at + 9)
-                .ok_or("a cut configuration descriptor")?;
-            if head[1] != 2 || head[0] < 9 {
-                return Err(format!(
-                    "descriptor type {} where a configuration belongs",
-                    head[1]
-                ));
-            }
-            let total = usize::from(u16::from_le_bytes([head[2], head[3]]));
-            let body = raw
-                .get(at..at + total.max(9))
-                .ok_or("a configuration longer than the descriptors")?;
-            parsed.configurations.push(configuration(body)?);
-            at += total.max(9);
-        }
-        Ok(parsed)
-    }
-
-    pub fn configuration(&self, value: u8) -> Option<&Configuration> {
-        self.configurations.iter().find(|c| c.value == value)
-    }
-}
-
-fn configuration(body: &[u8]) -> Result<Configuration, String> {
-    let mut parsed = Configuration {
-        value: body[5],
-        ..Configuration::default()
-    };
-    let mut at = usize::from(body[0]);
-    while at + 2 <= body.len() {
-        let length = usize::from(body[at]);
-        if length < 2 || at + length > body.len() {
-            return Err(format!(
-                "a descriptor of {length} bytes in configuration {}",
-                parsed.value
-            ));
-        }
-        let descriptor = &body[at..at + length];
-        match descriptor[1] {
-            4 if length >= 9 => {
-                if !parsed.interfaces.iter().any(|i| i.number == descriptor[2]) {
-                    parsed.interfaces.push(Interface {
-                        number: descriptor[2],
-                        class: descriptor[5],
-                    });
-                }
-            }
-            5 if length >= 7
-                && !parsed
-                    .endpoints
-                    .iter()
-                    .any(|(address, _)| *address == descriptor[2]) =>
-            {
-                parsed.endpoints.push((descriptor[2], descriptor[3] & 3));
-            }
-            _ => {}
-        }
-        at += length;
-    }
-    Ok(parsed)
-}
-
-/// Bus and device number of an Android or Linux device node, `/dev/bus/usb/001/005`.
-pub fn bus_and_device(path: &str) -> Option<(u32, u32)> {
-    let mut parts = path.rsplit('/');
-    let device = parts.next()?.parse().ok()?;
-    let bus = parts.next()?.parse().ok()?;
-    Some((bus, device))
-}
+use descriptors::{guessed_speed, interface_count};
+pub use descriptors::{bus_and_device, speed_of_megabits, Configuration, Descriptors, Interface};
+pub use kernel::{
+    frames_of, Errno, IsoFrame, Kernel, Ready, Urb, UrbBox, EAGAIN, EBUSY, EINTR, EINVAL, ENODEV,
+    URB_BULK, URB_CONTROL, URB_INTERRUPT, URB_ISO, URB_ISO_ASAP, URB_SHORT_NOT_OK,
+    URB_ZERO_PACKET,
+};
 
 /// How long a reaper sleeps when nothing completes; only closing waits for it.
 const POLL: Duration = Duration::from_millis(100);
 /// How long closing waits for discarded URBs to come back before it closes the descriptor.
 const CLOSE_WAIT: Duration = Duration::from_secs(2);
+/// Cap per-device failed-URB diagnostic log lines so a misbehaving endpoint cannot spam logs.
+const MAX_ERROR_LOGS: u8 = 16;
+
+fn format_ifaces(ifaces: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, iface) in ifaces.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        use std::fmt::Write as _;
+        let _ = write!(out, "{iface}");
+    }
+    out
+}
+
+fn log_urb_error(state: &mut State, stage: &str, endpoint: u8, setup: Option<[u8; 8]>, status: i32) {
+    if status == 0 || status == wire::ENOENT || status == wire::ECONNRESET {
+        return;
+    }
+    if state.error_logs >= MAX_ERROR_LOGS {
+        return;
+    }
+    state.error_logs += 1;
+    if let Some(s) = setup {
+        let value = u16::from_le_bytes([s[2], s[3]]);
+        let index = u16::from_le_bytes([s[4], s[5]]);
+        let len = u16::from_le_bytes([s[6], s[7]]);
+        super::warn(&format!(
+            "usb usbfs {stage} failed: ep={endpoint:#04x} bmReq={:#04x} bReq={:#04x} wVal={value:#06x} wIdx={index:#06x} wLen={len} status={status}",
+            s[0], s[1]
+        ));
+    } else {
+        super::warn(&format!(
+            "usb usbfs {stage} failed: ep={endpoint:#04x} status={status}"
+        ));
+    }
+}
 
 /// What a completed URB answers.
 enum Shape {
-    Control,
+    Control([u8; 8]),
     Plain,
     /// The packets asked, in the order asked.
     Iso(Vec<IsoPacket>),
@@ -334,6 +97,17 @@ struct Flight {
 }
 
 impl Flight {
+    fn is_control(&self) -> bool {
+        matches!(self.shape, Shape::Control(_))
+    }
+
+    fn setup(&self) -> Option<[u8; 8]> {
+        match self.shape {
+            Shape::Control(setup) => Some(setup),
+            _ => None,
+        }
+    }
+
     fn reply(&self) -> Reply {
         let urb = self.urb.urb();
         let actual = usize::try_from(urb.actual_length).unwrap_or(0);
@@ -343,9 +117,9 @@ impl Flight {
             ..Reply::default()
         };
         match &self.shape {
-            Shape::Control | Shape::Plain => {
+            Shape::Control(_) | Shape::Plain => {
                 // A control URB's data follows its setup packet.
-                let skip = if matches!(self.shape, Shape::Control) {
+                let skip = if matches!(self.shape, Shape::Control(_)) {
                     8
                 } else {
                     0
@@ -388,12 +162,21 @@ impl Flight {
 
 struct State {
     flights: HashMap<usize, Flight>,
+    /// URBs and DMA buffers orphaned on unplug; kept alive until [`UsbfsDevice::close`] closes the fd.
+    orphaned: Vec<(UrbBox, Vec<u8>)>,
     seqnums: HashMap<u32, usize>,
     next: usize,
     device: wire::Device,
     claimed: Vec<u8>,
     /// Interfaces whose kernel driver was unbound to claim them; bound again on close.
     disconnected: Vec<u8>,
+    /// Active alternate setting per interface (`SET_INTERFACE`, default 0).
+    active_alts: HashMap<u8, u8>,
+    /// USB 2.0 EP0 is strictly half-duplex; serialize control URBs so concurrent
+    /// composite-interface descriptor fetches never collide in HCDs (nightjar#242).
+    ep0_in_flight: bool,
+    ep0_queue: VecDeque<(Transfer, Completion)>,
+    error_logs: u8,
     closed: bool,
     /// Unplugged: nothing submits any more.
     gone: bool,
@@ -430,11 +213,16 @@ impl<K: Kernel> UsbfsDevice<K> {
                     descriptors,
                     state: Mutex::new(State {
                         flights: HashMap::new(),
+                        orphaned: Vec::new(),
                         seqnums: HashMap::new(),
                         next: 1,
                         device,
                         claimed: Vec::new(),
                         disconnected: Vec::new(),
+                        active_alts: HashMap::new(),
+                        ep0_in_flight: false,
+                        ep0_queue: VecDeque::new(),
+                        error_logs: 0,
                         closed: false,
                         gone: false,
                     }),
@@ -442,10 +230,29 @@ impl<K: Kernel> UsbfsDevice<K> {
                 });
                 let configuration = inner.state().device.configuration;
                 if let Err(e) = claim_all(&inner, configuration) {
+                    let (vendor, product) = {
+                        let state = inner.state();
+                        (state.device.vendor, state.device.product)
+                    };
+                    super::warn(&format!(
+                        "usb usbfs open failed: vid={vendor:#06x} pid={product:#06x} cfg={configuration}: {e}",
+                    ));
                     release_all(&inner);
+                    reconnect_all(&inner);
                     inner.kernel.close();
                     return Err(e);
                 }
+                let open_line = {
+                    let state = inner.state();
+                    let dev = &state.device;
+                    let ifaces = format_ifaces(&state.claimed);
+                    let detached = format_ifaces(&state.disconnected);
+                    format!(
+                        "usb usbfs open: vid={:#06x} pid={:#06x} cfg={} speed={} ifaces=[{ifaces}] detached=[{detached}]",
+                        dev.vendor, dev.product, dev.configuration, dev.speed
+                    )
+                };
+                super::warn(&open_line);
                 let reaping = inner.clone();
                 let spawned = std::thread::Builder::new()
                     .name("usb-reaper".into())
@@ -456,6 +263,7 @@ impl<K: Kernel> UsbfsDevice<K> {
                     }
                     Err(e) => {
                         release_all(&inner);
+                        reconnect_all(&inner);
                         inner.kernel.close();
                         return Err(format!("no reaper thread: {e}"));
                     }
@@ -479,9 +287,18 @@ impl<K: Kernel> UsbfsDevice<K> {
             .configuration()
             .map_err(|e| format!("its configuration did not read: {e}"))?;
         let speed = match kernel.speed() {
-            Ok(0) => return Err("the kernel does not know its speed".into()),
-            Ok(speed) => speed,
-            Err(e) => return Err(format!("its speed did not read: {e}")),
+            Ok(speed) if speed != 0 => speed,
+            unknown => {
+                let speed = guessed_speed(kernel, &raw);
+                let why = match unknown {
+                    Err(e) => e.to_string(),
+                    Ok(_) => "unknown".into(),
+                };
+                super::warn(&format!(
+                    "USB: the kernel does not say the speed of {path} ({why}); taken as {speed} from its descriptors"
+                ));
+                speed
+            }
         };
         let (busnum, devnum) =
             bus_and_device(path).ok_or_else(|| format!("{path:?} is not a USB device node"))?;
@@ -504,76 +321,35 @@ impl<K: Kernel> UsbfsDevice<K> {
         Ok((descriptors, device))
     }
 
-    /// The endpoint's transfer type from the descriptors; bulk when they don't say.
+    /// The endpoint's transfer type from the active configuration and active interface alternate
+    /// settings; bulk when the descriptors don't say.
     fn kind_of(&self, address: u8) -> u8 {
-        let mut types = self
+        let state = self.inner.state();
+        let active_cfg = self
             .inner
             .descriptors
-            .configurations
-            .iter()
-            .flat_map(|c| c.endpoints.iter());
-        match types.find(|(a, _)| *a == address) {
-            Some((_, 1)) => URB_ISO,
-            Some((_, 3)) => URB_INTERRUPT,
+            .configuration(state.device.configuration);
+        let found = active_cfg
+            .and_then(|c| c.endpoint_type(address, &state.active_alts))
+            .or_else(|| {
+                self.inner
+                    .descriptors
+                    .configurations
+                    .iter()
+                    .find_map(|c| c.endpoint_type(address, &state.active_alts))
+            });
+        match found {
+            Some(1) => URB_ISO,
+            Some(3) => URB_INTERRUPT,
             _ => URB_BULK,
         }
     }
 
-    /// A standard request that changes the kernel's state, run through its ioctl; None for
-    /// any other, which goes to the device.
-    fn intercept(&self, transfer: &Transfer) -> Option<Reply> {
-        let setup = transfer.setup;
-        let value = u16::from_le_bytes([setup[2], setup[3]]);
-        let index = u16::from_le_bytes([setup[4], setup[5]]);
-        let kernel = &self.inner.kernel;
-        let result = match (setup[0], setup[1]) {
-            // SET_CONFIGURATION.
-            (0x00, 9) => self.set_configuration(value as u8),
-            // SET_INTERFACE.
-            (0x01, 11) => kernel.set_interface(index as u8, value as u8),
-            // CLEAR_FEATURE(ENDPOINT_HALT).
-            (0x02, 1) if value == 0 => kernel.clear_halt(index as u8),
-            // SET_FEATURE(PORT_RESET) to the port the device sits on.
-            (0x23, 3) if value == 4 => self.reset(),
-            _ => return None,
-        };
-        Some(match result {
-            Ok(()) => Reply::default(),
-            Err(e) => Reply::failed(e.status()),
-        })
-    }
-
-    fn set_configuration(&self, value: u8) -> Result<(), Errno> {
-        let current = self.inner.state().device.configuration;
-        // Android configured the device already, and the host's driver picks the same one:
-        // nothing changes, and the kernel would refuse it while interfaces are claimed.
-        if value == current {
-            return Ok(());
-        }
-        release_all(&self.inner);
-        if let Err(e) = self.inner.kernel.set_configuration(value) {
-            // Still in the old one.
-            let _ = claim_all(&self.inner, current);
-            return Err(e);
-        }
-        {
-            let mut state = self.inner.state();
-            state.device.configuration = value;
-            state.device.interfaces = interface_count(&self.inner.descriptors, value);
-        }
-        claim_all(&self.inner, value).map_err(|_| EBUSY)
-    }
-
-    fn reset(&self) -> Result<(), Errno> {
-        self.inner.kernel.reset()?;
-        // A reset unbinds usbfs from the interfaces; take them back.
-        let configuration = self.inner.state().device.configuration;
-        self.inner.state().claimed.clear();
-        claim_all(&self.inner, configuration).map_err(|_| EBUSY)
-    }
-
     /// The URB and buffer for `transfer`, or the status it fails with.
     fn build(&self, transfer: &Transfer) -> Result<(UrbBox, Vec<u8>, Shape), i32> {
+        if transfer.is_control() {
+            return build_control(transfer);
+        }
         let address = transfer.endpoint
             | if transfer.direction == Direction::In {
                 0x80
@@ -581,17 +357,7 @@ impl<K: Kernel> UsbfsDevice<K> {
                 0
             };
         let length = transfer.length as usize;
-        let (mut urb, buffer, shape) = if transfer.is_control() {
-            let mut buffer = Vec::with_capacity(8 + length);
-            buffer.extend_from_slice(&transfer.setup);
-            match transfer.direction {
-                Direction::Out => buffer.extend_from_slice(&transfer.data),
-                Direction::In => buffer.resize(8 + length, 0),
-            }
-            let mut urb = UrbBox::new(0);
-            urb.urb_mut().kind = URB_CONTROL;
-            (urb, buffer, Shape::Control)
-        } else if transfer.is_isochronous() {
+        let (mut urb, buffer, shape) = if transfer.is_isochronous() {
             // The host names the lengths and offsets: in u64 and checked, so no sum wraps (a
             // 32-bit usize would) into a buffer shorter than the packets the kernel fills.
             let total: u64 = transfer.iso.iter().map(|p| u64::from(p.length)).sum();
@@ -640,16 +406,240 @@ impl<K: Kernel> UsbfsDevice<K> {
             (urb, buffer, Shape::Plain)
         };
         let raw = urb.urb_mut();
-        raw.endpoint = if transfer.is_control() { 0 } else { address };
+        // Set full endpoint address (0x80 for IN control, 0x00 for OUT control) so vendor
+        // kernels checking uurb->endpoint before inspecting the setup packet accept IN control.
+        raw.endpoint = address;
         raw.buffer_length = i32::try_from(buffer.len()).map_err(|_| wire::EINVAL)?;
         Ok((urb, buffer, shape))
     }
 }
 
-fn interface_count(descriptors: &Descriptors, configuration: u8) -> u8 {
-    descriptors
-        .configuration(configuration)
-        .map_or(0, |c| c.interfaces.len().min(255) as u8)
+/// Returns whether an EP0 control request is handled via a kernel ioctl (`SET_CONFIGURATION`,
+/// `SET_INTERFACE`, `CLEAR_FEATURE(ENDPOINT_HALT)`, or `SET_FEATURE(PORT_RESET)`).
+fn is_intercepted(transfer: &Transfer) -> bool {
+    let setup = transfer.setup;
+    let value = u16::from_le_bytes([setup[2], setup[3]]);
+    matches!(
+        (setup[0], setup[1], value),
+        (0x00, 9, _) | (0x01, 11, _) | (0x02, 1, 0) | (0x23, 3, 4)
+    )
+}
+
+impl<K: Kernel> Inner<K> {
+    /// A standard request that changes the kernel's state, run through its ioctl; None for
+    /// any other, which goes to the device.
+    fn intercept(&self, transfer: &Transfer) -> Option<Reply> {
+        let setup = transfer.setup;
+        let value = u16::from_le_bytes([setup[2], setup[3]]);
+        let index = u16::from_le_bytes([setup[4], setup[5]]);
+        let result = match (setup[0], setup[1]) {
+            // SET_CONFIGURATION.
+            (0x00, 9) => self.set_configuration(value as u8),
+            // SET_INTERFACE.
+            (0x01, 11) => self.set_interface(index as u8, value as u8),
+            // CLEAR_FEATURE(ENDPOINT_HALT).
+            (0x02, 1) if value == 0 => self.kernel.clear_halt(index as u8),
+            // SET_FEATURE(PORT_RESET) to the port the device sits on.
+            (0x23, 3) if value == 4 => self.reset(),
+            _ => return None,
+        };
+        Some(match result {
+            Ok(()) => Reply::default(),
+            Err(e) => {
+                let status = e.status();
+                {
+                    let mut state = self.state();
+                    log_urb_error(&mut state, "intercept", 0, Some(setup), status);
+                }
+                if (setup[0], setup[1]) == (0x00, 9) && status == wire::ENOSPC {
+                    super::warn(&format!(
+                        "usb SET_CONFIGURATION({}) rejected by client USB host controller (status={} / ENOSPC: periodic endpoint bandwidth limit); device remains unconfigured",
+                        value as u8, status
+                    ));
+                }
+                Reply::failed(status)
+            }
+        })
+    }
+
+    fn set_interface(&self, interface: u8, alternate: u8) -> Result<(), Errno> {
+        let (current_alt, multi) = {
+            let state = self.state();
+            let current_alt = state.active_alts.get(&interface).copied().unwrap_or(0);
+            let multi = self
+                .descriptors
+                .configuration(state.device.configuration)
+                .is_some_and(|c| c.has_multiple_alts(interface));
+            (current_alt, multi)
+        };
+        // Skip redundant SET_INTERFACE(alt 0) on single-alt interfaces (mirrors set_configuration):
+        // some Android TV HCDs glitch endpoints if USBDEVFS_SETINTERFACE runs right before HID
+        // report descriptor fetches (nightjar#242).
+        if alternate == current_alt && !multi {
+            return Ok(());
+        }
+        self.kernel.set_interface(interface, alternate)?;
+        self.state().active_alts.insert(interface, alternate);
+        Ok(())
+    }
+
+    fn set_configuration(&self, value: u8) -> Result<(), Errno> {
+        let current = self.state().device.configuration;
+        // Android configured the device already, and the host's driver picks the same one:
+        // nothing changes, and the kernel would refuse it while interfaces are claimed.
+        if value == current {
+            return Ok(());
+        }
+        release_all(self);
+        if let Err(e) = self.kernel.set_configuration(value) {
+            // Still in the old one.
+            let _ = claim_all(self, current);
+            return Err(e);
+        }
+        {
+            let mut state = self.state();
+            state.device.configuration = value;
+            state.device.interfaces = interface_count(&self.descriptors, value);
+            state.active_alts.clear();
+        }
+        claim_all(self, value).map_err(|_| EBUSY)
+    }
+
+    fn reset(&self) -> Result<(), Errno> {
+        self.kernel.reset()?;
+        // A reset unbinds usbfs from the interfaces and resets alternate settings to 0.
+        let configuration = {
+            let mut state = self.state();
+            state.claimed.clear();
+            state.active_alts.clear();
+            state.device.configuration
+        };
+        claim_all(self, configuration).map_err(|_| EBUSY)
+    }
+}
+
+/// Build a control URB for EP0 (`address` direction bit derived from `bmRequestType` `setup[0] & 0x80`).
+fn build_control(transfer: &Transfer) -> Result<(UrbBox, Vec<u8>, Shape), i32> {
+    let address = (transfer.endpoint & 0x7f) | (transfer.setup[0] & 0x80);
+    let length = transfer.length as usize;
+    let mut buffer = Vec::with_capacity(8 + length);
+    buffer.extend_from_slice(&transfer.setup);
+    match transfer.direction {
+        Direction::Out => buffer.extend_from_slice(&transfer.data),
+        Direction::In => buffer.resize(8 + length, 0),
+    }
+    let mut urb = UrbBox::new(0);
+    let raw = urb.urb_mut();
+    raw.kind = URB_CONTROL;
+    // Set full endpoint address (0x80 for IN control, 0x00 for OUT control) from bmRequestType
+    // so vendor kernels checking uurb->endpoint before inspecting the setup packet accept IN
+    // control even for zero-length IN requests where USB/IP direction may be Out.
+    raw.endpoint = address;
+    raw.buffer_length = i32::try_from(buffer.len()).map_err(|_| wire::EINVAL)?;
+    Ok((urb, buffer, Shape::Control(transfer.setup)))
+}
+
+/// Submit one built URB to the kernel under `state`. For control transfers, sets
+/// `state.ep0_in_flight` on success and returns the failed completion on immediate error.
+fn submit_built<K: Kernel>(
+    inner: &Inner<K>,
+    state: &mut State,
+    transfer: &Transfer,
+    urb: UrbBox,
+    buffer: Vec<u8>,
+    shape: Shape,
+    done: Completion,
+) -> Result<(), (Completion, i32)> {
+    let is_control = matches!(shape, Shape::Control(_));
+    let id = state.next;
+    state.next = state.next.wrapping_add(1).max(1);
+    let mut flight = Flight {
+        seqnum: transfer.seqnum,
+        urb,
+        buffer,
+        direction: transfer.direction,
+        length: transfer.length,
+        shape,
+        done,
+    };
+    let raw = flight.urb.as_ptr();
+    let endpoint = flight.urb.urb().endpoint;
+    let setup = flight.setup();
+    {
+        let urb = flight.urb.urb_mut();
+        urb.buffer = flight.buffer.as_mut_ptr();
+        urb.usercontext = id;
+    }
+    // In the table first: the reaper may reap it before the submit returns, and waits for
+    // this lock to find it.
+    state.flights.insert(id, flight);
+    state.seqnums.insert(transfer.seqnum, id);
+    if is_control {
+        state.ep0_in_flight = true;
+    }
+    // The flight owns the URB and its buffer until it is reaped, and closing frees them only
+    // after the descriptor closed.
+    if let Err(e) = unsafe { inner.kernel.submit(raw) } {
+        let status = e.status();
+        log_urb_error(state, "submit", endpoint, setup, status);
+        if is_control {
+            state.ep0_in_flight = false;
+        }
+        if state.seqnums.get(&transfer.seqnum) == Some(&id) {
+            state.seqnums.remove(&transfer.seqnum);
+        }
+        if let Some(flight) = state.flights.remove(&id) {
+            return Err((flight.done, status));
+        }
+    }
+    Ok(())
+}
+
+/// Pop and execute/submit queued EP0 control transfers while no EP0 transfer is active.
+/// Intercepted EP0 ioctls run outside `state`'s lock while holding `ep0_in_flight = true` so
+/// they serialize strictly with normal EP0 URBs and never collide on EP0 (nightjar#242).
+fn pump_ep0_queue<K: Kernel>(inner: &Inner<K>) {
+    loop {
+        enum Next {
+            Intercept(Transfer, Completion),
+            Failed(Completion, i32),
+            Done,
+        }
+        let next = {
+            let mut state = inner.state();
+            if state.ep0_in_flight || state.closed || state.gone {
+                Next::Done
+            } else if let Some((transfer, done)) = state.ep0_queue.pop_front() {
+                if is_intercepted(&transfer) {
+                    state.ep0_in_flight = true;
+                    Next::Intercept(transfer, done)
+                } else {
+                    match build_control(&transfer) {
+                        Ok((urb, buffer, shape)) => match submit_built(
+                            inner, &mut state, &transfer, urb, buffer, shape, done,
+                        ) {
+                            Ok(()) => Next::Done,
+                            Err((failed_done, status)) => Next::Failed(failed_done, status),
+                        },
+                        Err(status) => Next::Failed(done, status),
+                    }
+                }
+            } else {
+                Next::Done
+            }
+        };
+        match next {
+            Next::Intercept(transfer, done) => {
+                let reply = inner.intercept(&transfer).unwrap_or_default();
+                inner.state().ep0_in_flight = false;
+                done.complete(reply);
+            }
+            Next::Failed(done, status) => {
+                done.complete(Reply::failed(status));
+            }
+            Next::Done => break,
+        }
+    }
 }
 
 /// Claims every interface of `configuration`, unbinding the kernel's driver from one it has.
@@ -688,6 +678,13 @@ fn release_all<K: Kernel>(inner: &Inner<K>) {
     let claimed = std::mem::take(&mut inner.state().claimed);
     for interface in claimed {
         let _ = inner.kernel.release(interface);
+    }
+}
+
+fn reconnect_all<K: Kernel>(inner: &Inner<K>) {
+    let disconnected = std::mem::take(&mut inner.state().disconnected);
+    for interface in disconnected {
+        let _ = inner.kernel.connect_driver(interface);
     }
 }
 
@@ -734,32 +731,60 @@ fn drain<K: Kernel>(inner: &Inner<K>) -> bool {
 }
 
 fn complete<K: Kernel>(inner: &Inner<K>, urb: *mut Urb) {
-    let flight = {
+    let (flight, was_control) = {
         let mut state = inner.state();
         // The id the URB was submitted with; the kernel leaves it alone.
         let id = unsafe { (*urb).usercontext };
         let Some(flight) = state.flights.remove(&id) else {
             return;
         };
-        state.seqnums.remove(&flight.seqnum);
-        flight
+        if state.seqnums.get(&flight.seqnum) == Some(&id) {
+            state.seqnums.remove(&flight.seqnum);
+        }
+        let was_control = flight.is_control();
+        if was_control {
+            state.ep0_in_flight = false;
+        }
+        let status = flight.urb.urb().status;
+        if status != 0 {
+            log_urb_error(
+                &mut state,
+                "reap",
+                flight.urb.urb().endpoint,
+                flight.setup(),
+                status,
+            );
+        }
+        (flight, was_control)
     };
     let reply = flight.reply();
     flight.done.complete(reply);
+    if was_control {
+        pump_ep0_queue(inner);
+    }
 }
 
 /// The device was unplugged: nothing reaps any more, so what the kernel still has fails here.
+/// Keep the URBs and their DMA buffers alive until [`UsbfsDevice::close`] closes the descriptor.
 fn unplugged<K: Kernel>(inner: &Inner<K>) {
-    let left: Vec<Flight> = {
+    let dones: Vec<Completion> = {
         let mut state = inner.state();
         state.gone = true;
+        state.ep0_in_flight = false;
         state.seqnums.clear();
-        state.flights.drain().map(|(_, f)| f).collect()
+        let flights: Vec<Flight> = state.flights.drain().map(|(_, f)| f).collect();
+        let mut dones = Vec::with_capacity(flights.len() + state.ep0_queue.len());
+        for flight in flights {
+            state.orphaned.push((flight.urb, flight.buffer));
+            dones.push(flight.done);
+        }
+        for (_, done) in state.ep0_queue.drain(..) {
+            dones.push(done);
+        }
+        dones
     };
-    for flight in left {
-        flight.done.complete(Reply::failed(wire::ENODEV));
-        // Its memory goes with it: no reap will hand the URB back.
-        drop(flight.urb);
+    for done in dones {
+        done.complete(Reply::failed(wire::ENODEV));
     }
 }
 
@@ -782,6 +807,57 @@ impl<K: Kernel> UsbDevice for UsbfsDevice<K> {
     }
 
     fn submit(&self, transfer: Transfer, done: Completion) {
+        if transfer.is_control() {
+            enum Action {
+                QueuedOrSubmitted,
+                Intercept(Transfer, Completion),
+                Failed(Completion, i32),
+            }
+            let action = {
+                let mut state = self.inner.state();
+                if state.closed {
+                    Action::Failed(done, wire::ESHUTDOWN)
+                } else if state.gone {
+                    Action::Failed(done, wire::ENODEV)
+                } else if state.ep0_in_flight {
+                    state.ep0_queue.push_back((transfer, done));
+                    Action::QueuedOrSubmitted
+                } else if is_intercepted(&transfer) {
+                    state.ep0_in_flight = true;
+                    Action::Intercept(transfer, done)
+                } else {
+                    match build_control(&transfer) {
+                        Ok((urb, buffer, shape)) => match submit_built(
+                            &self.inner,
+                            &mut state,
+                            &transfer,
+                            urb,
+                            buffer,
+                            shape,
+                            done,
+                        ) {
+                            Ok(()) => Action::QueuedOrSubmitted,
+                            Err((failed_done, status)) => Action::Failed(failed_done, status),
+                        },
+                        Err(status) => Action::Failed(done, status),
+                    }
+                }
+            };
+            match action {
+                Action::QueuedOrSubmitted => {}
+                Action::Intercept(transfer, done) => {
+                    let reply = self.inner.intercept(&transfer).unwrap_or_default();
+                    self.inner.state().ep0_in_flight = false;
+                    done.complete(reply);
+                    pump_ep0_queue(&self.inner);
+                }
+                Action::Failed(failed_done, status) => {
+                    failed_done.complete(Reply::failed(status));
+                    pump_ep0_queue(&self.inner);
+                }
+            }
+            return;
+        }
         {
             let state = self.inner.state();
             if state.closed {
@@ -793,77 +869,67 @@ impl<K: Kernel> UsbDevice for UsbfsDevice<K> {
                 return done.complete(Reply::failed(wire::ENODEV));
             }
         }
-        if transfer.is_control() {
-            if let Some(reply) = self.intercept(&transfer) {
-                return done.complete(reply);
-            }
-        }
         let (urb, buffer, shape) = match self.build(&transfer) {
             Ok(built) => built,
             Err(status) => return done.complete(Reply::failed(status)),
         };
-        let mut state = self.inner.state();
-        let id = state.next;
-        state.next = state.next.wrapping_add(1).max(1);
-        let mut flight = Flight {
-            seqnum: transfer.seqnum,
-            urb,
-            buffer,
-            direction: transfer.direction,
-            length: transfer.length,
-            shape,
-            done,
-        };
-        let raw = flight.urb.as_ptr();
-        {
-            let urb = flight.urb.urb_mut();
-            urb.buffer = flight.buffer.as_mut_ptr();
-            urb.usercontext = id;
-        }
-        // In the table first: the reaper may reap it before the submit returns, and waits for
-        // this lock to find it.
-        state.flights.insert(id, flight);
-        state.seqnums.insert(transfer.seqnum, id);
-        // The flight owns the URB and its buffer until it is reaped, and closing frees them only
-        // after the descriptor closed.
-        if let Err(e) = unsafe { self.inner.kernel.submit(raw) } {
-            state.seqnums.remove(&transfer.seqnum);
-            let flight = state.flights.remove(&id);
-            drop(state);
-            if let Some(flight) = flight {
-                flight.done.complete(Reply::failed(e.status()));
+        let immediate = {
+            let mut state = self.inner.state();
+            if state.closed {
+                Some((done, wire::ESHUTDOWN))
+            } else if state.gone {
+                Some((done, wire::ENODEV))
+            } else {
+                submit_built(&self.inner, &mut state, &transfer, urb, buffer, shape, done).err()
             }
+        };
+        if let Some((failed_done, status)) = immediate {
+            failed_done.complete(Reply::failed(status));
         }
     }
 
     fn unlink(&self, seqnum: u32) {
-        let state = self.inner.state();
-        let Some(flight) = state
-            .seqnums
-            .get(&seqnum)
-            .and_then(|id| state.flights.get(id))
-        else {
-            return;
+        let queued = {
+            let mut state = self.inner.state();
+            if let Some(pos) = state.ep0_queue.iter().position(|(t, _)| t.seqnum == seqnum) {
+                state.ep0_queue.remove(pos).map(|(_, done)| done)
+            } else {
+                if let Some(id) = state.seqnums.remove(&seqnum)
+                    && let Some(flight) = state.flights.get(&id)
+                {
+                    // Still ours under the lock: the reaper removes it only after taking it. It comes back
+                    // with -ENOENT, which the server drops, or completed already (EINVAL here). The lock
+                    // stays held: the kernel finds the URB by its address, which a reaped and freed URB
+                    // could hand to the next submit, and DISCARDURB only starts the unlink
+                    // (usb_unlink_urb), so the reaper waits no longer than the ioctl. Removing `seqnum`
+                    // here prevents an immediately reused `seqnum` from colliding with the unlinked flight.
+                    let _ = self.inner.kernel.discard(flight.urb.as_ptr());
+                }
+                None
+            }
         };
-        // Still ours under the lock: the reaper removes it only after taking it. It comes back
-        // with -ENOENT, which the server drops, or completed already (EINVAL here). The lock
-        // stays held: the kernel finds the URB by its address, which a reaped and freed URB
-        // could hand to the next submit, and DISCARDURB only starts the unlink
-        // (usb_unlink_urb), so the reaper waits no longer than the ioctl.
-        let _ = self.inner.kernel.discard(flight.urb.as_ptr());
+        if let Some(done) = queued {
+            done.complete(Reply::failed(wire::ENOENT));
+        }
     }
 
     fn close(&self) {
-        let urbs: Vec<*mut Urb> = {
+        let queued_dones: Vec<Completion> = {
             let mut state = self.inner.state();
             if state.closed {
                 return;
             }
             state.closed = true;
-            state.flights.values().map(|f| f.urb.as_ptr()).collect()
+            state.ep0_in_flight = false;
+            // Keep `state` held while calling discard() so reap_loop cannot concurrently reap
+            // and free an URB out from under the raw pointer.
+            for flight in state.flights.values() {
+                let _ = self.inner.kernel.discard(flight.urb.as_ptr());
+            }
+            state.ep0_queue.drain(..).map(|(_, done)| done).collect()
         };
-        for urb in urbs {
-            let _ = self.inner.kernel.discard(urb);
+        for done in queued_dones {
+            done.complete(Reply::failed(wire::ESHUTDOWN));
         }
         let reaper = self
             .inner
@@ -871,27 +937,65 @@ impl<K: Kernel> UsbDevice for UsbfsDevice<K> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(reaper) = reaper {
-            if reaper.thread().id() != std::thread::current().id() {
-                let _ = reaper.join();
-            }
+        if let Some(reaper) = reaper
+            && reaper.thread().id() != std::thread::current().id()
+        {
+            let _ = reaper.join();
         }
         release_all(&self.inner);
-        let disconnected = std::mem::take(&mut self.inner.state().disconnected);
-        for interface in disconnected {
-            let _ = self.inner.kernel.connect_driver(interface);
-        }
+        reconnect_all(&self.inner);
         self.inner.kernel.close();
         // Whatever the kernel never gave back goes now that it can't write to it.
-        let left: Vec<Flight> = {
+        let (left, orphaned): (Vec<Flight>, Vec<(UrbBox, Vec<u8>)>) = {
             let mut state = self.inner.state();
             state.seqnums.clear();
-            state.flights.drain().map(|(_, f)| f).collect()
+            (
+                state.flights.drain().map(|(_, f)| f).collect(),
+                std::mem::take(&mut state.orphaned),
+            )
         };
-        drop(left);
+        drop((left, orphaned));
+    }
+}
+
+impl<K: Kernel> Drop for UsbfsDevice<K> {
+    fn drop(&mut self) {
+        UsbDevice::close(self);
     }
 }
 
 #[cfg(test)]
 #[path = "usbfs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ep0_direction_tests {
+    use super::*;
+
+    #[test]
+    fn build_control_derives_ep0_direction_from_bm_request_type() {
+        // Zero-length IN request where USB/IP header direction is Out (0), bmRequestType bit 7 = 1.
+        let transfer = Transfer {
+            seqnum: 1,
+            endpoint: 0,
+            direction: Direction::Out,
+            flags: 0,
+            length: 0,
+            start_frame: 0,
+            interval: 0,
+            setup: [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
+            data: Vec::new(),
+            iso: Vec::new(),
+        };
+        let (urb, _, _) = build_control(&transfer).expect("control URB builds");
+        assert_eq!(urb.urb().endpoint, 0x80);
+
+        let out_transfer = Transfer {
+            setup: [0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00],
+            ..transfer
+        };
+        assert!(is_intercepted(&out_transfer));
+        let (out_urb, _, _) = build_control(&out_transfer).expect("OUT control URB builds");
+        assert_eq!(out_urb.urb().endpoint, 0x00);
+    }
+}

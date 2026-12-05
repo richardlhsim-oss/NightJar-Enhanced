@@ -1,11 +1,11 @@
 [package]
 name = "nightjar-desktop"
-description = "Nightjar for Windows and Linux: a Moonlight-protocol game-streaming client on nightjar-core"
+description = "Nightjar desktop Moonlight-protocol game-streaming client for Windows, Linux and macOS"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# sdl3-sys needs 1.85.
-rust-version = "1.85"
+# sdl3-sys needs 1.85, sonora 1.91, aarch64 NEON f16 intrinsics 1.94.
+rust-version.workspace = true
 publish = false
 
 [[bin]]
@@ -16,14 +16,18 @@ path = "src/main.rs"
 default = []
 # The Android demo's 36 games on the real launcher with no network and no host, driven from stdin
 # for captures (ui/demo.rs). Never in a build that ships.
-demo-library = []
+demo-library = ["nightjar-desktop-ui/demo-library", "nightjar-desktop-media/demo-library"]
 
 [dependencies]
+nightjar-desktop-config = { path = "../desktop-config" }
+nightjar-desktop-ui = { path = "../desktop-ui" }
+nightjar-desktop-media = { path = "../desktop-media" }
 nightjar-core = { path = "../client" }
 nightjar-policy = { path = "../policy" }
 rubylight-protocol = { path = "../core" }
+rubylight-traverse = { path = "../traverse" }
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
-# Finds a face by name in a system font collection (theme.rs); egui already builds on it.
+# Finds a face by name in a system font collection (font_loader.rs); egui already builds on it.
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "png", "jpeg"] }
 mdns-sd = { version = "0.21", default-features = false }
@@ -32,39 +36,41 @@ if-addrs = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
-# The PyroWave SDK library is loaded at run time (stream/pyrowave_sdk.rs); ash only gives it the
-# Vulkan types, so neither bindgen nor Vulkan headers are involved.
-libloading = "0.8"
-ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
-# USB forwarding's device side; libusb is built in (vendored), so neither MSYS2 nor the distro needs it.
-rusb = { version = "0.9", features = ["vendored"] }
-# The PIN lock's PBKDF2-HMAC-SHA256 and salt (pin_lock.rs); nightjar-core already builds on it.
-ring = "0.17"
-base64 = "0.22"
-# The update download's SHA-256 (self_update.rs).
-sha2 = "0.10"
 
 # Windows links the SDL3 DLL found by pkg-config (MSYS2's mingw-w64-ucrt-x86_64-sdl3). Distros
 # without an SDL3 package (Ubuntu 24.04) get SDL built from source and linked statically.
 [target.'cfg(windows)'.dependencies]
 sdl3-sys = { version = "0.7", default-features = false, features = ["use-pkg-config"] }
-windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_System_WinRT", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D10", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Wdk_Graphics_Direct3D", "Win32_Security", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_Networking_WinHttp", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Media_DxMediaObjects", "Win32_UI_Shell_PropertiesSystem", "Win32_System_SystemInformation", "Win32_System_Shutdown", "Win32_System_Power", "Win32_Security_Authorization"] }
-# The `implement` macro (stream::voice_capture's IMediaBuffer) names windows-core directly.
-windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_Networking_WinHttp", "Win32_UI_WindowsAndMessaging"] }
 # Screen readers (a11y.rs): egui's AccessKit tree through UI Automation on the SDL window.
 accesskit_windows = "0.35"
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+sdl3-sys = { version = "0.7", default-features = false, features = ["use-pkg-config"] }
+accesskit_macos = "0.27"
+core-text = "22"
+objc2-app-kit = { version = "0.2", default-features = false, features = ["NSWorkspace", "NSAccessibility"] }
+objc2 = "0.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 sdl3-sys = { version = "0.7", default-features = false, features = ["build-from-source-static"] }
-libc = "0.2"
 zbus = { version = "5.19", default-features = false, features = ["tokio", "blocking-api"] }
 # Screen readers (a11y.rs): egui's AccessKit tree over AT-SPI, on the tokio zbus above.
 accesskit_unix = { version = "0.24", default-features = false, features = ["tokio"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 # The AppImage's update check and download (update_net.rs); Windows has WinHTTP.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
+[dev-dependencies]
+nightjar-desktop-config = { path = "../desktop-config", features = ["test-lang", "test-support"] }
+nightjar-desktop-ui = { path = "../desktop-ui", features = ["test-support"] }
+nightjar-desktop-media = { path = "../desktop-media", features = ["test-support"] }
+
 [build-dependencies]
-bindgen = "0.72"
 # The Windows icon resource (build.rs); unused elsewhere.
 embed-resource = "3.0.12"
-pkg-config = "0.3"
+
+[lints]
+workspace = true

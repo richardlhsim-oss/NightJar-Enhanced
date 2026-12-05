@@ -8,46 +8,40 @@ import com.limelight.ui.NavigationDialogBuilder;
 import com.limelight.R;
 import com.limelight.utils.UiHelper;
 
-/** The display-mode picker for one PC. Only Save commits a choice for the next stream. */
+/** The PC page's Display arrangement picker. Only Save commits a choice for the next stream. */
 public final class HostDisplaySettings {
     private HostDisplaySettings() {
     }
 
-    public static void show(Activity activity, String hostUuid, String hostName) {
-        show(activity, hostUuid, hostName, null);
-    }
-
-    public static void show(Activity activity, String hostUuid, String hostName, Runnable onChanged) {
-        if (hostUuid == null) {
-            return;
-        }
-        AlertDialog picker = create(activity, hostUuid, hostName, onChanged);
-        UiHelper.showDialog(activity, picker);
-        bindHelp(activity, picker);
-    }
-
-    /** Create separately so the profile screen can restore an unconfirmed selection after rotation. */
-    static AlertDialog create(Activity activity, String hostUuid, String hostName, Runnable onChanged) {
-        // Presentation order is independent of stable stored enum names and wire values.
-        HostDisplayChoice[] choices = {
-                HostDisplayChoice.HOST_DEFAULT, HostDisplayChoice.EXCLUSIVE,
-                HostDisplayChoice.EXTENDED, HostDisplayChoice.EXTENDED_PRIMARY,
-                HostDisplayChoice.EXTENDED_ISOLATED, HostDisplayChoice.EXTENDED_PRIMARY_ISOLATED,
-                HostDisplayChoice.PHYSICAL};
-        CharSequence[] labels = new CharSequence[choices.length];
-        for (int i = 0; i < choices.length; i++) {
-            labels[i] = activity.getString(choices[i].label);
-        }
-        HostDisplayChoice current = HostDisplayChoice.load(activity, hostUuid);
-        int checked = java.util.Arrays.asList(choices).indexOf(current);
+    /**
+     * The PC page's Display arrangement; created separately so it can restore an unconfirmed selection after rotation.
+     * Its first entry, {@code sameAs}, follows the main settings again, as the page's other rows offer; {@code own}
+     * says whether this PC has a display choice of its own.
+     */
+    static AlertDialog create(Activity activity, String hostUuid, String hostName, CharSequence sameAs, boolean own,
+                              boolean virtualDisplay, java.util.function.Consumer<Boolean> setVirtualDisplay, Runnable onChanged) {
+        // Display arrangement with Virtual display folded in (DisplayArrangementChoice): Save stores the
+        // arrangement here and hands the switch to the page, which saves it as this PC's own value (null: none).
+        CharSequence[] names = DisplayArrangementChoice.names(activity, true);
+        CharSequence[] labels = new CharSequence[names.length + 1];
+        labels[0] = sameAs;
+        System.arraycopy(names, 0, labels, 1, names.length);
+        int checked = own ? 1 + DisplayArrangementChoice.choice(HostDisplayChoice.load(activity, hostUuid), virtualDisplay, true) : 0;
         return new NavigationDialogBuilder(activity)
                 .setTitle(activity.getString(R.string.host_display_title, hostName))
                 .setSingleChoiceItems(labels, checked, null)
                 .setPositiveButton(R.string.host_display_save, (dialog, which) -> {
                     // Read the view state because the pending selection may have been restored.
                     int selected = ((AlertDialog) dialog).getListView().getCheckedItemPosition();
-                    if (selected < 0 || selected >= choices.length) return;
-                    HostDisplayChoice.save(activity, hostUuid, choices[selected]);
+                    if (selected < 0 || selected >= labels.length) return;
+                    if (selected == 0) {
+                        HostDisplayChoice.forget(activity, hostUuid);
+                        setVirtualDisplay.accept(null);
+                    } else {
+                        HostDisplayChoice.save(activity, hostUuid, DisplayArrangementChoice.ARRANGEMENTS[selected - 1]);
+                        Boolean switchValue = DisplayArrangementChoice.switchFor(selected - 1);
+                        if (switchValue != null) setVirtualDisplay.accept(switchValue);
+                    }
                     Toast.makeText(activity, R.string.host_display_saved, Toast.LENGTH_SHORT).show();
                     if (onChanged != null) onChanged.run();
                 })

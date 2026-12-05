@@ -2,7 +2,6 @@ package com.limelight.preferences;
 
 import android.Manifest;
 import android.content.Context;
-import android.os.Build;
 import android.os.Bundle;
 import android.preference.Preference;
 import android.preference.PreferenceCategory;
@@ -31,6 +30,7 @@ import com.limelight.ui.TopAppBar;
 import com.limelight.utils.UiHelper;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -98,6 +98,18 @@ public class StreamProfilesActivity extends NightjarActivity {
         private StreamProfilesActivity activity;
         private PreferenceCategory list, choice, home;
         private Preference footer;
+        /** The text dialog open now, shown again with its text after a rotation or a fold; null when none is open. */
+        private AlertDialog textDialog;
+        private EditText textField;
+        /** Which text dialog it is ({@link #TEXT_NEW}, {@link #TEXT_RENAME} or {@link #TEXT_HOME}), and the profile renamed. */
+        private String textKind;
+        private String textProfile;
+        private static final String TEXT_NEW = "new";
+        private static final String TEXT_RENAME = "rename";
+        private static final String TEXT_HOME = "home";
+        private static final String STATE_TEXT_KIND = "text_dialog";
+        private static final String STATE_TEXT_PROFILE = "text_dialog_profile";
+        private static final String STATE_TEXT = "text_dialog_text";
 
         @Override
         public void onActivityCreated(Bundle state) {
@@ -114,6 +126,41 @@ public class StreamProfilesActivity extends NightjarActivity {
             footer.setSelectable(false);
             screen.addPreference(footer);
             refresh();
+            if (state != null && state.getString(STATE_TEXT_KIND) != null) {
+                reopenText(state.getString(STATE_TEXT_KIND), state.getString(STATE_TEXT_PROFILE),
+                        state.getString(STATE_TEXT, ""));
+            }
+        }
+
+        @Override
+        public void onSaveInstanceState(Bundle state) {
+            super.onSaveInstanceState(state);
+            // A rotation or a fold recreates the screen: a half-typed name comes back in its dialog.
+            if (textDialog != null && textDialog.isShowing()) {
+                state.putString(STATE_TEXT_KIND, textKind);
+                state.putString(STATE_TEXT_PROFILE, textProfile);
+                state.putString(STATE_TEXT, textField.getText().toString());
+            }
+        }
+
+        private void reopenText(String kind, String profile, String text) {
+            if (TEXT_NEW.equals(kind)) {
+                askNewProfile(text);
+            } else if (TEXT_RENAME.equals(kind)) {
+                // Unless the profile went meanwhile.
+                if (profile != null && StreamProfiles.load(activity).exists(profile)) askRename(profile, text);
+            } else if (TEXT_HOME.equals(kind)) {
+                typeHomeWifi(text);
+            }
+        }
+
+        private void showText(AlertDialog dialog, EditText field, String kind, String profile) {
+            textDialog = dialog;
+            textField = field;
+            textKind = kind;
+            textProfile = profile;
+            UiHelper.showDialog(activity, dialog);
+            field.requestFocus();
         }
 
         @Override
@@ -164,19 +211,18 @@ public class StreamProfilesActivity extends NightjarActivity {
                 row(list, "profile:" + id, entry.getValue(), profileSummary(profiles, id), () -> showProfileActions(id));
             }
             row(list, "new", getString(R.string.profiles_new), getString(R.string.profiles_new_summary),
-                    () -> askName(R.string.profiles_new, "", null, name -> {
-                        String id = StreamProfiles.create(activity, name, new HostStreamProfile());
-                        if (id == null) {
-                            Toast.makeText(activity, getString(R.string.profiles_too_many, StreamProfiles.MAX_PROFILES),
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        HostStreamSettings.showProfile(activity, id);
-                    }));
+                    () -> askNewProfile(""));
 
             choice.removeAll();
             row(choice, "in_use", getString(R.string.profiles_in_use),
                     profileName(profiles, profiles.activeId, R.string.profiles_none), this::pickInUse);
+            StreamScreen screen = StreamScreen.of(activity);
+            if (screen != null) {
+                row(choice, "screen", getString(R.string.profiles_screen),
+                        profileName(profiles, StreamLayers.screenProfile(profiles, screen), R.string.profiles_screen_none)
+                                + "\n" + getString(R.string.profiles_screen_summary, screen.label(activity)),
+                        () -> pickScreen(screen));
+            }
             MaterialSwitchPreference auto = new MaterialSwitchPreference(activity, null);
             auto.setKey("auto");
             auto.setLayoutResource(R.layout.settings_preference);
@@ -222,7 +268,7 @@ public class StreamProfilesActivity extends NightjarActivity {
             row(home, "home_add", getString(R.string.profiles_home_add_current), addSummary, this::addCurrentWifiAsked)
                     .setEnabled(profiles.auto);
             row(home, "home_type", getString(R.string.profiles_home_type), getString(R.string.profiles_home_type_summary),
-                    this::typeHomeWifi).setEnabled(profiles.auto);
+                    () -> typeHomeWifi("")).setEnabled(profiles.auto);
         }
 
         private String profileSummary(StreamProfiles.Snapshot profiles, String id) {
@@ -240,6 +286,8 @@ public class StreamProfilesActivity extends NightjarActivity {
             if (!networks.isEmpty()) {
                 summary.append('\n').append(getString(R.string.profiles_marker_rules, String.join(", ", networks)));
             }
+            StreamScreen screen = profiles.screen(id);
+            if (screen != null) summary.append('\n').append(getString(R.string.profiles_marker_screen, screen.label(activity)));
             return summary.toString();
         }
 
@@ -264,25 +312,29 @@ public class StreamProfilesActivity extends NightjarActivity {
                 return;
             }
             String name = profiles.name(id);
-            CharSequence[] actions = {getString(R.string.profiles_edit), getString(R.string.profiles_rename),
-                    getString(R.string.profiles_duplicate), getString(R.string.profiles_delete)};
+            List<CharSequence> actions = new ArrayList<>(Arrays.asList(getString(R.string.profiles_edit),
+                    getString(R.string.profiles_rename), getString(R.string.profiles_duplicate),
+                    getString(R.string.profiles_delete)));
+            // Only a profile kept for a screen offers to let it go, so one kept for a screen not here can be freed.
+            if (profiles.screen(id) != null) actions.add(getString(R.string.profiles_screen_forget));
             UiHelper.showDialog(activity, new NavigationDialogBuilder(activity).setTitle(name)
-                    .setItems(actions, (dialog, which) -> {
+                    .setItems(actions.toArray(new CharSequence[0]), (dialog, which) -> {
                         switch (which) {
                             case 0:
                                 HostStreamSettings.showProfile(activity, id);
                                 break;
                             case 1:
-                                askName(R.string.profiles_rename, name, id, newName -> {
-                                    StreamProfiles.rename(activity, id, newName);
-                                    refresh();
-                                });
+                                askRename(id, name);
                                 break;
                             case 2:
                                 duplicate(id);
                                 break;
-                            default:
+                            case 3:
                                 confirmDelete(id, name);
+                                break;
+                            default:
+                                StreamProfiles.forgetScreen(activity, id);
+                                refresh();
                                 break;
                         }
                     }).setNegativeButton(android.R.string.cancel, null).create());
@@ -319,7 +371,26 @@ public class StreamProfilesActivity extends NightjarActivity {
             void onPick(String id);
         }
 
-        /** Asks for a profile name and checks it before closing. */
+        private void askNewProfile(String text) {
+            askName(R.string.profiles_new, text, null, name -> {
+                String id = StreamProfiles.create(activity, name, new HostStreamProfile());
+                if (id == null) {
+                    Toast.makeText(activity, getString(R.string.profiles_too_many, StreamProfiles.MAX_PROFILES),
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                HostStreamSettings.showProfile(activity, id);
+            });
+        }
+
+        private void askRename(String id, String text) {
+            askName(R.string.profiles_rename, text, id, newName -> {
+                StreamProfiles.rename(activity, id, newName);
+                refresh();
+            });
+        }
+
+        /** Asks for a profile name and checks it before closing; {@code exceptId} is the profile renamed, null for a new one. */
         private void askName(int title, String current, String exceptId, NameListener listener) {
             LinearLayout form = new LinearLayout(activity);
             form.setOrientation(LinearLayout.VERTICAL);
@@ -351,8 +422,7 @@ public class StreamProfilesActivity extends NightjarActivity {
                 dialog.dismiss();
                 listener.onName(name.trim());
             }));
-            UiHelper.showDialog(activity, dialog);
-            field.requestFocus();
+            showText(dialog, field, exceptId == null ? TEXT_NEW : TEXT_RENAME, exceptId);
         }
 
         /** A choice of None (or the profile in use) and every profile. */
@@ -374,6 +444,12 @@ public class StreamProfilesActivity extends NightjarActivity {
         private void pickInUse() {
             pickProfile(R.string.profiles_in_use, R.string.profiles_none, StreamProfiles.load(activity).activeId,
                     id -> StreamProfiles.setActive(activity, id));
+        }
+
+        private void pickScreen(StreamScreen screen) {
+            pickProfile(R.string.profiles_screen, R.string.profiles_screen_none,
+                    StreamLayers.screenProfile(StreamProfiles.load(activity), screen),
+                    id -> StreamProfiles.keepForScreen(activity, screen, id));
         }
 
         private void pickRule(StreamLayers.Network network) {
@@ -404,10 +480,8 @@ public class StreamProfilesActivity extends NightjarActivity {
             UiHelper.showDialog(activity, new NavigationDialogBuilder(activity).setTitle(R.string.profiles_location_title)
                     .setMessage(R.string.profiles_location_message)
                     .setPositiveButton(R.string.profiles_location_continue, (dialog, which) -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            activity.requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
-                        }
+                        activity.requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION_REQUEST);
                     }).setNegativeButton(android.R.string.cancel, null).create());
         }
 
@@ -428,7 +502,7 @@ public class StreamProfilesActivity extends NightjarActivity {
             refresh();
         }
 
-        private void typeHomeWifi() {
+        private void typeHomeWifi(String text) {
             LinearLayout form = new LinearLayout(activity);
             form.setOrientation(LinearLayout.VERTICAL);
             int padding = Math.round(24 * getResources().getDisplayMetrics().density);
@@ -440,6 +514,7 @@ public class StreamProfilesActivity extends NightjarActivity {
             field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             field.setSingleLine(true);
             field.setFilters(new InputFilter[] {new InputFilter.LengthFilter(32)});
+            field.setText(text);
             container.addView(field);
             form.addView(container);
             AlertDialog dialog = new NavigationDialogBuilder(activity).setTitle(R.string.profiles_home_type)
@@ -454,8 +529,7 @@ public class StreamProfilesActivity extends NightjarActivity {
                 dialog.dismiss();
                 addHome(name);
             }));
-            UiHelper.showDialog(activity, dialog);
-            field.requestFocus();
+            showText(dialog, field, TEXT_HOME, null);
         }
 
         @Override

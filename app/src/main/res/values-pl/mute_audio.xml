@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="title_checkbox_mute_audio">Wycisz dźwięk</string>
-    <string name="summary_checkbox_mute_audio">Nie odtwarza dźwięku strumienia na tym urządzeniu. Mikrofon i dźwięk na komputerze działają bez zmian.</string>
+    <string name="summary_checkbox_mute_audio">Wycisza dźwięk strumienia na tym urządzeniu, pozostawiając aktywny mikrofon i dźwięk na komputerze.</string>
 </resources>

@@ -3,7 +3,7 @@
     <!-- Named profiles (Settings → Video → Profiles) -->
     <string name="profiles_title">Профили</string>
     <string name="profiles_subtitle">Профиль</string>
-    <string name="profiles_summary_none">Нет: трансляции используют основные настройки</string>
+    <string name="profiles_summary_none">Нет (используются основные настройки)</string>
     <string name="profiles_summary_in_use">Используется: %1$s</string>
     <string name="profiles_summary_auto">Выбирается по сети при запуске трансляции</string>
     <string name="profiles_section_list">Ваши профили</string>
@@ -63,13 +63,13 @@
     <string name="profiles_location_continue">Продолжить</string>
     <string name="profiles_location_denied">Нет доступа к геоданным: любая сеть Wi-Fi считается другой сетью Wi-Fi. Разрешить доступ можно позже в настройках приложения Android.</string>
     <string name="profiles_wifi_unreadable">Не удаётся прочитать название сети Wi-Fi. Убедитесь, что устройство подключено к Wi-Fi и геолокация включена, или введите название вручную.</string>
-    <string name="profiles_order">При запуске трансляции каждое значение берётся из первого источника, где оно задано: эта игра, этот ПК, профиль, затем основные настройки. В мобильном интернете битрейт затем ограничивается параметром «Битрейт в мобильном интернете». Изменения никогда не применяются к уже идущей трансляции.</string>
+    <string name="profiles_order">Настройки применяются по порядку: игра, ПК, профиль, затем основные настройки. В мобильной сети битрейт ограничивает «Лимит битрейта в мобильной сети». Изменения применятся со следующей трансляции.</string>
     <string name="profiles_order_no_mobile">При запуске трансляции каждое значение берётся из первого источника, где оно задано: эта игра, этот ПК, профиль, затем основные настройки. Изменения никогда не применяются к уже идущей трансляции.</string>
     <string name="profiles_privacy">Названия домашних сетей Wi-Fi остаются на этом устройстве и никогда не отправляются и не записываются в журналы.</string>
 
     <!-- Bitrate on mobile data (Settings → Video) -->
-    <string name="title_mobile_bitrate">Битрейт в мобильном интернете</string>
-    <string name="summary_mobile_bitrate">Ограничивает битрейт, когда трансляция запускается в мобильном интернете или в сети Wi-Fi, которую Android отмечает как лимитную, например в точке доступа телефона. Ограничение действует и на значения профилей, ПК и игр. «Выкл.» — тот же битрейт, что и в других сетях.</string>
+    <string name="title_mobile_bitrate">Лимит битрейта в мобильной сети</string>
+    <string name="summary_mobile_bitrate">Максимальный битрейт в мобильной сети или через лимитную точку доступа для экономии трафика. Выкл. использует обычный битрейт во всех сетях.</string>
     <string name="mobile_bitrate_off">Выкл.</string>
 
     <!-- Stream values of a profile or a game (the PC settings screen in another mode) -->
@@ -101,7 +101,7 @@
     <string name="layers_from_pc">задано для этого ПК</string>
     <string name="layers_from_game">задано для этой игры</string>
     <string name="layers_from_mobile_limit">лимит для мобильного интернета</string>
-    <string name="layers_pacing_vrr">Адаптивная частота включена, поэтому трансляция использует режим «Минимальная задержка».</string>
+    <string name="layers_pacing_vrr">Переменная частота обновления включена, поэтому трансляция использует режим «Минимальная задержка».</string>
 
     <!-- In the stream -->
     <string name="layers_applied">Настройки: %1$s</string>
@@ -123,7 +123,14 @@
     <string name="game_preset_smoothness">Плавность</string>
     <string name="game_preset_smoothness_summary">Устанавливает самый плавный pacing кадров, который удерживает кадры и добавляет задержку, и отключает адаптивную частоту обновления для этой игры. Битрейт не меняется.</string>
     <string name="game_preset_quality">Качество</string>
-    <string name="game_preset_quality_summary" formatted="false">Устанавливает битрейт в 150% от значения ПК (или основных настроек, если у ПК его нет) в пределах лимита хоста. Pacing кадров и адаптивная частота обновления не меняются; при слабом соединении более крупные кадры могут добавить задержку.</string>
+    <string name="game_preset_quality_summary" formatted="false">Устанавливает битрейт в 150% от значения ПК (или основных настроек, если у ПК его нет) в пределах лимита ПК. Pacing кадров и адаптивная частота обновления не меняются; при слабом соединении более крупные кадры могут добавить задержку.</string>
     <string name="game_preset_custom">Свой</string>
     <string name="game_preset_custom_summary">Ваши собственные значения, заданные ниже.</string>
+    <string name="profiles_screen">Профиль для этого экрана</string>
+    <string name="profiles_screen_none">Нет профиля для этого экрана</string>
+    <string name="profiles_screen_summary">Nightjar на экране %1$s. Трансляция, запущенная на нём, использует этот профиль прежде сети и текущего профиля.</string>
+    <string name="profiles_screen_built_in">Экран этого устройства</string>
+    <string name="profiles_marker_screen">Для экрана %1$s</string>
+    <string name="profiles_screen_forget">Забыть экран</string>
+    <string name="layers_part_profile_screen">профиль %1$s, для этого экрана</string>
 </resources>

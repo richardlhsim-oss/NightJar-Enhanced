@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">コントローラのボタン</string>
-    <string name="controller_mapping_summary">コントローラのモデルごとにボタンを割り当て直します</string>
+    <string name="controller_mapping_title">ボタン割り当て</string>
+    <string name="controller_mapping_summary">ボタンやスティックを再割り当てしたり、ゲームのボタン表示が違う場合に PC へ通知するコントローラー種別を変更します。</string>
     <string name="controller_mapping_intro">[ボタンを割り当て] をタップしてから、割り当て直すコントローラのボタンを押してください。\n変更は次回のストリームから適用されます。</string>
     <string name="controller_mapping_waiting">コントローラを接続してから [ボタンを割り当て] をタップしてください。</string>
     <string name="controller_mapping_unnamed">コントローラ</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">接続時の種類</string>
     <string name="controller_connect_as_automatic">自動</string>
     <string name="controller_connect_as_xbox_summary">Xbox（モーションセンサーとタッチパッドなし）</string>
-    <string name="pc_tap_to_pair">%1$s\nタップしてペアリング</string>
+    <string name="controller_button_scan">拡張ボタン %1$s</string>
 </resources>

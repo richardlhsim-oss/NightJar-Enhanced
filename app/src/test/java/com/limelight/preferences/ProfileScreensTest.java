@@ -8,6 +8,7 @@ import android.preference.Preference;
 import android.preference.PreferenceCategory;
 import android.preference.PreferenceFragment;
 import android.preference.PreferenceScreen;
+import android.widget.EditText;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.limelight.R;
@@ -22,6 +23,7 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowDialog;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -119,18 +121,17 @@ public class ProfileScreensTest {
     }
 
     @Test
-    public void fullRangeSitsInTheLastGroupDebugAndKeepsItsValue() {
+    public void fullRangeSitsWithTheImageRowsAndKeepsItsValue() {
         String hotel = StreamProfiles.create(app, "Hotel", HostStreamProfile.deserialize("v2;full_range=true"));
         Intent intent = new Intent(app, HostStreamSettings.class).putExtra(HostStreamSettings.EXTRA_MODE, "PROFILE")
                 .putExtra(HostStreamSettings.EXTRA_PROFILE_ID, hotel);
         ActivityController<HostStreamSettings> controller = Robolectric.buildActivity(HostStreamSettings.class, intent).setup();
         try {
             PreferenceFragment fragment = settings(controller.get());
-            List<String> groups = groups(fragment);
-            assertEquals(app.getString(R.string.settings_section_debug), groups.get(groups.size() - 1));
+            assertFalse(groups(fragment).contains(app.getString(R.string.settings_section_debug)));
             Preference fullRange = fragment.findPreference("full_range");
             assertNotNull(fullRange);
-            assertEquals(app.getString(R.string.settings_section_debug), fullRange.getParent().getTitle().toString());
+            assertSame(fragment.findPreference("yuv444").getParent(), fullRange.getParent());
             assertTrue(summary(fragment, "full_range").startsWith(app.getString(R.string.host_profile_on)));
         } finally {
             controller.pause().stop().destroy();
@@ -200,6 +201,36 @@ public class ProfileScreensTest {
         } finally {
             controller.pause().stop().destroy();
             settings.edit().clear().commit();
+        }
+    }
+
+    /** Types into the text dialog a row opens, recreates the screen as a rotation or a fold does, and reads it back. */
+    private static String typedAcrossARecreate(ActivityController<StreamProfilesActivity> controller, String row, int field) {
+        PreferenceFragment fragment = (PreferenceFragment) controller.get().getFragmentManager()
+                .findFragmentById(R.id.page_content);
+        Preference opener = fragment.findPreference(row);
+        opener.getOnPreferenceClickListener().onPreferenceClick(opener);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        android.app.Dialog dialog = ShadowDialog.getLatestDialog();
+        ((EditText) dialog.findViewById(field)).setText("Hot");
+        controller.recreate();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        android.app.Dialog again = ShadowDialog.getLatestDialog();
+        assertNotSame("the screen was recreated", dialog, again);
+        assertTrue(again.isShowing());
+        return ((EditText) again.findViewById(field)).getText().toString();
+    }
+
+    @Test
+    public void aHalfTypedProfileNameOrHomeWifiNameComesBackAfterARotation() {
+        ActivityController<StreamProfilesActivity> controller = Robolectric.buildActivity(StreamProfilesActivity.class).setup();
+        try {
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Hot", typedAcrossARecreate(controller, "new", R.id.profiles_name_field));
+            ShadowDialog.getLatestDialog().dismiss();
+            assertEquals("Hot", typedAcrossARecreate(controller, "home_type", R.id.profiles_wifi_field));
+        } finally {
+            controller.pause().stop().destroy();
         }
     }
 

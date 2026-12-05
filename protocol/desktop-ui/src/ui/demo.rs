@@ -1,0 +1,424 @@
+//! The Android demo's 36-game library for the real launcher on the real SDL path, for captures of
+//! the README, the stores and the trailer. No network and no host: the PCs are records with their
+//! answers filled in, and no client identity exists, so nothing can ask anybody. Built with the
+//! `demo-library` feature only (and for tests); a default build holds none of this.
+
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+use rubylight_native_api::library::{Artwork, Game, Library, Store};
+use nightjar_policy::http::{
+    App, AppControl, Error, FileError, FileList, NativeCapabilities, RemoteFile, ServerInfo,
+    TransferCancel, Uploaded,
+};
+
+use super::files::FileHost;
+use super::{Launcher, Screen};
+use crate::config::{HostRecord, Language, Profile, Recent};
+use crate::hosts::{Apps, Art, Hosts, Reach};
+
+/// Title, store, installed: `DemoConsole.LIBRARY` in the Android demo.
+pub(crate) const GAMES: [(&str, Option<&str>, bool); 36] = [
+    (crate::strings::en("Desktop"), None, true),
+    ("Racing Game", Some("steam"), true),
+    ("Open World", Some("steam"), true),
+    ("Space Sim", Some("epic"), true),
+    ("Puzzle Night", Some("gog"), true),
+    ("Retro Arcade", Some("steam"), true),
+    ("Strategy", Some("microsoft"), true),
+    ("Music Studio", None, true),
+    ("Ocean Explorer", Some("epic"), true),
+    ("Skybound", Some("steam"), true),
+    ("Ashfall", Some("steam"), true),
+    ("Brightwater", Some("steam"), true),
+    ("Cinder Road", Some("steam"), false),
+    ("Deep Field", Some("steam"), true),
+    ("Ember Keep", Some("steam"), true),
+    ("Frostline", Some("steam"), true),
+    ("Glass Harbor", Some("steam"), false),
+    ("Hollow Peak", Some("steam"), true),
+    ("Iron Tide", Some("steam"), true),
+    ("Jade Circuit", Some("steam"), true),
+    ("Kite Season", Some("steam"), true),
+    ("Lantern Row", Some("steam"), false),
+    ("Moss and Stone", Some("steam"), true),
+    ("Night Courier", Some("steam"), true),
+    ("Orbit Garden", Some("steam"), true),
+    ("Paper Fleet", Some("steam"), true),
+    ("Quiet Engine", Some("steam"), false),
+    ("Red Mesa", Some("steam"), true),
+    ("Salt Flats Rally", Some("steam"), true),
+    ("Tidebreaker", Some("epic"), true),
+    ("Under Ice", Some("epic"), false),
+    ("Vector Bloom", Some("epic"), true),
+    ("Wild Meridian", Some("gog"), true),
+    ("Xeno Farm", Some("gog"), false),
+    ("Yard Sale Hero", Some("microsoft"), true),
+    ("Zero Gravity Golf", Some("microsoft"), true),
+];
+
+macro_rules! covers {
+    ($($n:literal),* $(,)?) => {
+        [$(include_bytes!(concat!("../../../../app/src/debug/assets/demo/art/", $n, ".jpg")) as &[u8]),*]
+    };
+}
+
+/// Each game's cover, at its place in [`GAMES`].
+pub(crate) const COVERS: [&[u8]; 36] = covers!(
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+    "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33",
+    "34", "35", "36",
+);
+
+const RUNNING: usize = 1;
+/// What Continue holds, as in the design's Home: a game's place and the days since it was played.
+const RECENTS: [(usize, u64); 3] = [(2, 1), (8, 3), (3, 8)];
+const PLAYED_GAME: u32 = 1002;
+const FIRST_APP: u32 = 1000;
+const PROFILE: u64 = 1;
+pub const PAD: &str = "054c:0ce6";
+
+/// The PCs: the library's, one up and idle, one asleep, one not paired yet.
+pub fn records() -> Vec<HostRecord> {
+    let pc = |name: &str, address: &str, paired: bool, mac: bool| HostRecord {
+        unique_id: format!("demo-{name}"),
+        name: name.into(),
+        address: address.into(),
+        server_certificate: paired.then(|| "demo".into()),
+        mac: mac.then(|| "00:1a:2b:3c:4d:5e".into()),
+        manual: true,
+        ..Default::default()
+    };
+    vec![
+        pc("Living Room PC", "192.0.2.10", true, true),
+        pc("Studio PC", "192.0.2.13", true, true),
+        pc("Office PC", "192.0.2.11", true, true),
+        pc("Game Room PC", "192.0.2.12", false, false),
+    ]
+}
+
+fn answer(paired: bool, running: i32) -> ServerInfo {
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><root status_code=\"200\"><hostname>PC</hostname><uniqueid>uid</uniqueid><HttpsPort>47984</HttpsPort>\
+         <ExternalPort>47989</ExternalPort><PairStatus>{}</PairStatus><currentgame>{running}</currentgame><state>SUNSHINE_SERVER_{}</state>\
+         <RustHostVersion>3.0.0</RustHostVersion><NativeApiVersion>1</NativeApiVersion></root>",
+        u8::from(paired),
+        if running == 0 { "FREE" } else { "BUSY" },
+    );
+    ServerInfo::parse(&xml, 47989).expect("the demo answer parses")
+}
+
+/// Puts the library, its covers, what was played and a profile where the real answers land.
+pub fn fill(hosts: &mut Hosts, launcher: &mut Launcher, ctx: &egui::Context) {
+    hosts.discovering = true;
+    let games: Vec<Game> = GAMES
+        .iter()
+        .enumerate()
+        .map(|(n, (title, store, installed))| Game {
+            install_id: format!("install-{n}"),
+            app_id: FIRST_APP + n as u32,
+            title: (*title).into(),
+            game_id: store.map(|store| format!("{store}:{n}")),
+            store: store.map(|store| Store {
+                source: store.into(),
+                id: n.to_string(),
+                name: String::new(),
+            }),
+            installed: Some(*installed),
+            running: n == RUNNING,
+            artwork: Artwork {
+                cover: Some(format!("/cover/{n}")),
+                version: "1".into(),
+            },
+            last_played: None,
+            playtime_minutes: None,
+            collections: Vec::new(),
+        })
+        .collect();
+    let apps: Vec<App> = games
+        .iter()
+        .map(|g| App {
+            name: g.title.clone(),
+            id: g.app_id as i32,
+            hdr_supported: false,
+            uuid: g.install_id.clone(),
+            host_index: None,
+            art_version: String::new(),
+            control: AppControl::None,
+            monitor_resume: false,
+        })
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let library_host = hosts.list[0].record.unique_id.clone();
+    launcher.recents = RECENTS
+        .iter()
+        .map(|&(n, days)| Recent {
+            host: library_host.clone(),
+            install_id: format!("install-{n}"),
+            app_id: FIRST_APP + n as u32,
+            title: GAMES[n].0.into(),
+            at: now - days * 86_400,
+        })
+        .collect();
+    for (name, chord) in [
+        (crate::strings::en("Task Manager"), "Ctrl+Shift+Esc"),
+        (crate::strings::en("Game Bar"), "Win+G"),
+        ("Next window", "Alt+Tab"),
+        (crate::strings::en("Close window"), "Alt+F4"),
+        (crate::strings::en("Fullscreen"), "F11"),
+        (crate::strings::en("Desktop"), "Win+D"),
+        ("Screenshot", "Win+PrintScreen"),
+    ] {
+        if let Err(why) = crate::shortcuts::save(&mut launcher.shortcuts, None, name, chord) {
+            eprintln!("nightjar: demo shortcut {name}: {why}");
+        }
+    }
+    launcher.profiles.entries = vec![Profile::new(PROFILE, "Couch", Default::default())];
+    let pc = &mut hosts.list[0];
+    pc.reach = Reach::Online;
+    pc.info = Some(answer(true, FIRST_APP as i32 + RUNNING as i32));
+    pc.native.library = Some(Arc::new(Library {
+        revision: "demo".into(),
+        games,
+    }));
+    pc.apps = Apps::Loaded(Arc::new(apps));
+    covers(hosts, ctx);
+    let idle = &mut hosts.list[1];
+    idle.reach = Reach::Online;
+    idle.info = Some(answer(true, 0));
+    idle.native.library = Some(Arc::new(Library {
+        revision: "demo".into(),
+        games: Vec::new(),
+    }));
+    idle.apps = Apps::Loaded(Arc::new(Vec::new()));
+    hosts.list[2].reach = Reach::Offline;
+    hosts.list[3].reach = Reach::Online;
+    hosts.list[3].info = Some(answer(false, 0));
+    launcher.identity_ready = true;
+    launcher.settings.console_home = true;
+    // What the captures show, whatever this PC's language.
+    launcher.settings.language = Language::English;
+    launcher.go(Screen::Home);
+}
+
+/// The demo covers and their ambients on the library PC: at the start, and again on a new renderer
+/// (Linux's switch to the GPU renderer), as the art cache does for a real PC.
+pub fn covers(hosts: &mut Hosts, ctx: &egui::Context) {
+    let pc = &mut hosts.list[0];
+    let Apps::Loaded(apps) = &pc.apps else { return };
+    let ids: Vec<i32> = apps.iter().map(|app| app.id).collect();
+    for (n, app) in ids.into_iter().enumerate() {
+        let image = image::load_from_memory(COVERS[n])
+            .expect("a demo cover")
+            .to_rgba8();
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            &image,
+        );
+        let ambient = crate::ambient::bake(&image);
+        Arc::make_mut(&mut pc.ambient_glow)
+            .insert(app, crate::ambient::glow_of(&ambient));
+        let ambient_tex = ctx.load_texture(
+            format!("demo-ambient-{n}"),
+            ambient,
+            egui::TextureOptions::LINEAR,
+        );
+        let art_tex = ctx.load_texture(
+            format!("demo-cover-{n}"),
+            image.clone(),
+            egui::TextureOptions::LINEAR,
+        );
+        crate::ambient::register_cover(ctx, Some(art_tex.id()), Some(ambient_tex.id()), &image);
+        Arc::make_mut(&mut pc.ambient).insert(app, ambient_tex);
+        Arc::make_mut(&mut pc.art).insert(app, Art::Ready(art_tex));
+    }
+}
+
+/// The Files page's answers, so that page opens with no PC behind it.
+struct DemoFiles;
+
+impl FileHost for DemoFiles {
+    fn capabilities(&self) -> Result<NativeCapabilities, Error> {
+        Ok(serde_json::from_str(
+            "{\"api_version\":1,\"host\":{\"name\":\"PC\",\"version\":\"3.0.0\",\"unique_id\":\"uid\"},\"features\":[\"files.upload\",\"files.download\"],\
+             \"permissions\":{\"list\":true,\"view\":true,\"launch\":true,\"host_control\":false,\"file_upload\":true,\"file_download\":true}}",
+        )
+        .expect("the demo capabilities parse"))
+    }
+
+    fn list(&self) -> Result<FileList, FileError> {
+        let file = |name: &str, size: u64, modified_unix_ms: u64| RemoteFile {
+            name: name.into(),
+            size,
+            modified_unix_ms,
+        };
+        Ok(FileList {
+            folder: "C:\\Users\\Player\\Downloads\\Rubylight".into(),
+            free_bytes: 412_000_000_000,
+            max_file_bytes: 8_000_000_000,
+            files: vec![
+                file("Salt Flats lap.mp4", 482_000_000, 1_761_300_000_000),
+                file("Night Courier save.zip", 12_400_000, 1_761_200_000_000),
+                file("Controller layout.png", 860_000, 1_761_100_000_000),
+            ],
+        })
+    }
+
+    fn upload(
+        &self,
+        _: &str,
+        _: &mut dyn Read,
+        _: u64,
+        _: &mut dyn FnMut(u64, u64),
+        _: &TransferCancel,
+    ) -> Result<Uploaded, FileError> {
+        Err(FileError::Local(std::io::Error::other(
+            "the demo library has no PC to send to",
+        )))
+    }
+
+    fn download(
+        &self,
+        _: &str,
+        _: u64,
+        _: &Path,
+        _: &mut dyn FnMut(u64, u64),
+        _: &TransferCancel,
+    ) -> Result<u64, FileError> {
+        Err(FileError::Local(std::io::Error::other(
+            "the demo library has no PC to fetch from",
+        )))
+    }
+}
+
+mod driver;
+pub use driver::{parse, DemoDialog, DemoMenu, Page, Step};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real launcher's library is the one the Android demo, the README and the covers share:
+    /// `art/N.jpg` carries the title of place N.
+    #[test]
+    fn the_demo_library_is_the_android_demos_library() {
+        let java = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../app/src/debug/java/com/limelight/demo/DemoConsole.java"),
+        )
+        .expect("the demo library");
+        let library = java
+            .split("LIBRARY = {")
+            .nth(1)
+            .expect("the list")
+            .split("};")
+            .next()
+            .expect("its end");
+        let lines: Vec<&str> = library
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("{\""))
+            .collect();
+        for (n, (title, store, installed)) in GAMES.iter().enumerate() {
+            let fields: Vec<&str> = lines[n]
+                .trim_matches(|c| "{},".contains(c))
+                .split(", ")
+                .collect();
+            assert_eq!(fields[0].trim_matches('"'), *title, "place {n}");
+            assert_eq!(
+                fields[1],
+                store.map_or("null".to_string(), |s| format!("\"{s}\"")),
+                "{title}'s store"
+            );
+            assert_eq!(fields[2] == "\"1\"", *installed, "{title} installed");
+        }
+    }
+
+    #[test]
+    fn every_cover_is_a_picture_of_its_own() {
+        let mut seen = std::collections::HashSet::new();
+        for (n, cover) in COVERS.iter().enumerate() {
+            image::load_from_memory(cover).expect("a JPEG");
+            assert!(seen.insert(*cover), "cover {} repeats another", n + 1);
+        }
+    }
+
+    /// The demo stays out of what ships: the feature is off unless asked for by name.
+    #[test]
+    fn the_demo_library_is_not_a_default_feature() {
+        let manifest: &str = include_str!("../../Cargo.toml");
+        assert!(
+            manifest.lines().any(|line| line.trim() == "default = []"),
+            "no default features"
+        );
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line.trim() == r#"demo-library = ["nightjar-desktop-config/demo-library", "dep:image"]"#),
+            "the feature adds only desktop-config's demo-library and image"
+        );
+        let workflow = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(".github/workflows/nightjar-android.yml");
+        if let Ok(text) = std::fs::read_to_string(workflow) {
+            assert!(
+                !text.contains("--all-features") && !text.contains("demo-library"),
+                "CI builds the demo"
+            );
+        }
+    }
+
+    #[test]
+    fn the_driver_reads_each_step_and_refuses_the_rest() {
+        assert_eq!(parse("go all-games"), Ok(Step::Go(Page::AllGames)));
+        assert_eq!(parse("zoom 150"), Ok(Step::Zoom(150)));
+        assert_eq!(parse("size 1280 800"), Ok(Step::Size(1280, 800)));
+        assert_eq!(parse("pointer 640.5 400"), Ok(Step::Pointer(640.5, 400.0)));
+        assert_eq!(parse("wheel -120"), Ok(Step::Wheel(-120.0)));
+        assert_eq!(
+            parse("scroll 80 -6"),
+            Ok(Step::Scroll {
+                frames: 80,
+                delta: -6.0
+            })
+        );
+        assert_eq!(parse("key ArrowDown"), Ok(Step::Key(egui::Key::ArrowDown)));
+        assert_eq!(
+            parse("capture C:\\a b\\c.png"),
+            Ok(Step::Capture {
+                chain: false,
+                path: "C:\\a b\\c.png".into()
+            })
+        );
+        assert_eq!(
+            parse("capture chain C:\\a b\\c.png"),
+            Ok(Step::Capture {
+                chain: true,
+                path: "C:\\a b\\c.png".into()
+            })
+        );
+        assert_eq!(parse("contrast on"), Ok(Step::Contrast(true)));
+        assert_eq!(
+            parse("stats C:\\s.txt"),
+            Ok(Step::Stats("C:\\s.txt".into()))
+        );
+        assert_eq!(parse("quit"), Ok(Step::Quit));
+        assert_eq!(parse("setting renderer \"Gpu\""), Ok(Step::Setting("renderer".into(), serde_json::json!("Gpu"))));
+        assert_eq!(parse("launch"), Ok(Step::Launch));
+        for bad in [
+            "setting hdr",
+            "setting hdr maybe",
+            "go nowhere",
+            "zoom big",
+            "size 1280",
+            "key Nope",
+            "capture",
+            "fly",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+}

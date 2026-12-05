@@ -17,21 +17,32 @@ pub(super) fn read_response_with_headers<R: Read + ?Sized>(stream: &mut R, body_
         buffer: Vec::new(),
         eof: false,
     };
-    let head = read_head(&mut reader)?;
+    let head = read_final_head(&mut reader)?;
     on_headers(head.status, &head.headers)?;
     let body = read_body(&mut reader, &head, body_limit)?;
     Ok(head.into_response(body))
 }
 
+/// Reads the next non-informational (`!(100..=199)`) HTTP response head, discarding any interim
+/// `100 Continue` or `1xx` status lines sent ahead of the final reply.
+pub(crate) fn read_final_head<R: Read + ?Sized>(reader: &mut Reader<'_, R>) -> Result<Head, Error> {
+    loop {
+        let head = read_head(reader)?;
+        if !(100..=199).contains(&head.status) {
+            return Ok(head);
+        }
+    }
+}
+
 /// A response's status line and header fields.
-pub(super) struct Head {
-    pub(super) status: u16,
+pub(crate) struct Head {
+    pub(crate) status: u16,
     reason: String,
-    pub(super) headers: Vec<(String, String)>,
+    pub(crate) headers: Vec<(String, String)>,
 }
 
 impl Head {
-    pub(super) fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -40,7 +51,7 @@ impl Head {
 
     /// The Content-Length: digits only and a single field, since a repeated or signed one
     /// could frame the body differently for this client than for a proxy in between.
-    pub(super) fn content_length(&self) -> Result<Option<u64>, Error> {
+    pub(crate) fn content_length(&self) -> Result<Option<u64>, Error> {
         let invalid = || Error::Malformed("invalid Content-Length".into());
         let mut fields = self.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Content-Length"));
         let Some((_, value)) = fields.next() else {
@@ -60,12 +71,13 @@ impl Head {
             content_type: self.header("Content-Type").map(str::to_owned),
             status: self.status,
             reason: self.reason,
+            headers: self.headers,
             body,
         }
     }
 }
 
-pub(super) fn read_head<R: Read + ?Sized>(reader: &mut Reader<'_, R>) -> Result<Head, Error> {
+pub(crate) fn read_head<R: Read + ?Sized>(reader: &mut Reader<'_, R>) -> Result<Head, Error> {
     let head_end = loop {
         if let Some(at) = find(&reader.buffer, b"\r\n\r\n") {
             break at;
@@ -99,6 +111,9 @@ pub(super) fn read_head<R: Read + ?Sized>(reader: &mut Reader<'_, R>) -> Result<
 }
 
 pub(super) fn read_body<R: Read + ?Sized>(reader: &mut Reader<'_, R>, head: &Head, body_limit: usize) -> Result<Vec<u8>, Error> {
+    if head.status == 304 || head.status == 204 {
+        return Ok(Vec::new());
+    }
     let header = |name: &str| head.header(name);
     let too_large =
         || Error::Malformed(format!("host response exceeds the {body_limit} byte limit"));
@@ -107,8 +122,14 @@ pub(super) fn read_body<R: Read + ?Sized>(reader: &mut Reader<'_, R>, head: &Hea
         loop {
             let line = reader.line()?;
             let size_text = line.split(';').next().unwrap_or_default().trim();
-            let size = usize::from_str_radix(size_text, 16)
-                .map_err(|_| Error::Malformed("invalid chunk size".into()))?;
+            // Hex digits only, as Content-Length takes digits only: `from_str_radix` alone
+            // would take a sign.
+            let size = size_text
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+                .then(|| usize::from_str_radix(size_text, 16).ok())
+                .flatten()
+                .ok_or_else(|| Error::Malformed("invalid chunk size".into()))?;
             if size == 0 {
                 break;
             }
@@ -142,15 +163,15 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-pub(super) struct Reader<'a, R: Read + ?Sized> {
-    pub(super) stream: &'a mut R,
-    pub(super) buffer: Vec<u8>,
-    pub(super) eof: bool,
+pub(crate) struct Reader<'a, R: Read + ?Sized> {
+    pub(crate) stream: &'a mut R,
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) eof: bool,
 }
 
 impl<R: Read + ?Sized> Reader<'_, R> {
     /// Reads more; false at the end of the stream.
-    pub(super) fn fill(&mut self) -> Result<bool, Error> {
+    pub(crate) fn fill(&mut self) -> Result<bool, Error> {
         if self.eof {
             return Ok(false);
         }
@@ -186,7 +207,7 @@ impl<R: Read + ?Sized> Reader<'_, R> {
         Ok(self.buffer.drain(..n).collect())
     }
 
-    fn line(&mut self) -> Result<String, Error> {
+    pub(crate) fn line(&mut self) -> Result<String, Error> {
         loop {
             if let Some(at) = find(&self.buffer, b"\r\n") {
                 let line = String::from_utf8_lossy(&self.buffer[..at]).into_owned();

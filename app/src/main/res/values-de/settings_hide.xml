@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Show debug settings, and why a row Settings leaves out does nothing now (SettingRules.whenReason). -->
+    <string name="title_show_debug_settings">Debug-Einstellungen anzeigen</string>
+    <string name="summary_show_debug_settings">Blendet den Bereich Debug für Fehlersuche und Benchmarks ein. Geänderte Debug-Einstellungen bleiben auch im ausgeschalteten Zustand sichtbar.</string>
+    <string name="tag_unused_no_touchpad">Nicht verwendet: Kein Touchpad angeschlossen</string>
+    <string name="tag_unused_no_mouse">Nicht verwendet: Keine Maus angeschlossen</string>
+    <string name="tag_unused_no_mouse_or_touchpad">Nicht verwendet: Keine Maus und kein Touchpad angeschlossen</string>
+    <string name="tag_unused_no_keyboard">Nicht verwendet: Keine Tastatur angeschlossen</string>
+    <string name="tag_unused_no_fold">Nicht verwendet: Dieses Gerät lässt sich nicht falten, und Ausrichtung ist nicht „Mit dem Gerät drehen“</string>
+    <string name="tag_unused_no_touchscreen">Nicht verwendet: Dieses Gerät hat keinen Touchscreen</string>
+</resources>

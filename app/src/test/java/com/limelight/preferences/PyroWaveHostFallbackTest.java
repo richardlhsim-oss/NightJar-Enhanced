@@ -25,8 +25,7 @@ public class PyroWaveHostFallbackTest {
 
     private void allPcs(String codec) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
-        prefs.edit().putString(PreferenceConfiguration.VIDEO_FORMAT_PREF_STRING, codec)
-                .putBoolean("checkbox_texture_view", true).commit();
+        prefs.edit().putString(PreferenceConfiguration.VIDEO_FORMAT_PREF_STRING, codec).commit();
     }
 
     @Test
@@ -37,8 +36,6 @@ public class PyroWaveHostFallbackTest {
                     TestHosts.fixture(host + "-serverinfo.xml"));
             assertTrue(host, config.pyroWaveUnavailable);
             assertEquals(host, AUTO, config.videoFormat);
-            // The PyroWave-only restriction no longer costs TextureView.
-            assertTrue(host, config.useTextureView);
         }
     }
 
@@ -62,7 +59,6 @@ public class PyroWaveHostFallbackTest {
             PreferenceConfiguration config = PreferenceConfiguration.readPreferences(app, "pc", caps);
             assertFalse(caps.toString(), config.pyroWaveUnavailable);
             assertEquals(caps.toString(), FORCE_PYROWAVE, config.videoFormat);
-            assertFalse(caps.toString(), config.useTextureView);
         }
     }
 

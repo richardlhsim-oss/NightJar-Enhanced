@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_enable_sdr10">10-битный цвет (SDR)</string>
-    <string name="summary_enable_sdr10">Передаёт SDR в 10-битном HEVC или AV1, чтобы уменьшить полосы на градиентах. Нужен декодер Main10 на этом устройстве; дисплей ПК должен быть в режиме SDR.</string>
+    <string name="title_enable_sdr10">10-битный цвет SDR</string>
+    <string name="summary_enable_sdr10">Передаёт SDR-видео в 10 бит, уменьшая ступенчатость градиентов и неба. Требует HEVC или AV1 и поддержки ПК.</string>
     <string name="startup_sdr10_not_accepted">Этот ПК не принял 10 бит, поэтому поток 8-битный.</string>
     <string name="stream_sdr10_host_hdr">ПК отправляет HDR. Переключите его дисплей в SDR, чтобы получить 10-битный SDR.</string>
     <string name="stream_sdr10_unavailable">10-битный SDR не используется, поэтому поток 8-битный: %1$s</string>

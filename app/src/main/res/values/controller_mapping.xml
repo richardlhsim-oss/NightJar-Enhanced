@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Controller buttons</string>
-    <string name="controller_mapping_summary">Remap buttons for each controller model</string>
+    <string name="controller_mapping_title">Button remapping</string>
+    <string name="controller_mapping_summary">Remap buttons and sticks or change the controller type reported to the PC when games show the wrong button icons.</string>
     <string name="controller_mapping_intro">Tap “Map a button”, then press the controller button to remap.\nChanges apply to the next stream.</string>
     <string name="controller_mapping_waiting">Connect a controller, then tap “Map a button”.</string>
     <string name="controller_mapping_unnamed">Controller</string>
@@ -25,5 +25,5 @@
     <string name="controller_connect_as_xbox_summary">Xbox (no motion or touchpad)</string>
     <string name="controller_connect_as_playstation" translatable="false">PlayStation</string>
     <string name="controller_connect_as_nintendo" translatable="false">Nintendo</string>
-    <string name="pc_tap_to_pair">%1$s\nTap to pair</string>
+    <string name="controller_button_scan">Extra button %1$s</string>
 </resources>

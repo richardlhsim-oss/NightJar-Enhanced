@@ -1,26 +1,19 @@
 package com.limelight.binding.input.pad;
 
 import android.app.Application;
-import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.view.MotionEvent;
 import android.view.View;
-import android.widget.FrameLayout;
 
-import com.limelight.binding.input.HeldInputState;
 import com.limelight.binding.input.StickMath;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.preferences.PreferenceConfiguration;
-import com.limelight.ui.UiNavigationTest;
 
-import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
-import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
@@ -31,61 +24,22 @@ import java.util.List;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
+/**
+ * Core {@link ModernController} gameplay tests: views, face/stick/trigger/shoulder input, WASD
+ * stick directions and release paths, split clusters, knob overhang, and visibility flags.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 30, application = Application.class, qualifiers = "w800dp-h360dp-land-xhdpi")
-public class ModernControllerTest {
-    private static final String GAME = "pc-1/app-7";
-    private final List<int[]> reports = new ArrayList<>();
-    /** Keys from the WASD stick, as "+W" and "-W"; only the WASD stick sends any. */
-    private final List<String> keys = new ArrayList<>();
-    private final HeldInputState.Sink sink = new HeldInputState.Sink() {
-        @Override public void key(int key, boolean down) { keys.add((down ? "+" : "-") + (char) key); }
-        @Override public void mouse(int button, boolean down) { fail("Gamepad only"); }
-        @Override public void gamepad(int buttons, short lx, short ly, short rx, short ry, byte lt, byte rt) {
-            reports.add(new int[] {buttons, lx, ly, rx, ry, lt & 0xFF, rt & 0xFF});
-        }
-    };
-    private FrameLayout frame;
-    private PreferenceConfiguration prefs;
-
-    @Before
-    public void setUp() {
-        Context app = RuntimeEnvironment.getApplication();
-        ModernController.clearLayouts(app);
-        UiNavigationTest.Screen screen = Robolectric.buildActivity(UiNavigationTest.Screen.class).setup().visible().get();
-        frame = new FrameLayout(screen);
-        screen.setContentView(frame, new FrameLayout.LayoutParams(1600, 720));
-        prefs = new PreferenceConfiguration();
-        prefs.oscStyle = PreferenceConfiguration.OSC_STYLE_MODERN;
-        prefs.oscOpacity = 90;
-        // HOME follows the guide button setting; on here so every control is covered.
-        prefs.showGuideButton = true;
-        prefs.showTouchpadButton = true;
-        layout();
-    }
-
-    private void layout() {
-        frame.measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY));
-        frame.layout(0, 0, 1600, 720);
-    }
-
-    private ModernController controller(String game) {
-        ModernController controller = new ModernController(frame.getContext(), frame, sink, prefs, game);
-        controller.refreshLayout();
-        controller.show();
-        layout();
-        return controller;
-    }
-
-    private int[] last() {
-        return reports.get(reports.size() - 1);
-    }
-
+public class ModernControllerTest extends ModernControllerHarness {
     @Test public void everyControlIsItsOwnViewInTheStreamFrame() {
         ModernController controller = controller(GAME);
-        // Every control, plus each stick's knob layer above them (the WASD stick's too, though it starts hidden).
-        assertEquals(PadLayout.Control.values().length + 3, frame.getChildCount());
+        // Every control with its own glow layer under all of them, plus each stick's cap layer above them (the WASD
+        // stick's too, though it starts hidden); the Steam Controller controls only with their setting.
+        int controls = PadLayout.Control.values().length - 8;
+        assertEquals(controls * 2 + 3, frame.getChildCount());
+        for (int i = 0; i < controls; i++) assertTrue(frame.getChildAt(i) instanceof PadControlView.HaloLayer);
+        assertTrue(frame.getChildAt(controls) instanceof PadControlView);
+        assertNull(controller.view(PadLayout.Control.LEFT_PAD));
         assertEquals(View.GONE, controller.view(PadLayout.Control.WASD).getVisibility());
         PadControlView face = controller.view(PadLayout.Control.FACE);
         assertEquals(View.VISIBLE, face.getVisibility());
@@ -129,19 +83,6 @@ public class ModernControllerTest {
         assertEquals(0, last()[2]);
         stick.up(0, 400);
         assertEquals(0, last()[1]);
-    }
-
-    /** A controller whose saved layout shows the WASD stick, with fixed sticks so a push starts at the drawn center. */
-    private ModernController wasdController() {
-        prefs.oscFloatingSticks = false;
-        ModernController first = controller(GAME);
-        PadLayout draft = first.layout().copy();
-        draft.spec(PadLayout.Control.WASD).hidden = false;
-        first.save(draft, false);
-        first.destroy();
-        ModernController controller = controller(GAME);
-        assertEquals(View.VISIBLE, controller.view(PadLayout.Control.WASD).getVisibility());
-        return controller;
     }
 
     /** Puts a finger on the WASD stick pushed {@code push} of full travel toward {@code degrees} (0 right, 90 up). */
@@ -282,64 +223,99 @@ public class ModernControllerTest {
         assertEveryKeyLetGo("Removed");
     }
 
-    @Test public void theEditorAddsTheWasdStickWithItsOwnButton() {
-        ModernController controller = controller(GAME);
-        assertEquals(View.GONE, controller.view(PadLayout.Control.WASD).getVisibility());
-        controller.startEditing();
-        PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
-        View add = editor.findViewById(com.limelight.R.id.pad_editor_add_wasd);
-        assertEquals(View.VISIBLE, add.getVisibility());
-        assertTrue(add.performClick());
-        assertEquals(PadLayout.Control.WASD, editor.selected());
-        assertFalse(editor.draft().spec(PadLayout.Control.WASD).hidden);
-        assertEquals("Added, the button goes", View.GONE, add.getVisibility());
-        editor.toggleHidden();
-        assertEquals("Hidden again, it comes back", View.VISIBLE, add.getVisibility());
-        editor.toggleHidden();
-        controller.finishEditing(true);
-        layout();
-        assertEquals(View.VISIBLE, controller.view(PadLayout.Control.WASD).getVisibility());
-        assertFalse(controller("pc-1/app-8").layout().spec(PadLayout.Control.WASD).hidden);
+    /** A controller whose saved layout has the face cluster or the D-pad split into its members. */
+    private ModernController splitController(PadLayout.Control cluster) {
+        ModernController first = controller(GAME);
+        PadLayout draft = first.layout().copy();
+        draft.split(cluster, frame.getWidth(), frame.getHeight(), frame.getResources().getDisplayMetrics().density);
+        first.save(draft, false);
+        first.destroy();
+        return controller(GAME);
     }
 
-    /** Left out, the WASD stick has no ghost: a tap where it would sit is empty space and drops the pick. */
-    @Test public void theEditorsEmptyMiddleDeselectsUntilTheWasdStickIsAdded() {
-        ModernController controller = controller(GAME);
-        controller.startEditing();
-        layout();
-        PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
-        View surface = editor.getChildAt(0);
-        float density = frame.getContext().getResources().getDisplayMetrics().density;
-        float[] box = new float[4];
-        editor.draft().bounds(PadLayout.Control.WASD, surface.getWidth(), surface.getHeight(), density, box);
-        float x = box[0] + box[2] / 2, y = box[1] + box[3] / 2;
-
-        editor.select(PadLayout.Control.FACE);
-        tap(surface, x, y);
-        assertNull("Empty space deselects", editor.selected());
-
-        // A hidden control that has a ghost still answers, but never over a shown one.
-        editor.select(PadLayout.Control.HOME);
-        editor.toggleHidden();
-        editor.draft().bounds(PadLayout.Control.HOME, surface.getWidth(), surface.getHeight(), density, box);
-        tap(surface, box[0] + box[2] / 2, box[1] + box[3] / 2);
-        assertEquals(PadLayout.Control.HOME, editor.selected());
-
-        editor.addWasd();
-        editor.select(null);
-        tap(surface, x, y);
-        assertEquals("Added, it is picked like any control", PadLayout.Control.WASD, editor.selected());
-        controller.finishEditing(false);
+    /** A point of the frame in {@code view}'s own coordinates, as a finger on it reports. */
+    private static float[] in(View view, float frameX, float frameY) {
+        return new float[] {frameX - view.getLeft(), frameY - view.getTop()};
     }
 
-    private static void tap(View view, float x, float y) {
-        long now = android.os.SystemClock.uptimeMillis();
-        MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-        view.dispatchTouchEvent(down);
-        down.recycle();
-        MotionEvent up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, x, y, 0);
-        view.dispatchTouchEvent(up);
-        up.recycle();
+    /**
+     * Split, A, B, X and Y are controls of their own, and a finger slides across them as it does on the cluster: from
+     * A to B it lets go of A and presses B, though the finger still belongs to A's view. Their boxes never overlap, so
+     * one finger never holds two, and between two it holds neither. Each shows itself pressed while held.
+     */
+    @Test public void aSplitFaceButtonSlidesToTheNextAndNeverHoldsTwo() {
+        ModernController controller = splitController(PadLayout.Control.FACE);
+        assertEquals(View.GONE, controller.view(PadLayout.Control.FACE).getVisibility());
+        for (PadLayout.Control member : PadLayout.members(PadLayout.Control.FACE)) {
+            assertEquals(member.name(), View.VISIBLE, controller.view(member).getVisibility());
+        }
+        PadControlView a = controller.view(PadLayout.Control.A), b = controller.view(PadLayout.Control.B);
+        a.down(0, a.getWidth() / 2f, a.getHeight() / 2f, 100);
+        assertEquals(ControllerPacket.A_FLAG, last()[0]);
+        assertTrue(a.state().pressed);
+
+        float[] onB = in(a, b.getLeft() + b.getWidth() / 2f, b.getTop() + b.getHeight() / 2f);
+        a.move(0, onB[0], onB[1]);
+        assertEquals("Slid onto B", ControllerPacket.B_FLAG, last()[0]);
+        assertFalse(a.state().pressed);
+        assertTrue(b.state().pressed);
+
+        assertTrue("A, below the middle, is clear of B beside it", a.getTop() >= b.getBottom() && a.getRight() <= b.getLeft());
+        float[] between = in(a, b.getLeft() + 1, a.getTop() + 1);
+        a.move(0, between[0], between[1]);
+        assertEquals("Between them, neither", 0, last()[0]);
+        a.move(0, onB[0], onB[1]);
+        assertEquals(ControllerPacket.B_FLAG, last()[0]);
+
+        // A second finger on Y holds Y as well; the first lifting lets go of only its own.
+        PadControlView y = controller.view(PadLayout.Control.Y);
+        y.down(1, y.getWidth() / 2f, y.getHeight() / 2f, 150);
+        assertEquals(ControllerPacket.B_FLAG | ControllerPacket.Y_FLAG, last()[0]);
+        a.up(0, 300);
+        assertEquals(ControllerPacket.Y_FLAG, last()[0]);
+        assertFalse(a.state().pressed || b.state().pressed);
+        // Slid off every member, nothing.
+        float[] away = in(y, y.getLeft() - 300, y.getTop() - 300);
+        y.move(1, away[0], away[1]);
+        assertEquals(0, last()[0]);
+        y.up(1, 400);
+
+        // A member a finger slid onto lets go when it hides, and a hidden member takes no input.
+        a.down(2, a.getWidth() / 2f, a.getHeight() / 2f, 500);
+        a.move(2, onB[0], onB[1]);
+        assertEquals(ControllerPacket.B_FLAG, last()[0]);
+        controller.layout().spec(PadLayout.Control.B).hidden = true;
+        controller.place();
+        assertEquals(View.GONE, b.getVisibility());
+        assertEquals(0, last()[0]);
+        a.move(2, onB[0], onB[1]);
+        assertEquals(0, last()[0]);
+        a.up(2, 600);
+        controller.destroy();
+    }
+
+    /** Split, the D-pad's arms are controls of their own; where two neighbours overlap a finger holds the diagonal. */
+    @Test public void aSplitDpadHoldsADiagonalWhereTwoArmsOverlap() {
+        ModernController controller = splitController(PadLayout.Control.DPAD);
+        PadControlView up = controller.view(PadLayout.Control.DPAD_UP), right = controller.view(PadLayout.Control.DPAD_RIGHT);
+        up.down(0, up.getWidth() / 2f, up.getHeight() / 2f, 100);
+        assertEquals(ControllerPacket.UP_FLAG, last()[0]);
+        int overlapLeft = Math.max(up.getLeft(), right.getLeft()), overlapTop = Math.max(up.getTop(), right.getTop());
+        assertTrue("Up's and right's boxes overlap", overlapLeft < Math.min(up.getRight(), right.getRight()) &&
+                overlapTop < Math.min(up.getBottom(), right.getBottom()));
+        float[] corner = in(up, overlapLeft + 1, overlapTop + 1);
+        up.move(0, corner[0], corner[1]);
+        assertEquals("The diagonal", ControllerPacket.UP_FLAG | ControllerPacket.RIGHT_FLAG, last()[0]);
+        float[] onRight = in(up, right.getLeft() + right.getWidth() - 4, right.getTop() + right.getHeight() / 2f);
+        up.move(0, onRight[0], onRight[1]);
+        assertEquals(ControllerPacket.RIGHT_FLAG, last()[0]);
+        // The middle, between the four arms, holds nothing.
+        PadControlView left = controller.view(PadLayout.Control.DPAD_LEFT);
+        float[] middle = in(up, (up.getLeft() + up.getRight()) / 2f, (left.getTop() + left.getBottom()) / 2f);
+        up.move(0, middle[0], middle[1]);
+        assertEquals(0, last()[0]);
+        up.up(0, 300);
+        controller.destroy();
     }
 
     @Test public void theWasdStickHiddenWhileHeldLetsGo() {
@@ -454,7 +430,7 @@ public class ModernControllerTest {
     @Test public void onlyStickClicksLeavesJustL3AndR3() {
         prefs.onlyL3R3 = true;
         ModernController controller = controller(GAME);
-        assertEquals(2, frame.getChildCount());
+        assertEquals("L3 and R3, each with its glow layer under it", 4, frame.getChildCount());
         assertNotNull(controller.view(PadLayout.Control.L3));
         assertNull(controller.view(PadLayout.Control.FACE));
     }
@@ -475,153 +451,5 @@ public class ModernControllerTest {
         prefs.showTouchpadButton = false;
         assertNull("Off by default, so the default layout stays as it was", controller(GAME).view(PadLayout.Control.TOUCHPAD));
         assertFalse(new PreferenceConfiguration().showTouchpadButton);
-    }
-
-    @Test public void aLayoutSavedForOneGameStaysWithThatGame() {
-        ModernController first = controller(GAME);
-        PadLayout draft = first.layout().copy();
-        draft.setScale(PadLayout.Control.FACE, 1.5f);
-        first.save(draft, true);
-        first.destroy();
-        assertEquals(1.5f, controller(GAME).layout().spec(PadLayout.Control.FACE).scale, 1e-3);
-        assertTrue("Another game keeps the shared layout", controller("pc-1/app-8").layout().isDefault());
-    }
-
-    @Test public void savingForAllGamesDropsThisGamesOwnLayout() {
-        ModernController controller = controller(GAME);
-        PadLayout own = controller.layout().copy();
-        own.setScale(PadLayout.Control.FACE, 1.5f);
-        controller.save(own, true);
-        PadLayout shared = controller.layout().copy();
-        shared.setScale(PadLayout.Control.FACE, .7f);
-        controller.save(shared, false);
-        controller.destroy();
-        assertEquals(.7f, controller(GAME).layout().spec(PadLayout.Control.FACE).scale, 1e-3);
-        assertEquals(.7f, controller("pc-1/app-8").layout().spec(PadLayout.Control.FACE).scale, 1e-3);
-        assertFalse(RuntimeEnvironment.getApplication().getSharedPreferences(ModernController.PREFS, Context.MODE_PRIVATE)
-                .contains(ModernController.GLOBAL_KEY + ":" + GAME));
-    }
-
-    @Test public void aStreamWithoutAGameSavesOnlyTheSharedLayout() {
-        ModernController controller = controller(null);
-        PadLayout draft = controller.layout().copy();
-        draft.spec(PadLayout.Control.LB).hidden = true;
-        controller.save(draft, true);
-        assertTrue(controller("any").layout().spec(PadLayout.Control.LB).hidden);
-    }
-
-    @Test public void editingPausesInputAndCancelKeepsTheOldLayout() {
-        ModernController controller = controller(GAME);
-        PadControlView face = controller.view(PadLayout.Control.FACE);
-        face.down(0, face.getWidth() / 2f, face.getHeight() * .78f, 100);
-        controller.startEditing();
-        assertTrue(controller.isEditing());
-        assertEquals("Editing lets go of what was held", 0, last()[0]);
-        assertEquals(View.GONE, face.getVisibility());
-        controller.finishEditing(false);
-        assertFalse(controller.isEditing());
-        assertEquals(View.VISIBLE, face.getVisibility());
-        assertTrue(controller.layout().isDefault());
-    }
-
-    @Test public void theEditorsDoneKeepsTheDraft() {
-        ModernController controller = controller(GAME);
-        controller.startEditing();
-        PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
-        editor.select(PadLayout.Control.DPAD);
-        editor.scaleBy(.1f);
-        editor.toggleHidden();
-        controller.finishEditing(true);
-        assertEquals(1.1f, controller.layout().spec(PadLayout.Control.DPAD).scale, 1e-3);
-        assertEquals(View.GONE, controller.view(PadLayout.Control.DPAD).getVisibility());
-        controller.destroy();
-        assertTrue("A game without its own layout saves for every game, so another game sees it",
-                controller("pc-1/app-8").layout().spec(PadLayout.Control.DPAD).hidden);
-    }
-
-    @Test public void theEditorWithNothingPickedChangesEveryControl() {
-        ModernController controller = controller(GAME);
-        controller.startEditing();
-        PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
-        editor.setOpacity(50);
-        editor.scaleBy(-.1f);
-        for (PadLayout.Control control : PadLayout.Control.values()) {
-            assertEquals(control.name(), 50, editor.draft().spec(control).opacity);
-            assertEquals(control.name(), .9f, editor.draft().spec(control).scale, 1e-3);
-        }
-        editor.toggleHidden();
-        assertFalse("Hide needs a picked control", editor.draft().spec(PadLayout.Control.FACE).hidden);
-    }
-
-    @Test public void theTopRowLeavesRoomForTheMicrophoneButton() {
-        ModernController controller = controller(GAME);
-        float bottom = controller.topRowBottom();
-        float density = frame.getResources().getDisplayMetrics().density;
-        // The Touchpad sits below View, Home and Menu, so the microphone goes below it.
-        float[] box = controller.layout().bounds(PadLayout.Control.TOUCHPAD, 1600, 720, density, new float[4]);
-        assertEquals(box[1] + box[3], bottom, 1);
-        float[] menu = controller.layout().bounds(PadLayout.Control.START, 1600, 720, density, new float[4]);
-        assertTrue(menu[1] + menu[3] < box[1]);
-        // The microphone's default place clears the Touchpad pill, in landscape and in portrait.
-        float size = com.limelight.ui.MicButton.SIZE_DP * density;
-        float[] mic = com.limelight.ui.MicButton.Placement.center(Float.NaN, Float.NaN, 1600, 720, size,
-                12 * density, bottom);
-        assertTrue(mic[1] - size / 2 >= box[1] + box[3]);
-        float[] portrait = controller.layout().bounds(PadLayout.Control.TOUCHPAD, 720, 1600, density, new float[4]);
-        assertTrue("Counted as the top row", portrait[1] <= 1600 / 3f);
-        mic = com.limelight.ui.MicButton.Placement.center(Float.NaN, Float.NaN, 720, 1600, size,
-                12 * density, portrait[1] + portrait[3]);
-        assertTrue(mic[1] - size / 2 >= portrait[1] + portrait[3]);
-        controller.hide();
-        assertTrue(Float.isNaN(controller.topRowBottom()));
-    }
-
-    @Test public void closingTheEditorTellsTheMicrophoneButtonToMove() {
-        ModernController controller = controller(GAME);
-        int[] runs = {0};
-        controller.setOnLayoutChanged(() -> runs[0]++);
-        controller.startEditing();
-        controller.finishEditing(false);
-        controller.startEditing();
-        controller.finishEditing(true);
-        assertEquals("Cancel and Done both report", 2, runs[0]);
-        controller.finishEditing(true);
-        assertEquals("Nothing to close, nothing reported", 2, runs[0]);
-    }
-
-    /** A portrait phone: Hide and Reset turn into 48 dp icons so Cancel and Done stay whole on the row. */
-    @Test @Config(qualifiers = "w360dp-h800dp-port-xhdpi")
-    public void aNarrowEditorKeepsEveryButtonWholeAndTouchable() {
-        frame.getLayoutParams().width = 720;
-        frame.getLayoutParams().height = 1600;
-        ModernController controller = new ModernController(frame.getContext(), frame, sink, prefs, GAME);
-        controller.refreshLayout();
-        controller.startEditing();
-        for (int pass = 0; pass < 2; pass++) {
-            ShadowLooper.idleMainLooper();
-            frame.measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY));
-            frame.layout(0, 0, 720, 1600);
-        }
-        PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
-        editor.select(PadLayout.Control.DPAD);
-        ShadowLooper.idleMainLooper();
-        float density = frame.getResources().getDisplayMetrics().density;
-        View row = (View) editor.findViewById(com.limelight.R.id.pad_editor_done).getParent();
-        assertTrue("The editor laid out", row.getWidth() > 0);
-        int[] ids = {com.limelight.R.id.pad_editor_hide, com.limelight.R.id.pad_editor_reset,
-                com.limelight.R.id.pad_editor_cancel, com.limelight.R.id.pad_editor_done};
-        for (int id : ids) {
-            com.google.android.material.button.MaterialButton button = editor.findViewById(id);
-            String name = frame.getResources().getResourceEntryName(id);
-            assertTrue(name + " is " + button.getWidth() / density + " dp wide", button.getWidth() >= 48 * density - 1);
-            assertTrue(name + " is " + button.getHeight() / density + " dp tall", button.getHeight() >= 48 * density - 1);
-            assertTrue(name + " ends inside the panel", button.getRight() <= row.getWidth());
-        }
-        com.google.android.material.button.MaterialButton hide = editor.findViewById(com.limelight.R.id.pad_editor_hide);
-        assertEquals("Icon alone", 0, hide.getText().length());
-        assertEquals("Still named for TalkBack", frame.getContext().getString(com.limelight.R.string.pad_edit_hide),
-                hide.getContentDescription());
-        controller.destroy();
     }
 }

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "last played, newest first, never played last, ties by title",
+    "request": {"key": "last_played", "direction": "descending", "games": [{"title": "hades", "last_played": 300}, {"title": "Celeste", "last_played": 0}, {"title": "Balatro", "last_played": 900}, {"title": "Apex", "last_played": 300}]},
+    "response": {"ok": {"order": [2, 3, 0, 1]}}
+  },
+  {
+    "name": "play time, least first, unknown with never",
+    "request": {"key": "playtime", "direction": "ascending", "games": [{"title": "B", "playtime_minutes": 60}, {"title": "A"}, {"title": "C", "playtime_minutes": 0}]},
+    "response": {"ok": {"order": [1, 2, 0]}}
+  },
+  {
+    "name": "title by default",
+    "request": {"games": [{"title": "b"}, {"title": "A"}]},
+    "response": {"ok": {"order": [1, 0]}}
+  },
+  {
+    "name": "a PC's own list, by title A to Z, stays as the PC arranged it",
+    "request": {"key": "title", "direction": "ascending", "list": "pc", "games": [{"title": "b"}, {"title": "A"}]},
+    "response": {"ok": {"order": [0, 1]}}
+  },
+  {
+    "name": "a PC's own list, last played newest first",
+    "request": {"key": "last_played", "direction": "descending", "list": "pc", "games": [{"title": "b"}, {"title": "A", "last_played": 4}]},
+    "response": {"ok": {"order": [1, 0]}}
+  },
+  {
+    "name": "host order keeps the host ranking and flips on descending",
+    "request": {"key": "host_order", "direction": "ascending", "games": [{"title": "Alpha", "host_order": 2}, {"title": "Zeta", "host_order": 0}, {"title": "Gamma", "host_order": 1}]},
+    "response": {"ok": {"order": [1, 2, 0]}}
+  },
+  {
+    "name": "host order descending flips the host ranking",
+    "request": {"key": "host_order", "direction": "descending", "games": [{"title": "Alpha", "host_order": 2}, {"title": "Zeta", "host_order": 0}, {"title": "Gamma", "host_order": 1}]},
+    "response": {"ok": {"order": [0, 2, 1]}}
+  },
+  {
+    "name": "a PC's own list, host order descending flips the PC's order",
+    "request": {"key": "host_order", "direction": "descending", "list": "pc", "games": [{"title": "b"}, {"title": "A"}]},
+    "response": {"ok": {"order": [1, 0]}}
+  }
+]

@@ -403,4 +403,29 @@ public class TvPcTilesTest {
             controller = null;
         }
     }
+
+    /** nightjar#7: portrait cover artwork is vertically centered inside the monitor preview (FACE_CROP_Y = 0.50f). */
+    @Test
+    public void cropToFaceCentersPortraitArtworkVertically() {
+        assertEquals(0.50f, TileBackdrops.FACE_CROP_Y, 0.0001f);
+        int w = 100, h = 200;
+        Bitmap portrait = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        // Encode each row's original Y coordinate in the red channel so we can verify the exact vertical slice.
+        for (int y = 0; y < h; y++) {
+            int color = 0xFF000000 | (y << 16);
+            for (int x = 0; x < w; x++) {
+                portrait.setPixel(x, y, color);
+            }
+        }
+        Bitmap cropped = TileBackdrops.cropToFace(portrait);
+        int expectedH = Math.round(w / (TileBackdrops.Cut.SCREEN.width / TileBackdrops.Cut.SCREEN.height));
+        assertEquals(w, cropped.getWidth());
+        assertEquals(expectedH, cropped.getHeight());
+        int topOriginalY = (cropped.getPixel(w / 2, 0) >> 16) & 0xFF;
+        int bottomOriginalY = (cropped.getPixel(w / 2, cropped.getHeight() - 1) >> 16) & 0xFF;
+        int topMargin = topOriginalY;
+        int bottomMargin = (h - 1) - bottomOriginalY;
+        assertTrue("top (" + topMargin + ") and bottom (" + bottomMargin + ") crop margins are centered",
+                Math.abs(topMargin - bottomMargin) <= 1);
+    }
 }

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings shared with desktop Nightjar: Sharper colored text, Controllers, Mouse mode, When Nightjar
+     opens, group names, row hints and notices. -->
+<resources>
+    <string name="title_sharp_color">Cor completa 4:4:4</string>
+    <string name="summary_sharp_color">Usa detalhes completos de cor 4:4:4 para manter textos coloridos e linhas finas da interface nítidos. Exige mais poder de decodificação e suporte do PC.</string>
+    <string-array name="sharp_color_names">
+        <item>Desativado</item>
+        <item>Ativado</item>
+    </string-array>
+    <string name="title_controllers">Controles</string>
+    <string name="summary_controllers">Jogadores separados atribui um espaço próprio a cada controle. Jogador único reúne todos no Jogador 1; Desativado desliga a entrada de controles.</string>
+    <string-array name="controllers_names">
+        <item>Desativado</item>
+        <item>Jogador único</item>
+        <item>Jogadores separados</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>Capturado</item>
+        <item>Ponteiro de desktop</item>
+        <item>Automático</item>
+    </string-array>
+    <string-array name="start_screen_names">
+        <item>Início</item>
+        <item>Mostrar meus PCs</item>
+        <item>Continuar meu último jogo</item>
+        <item>Um jogo escolhido</item>
+    </string-array>
+    <string name="summary_pace_calibration_row">Mede e salva o ritmo seguro mais rápido de pacotes PyroWave na sua rede (útil para docks USB Ethernet). Leva de 1 a 3 minutos.</string>
+    <string name="summary_network_tests">Testa latência de rede, jitter, perda de pacotes e velocidade de download até o PC.</string>
+    <string name="settings_category_touch_mouse">Toque e mouse</string>
+    <string name="settings_category_connection">Conexão</string>
+    <string name="sharp_color_unavailable_pc">Este PC não suporta cor completa 4:4:4.</string>
+    <string name="sharp_color_unavailable_device">Este dispositivo não suporta cor completa 4:4:4.</string>
+    <string name="sharp_color_stopped">Cor completa 4:4:4 interrompida. Reconectando em cor padrão.</string>
+    <string name="sharp_color_hdr_dropped">Transmitindo em SDR porque este PC não suporta HDR com cor completa 4:4:4.</string>
+    <string name="hint_show_onscreen_controls">Exibe um controle virtual na tela para jogar sem controle físico. Reduza a Opacidade para ver mais do jogo.</string>
+    <string name="hint_mouse_speed">Velocidade do cursor para um mouse físico. Os modos de toque têm ajustes separados.</string>
+    <string name="hint_trackpad_speed">Velocidade do ponteiro e da câmera nos modos de toque Trackpad e no touchpad na tela. Valores maiores movem mais rápido com menos precisão fina.</string>
+    <string name="hint_local_cursor_speed">Velocidade do ponteiro no modo de toque Cursor local. O padrão acompanha o movimento do dedo em 1:1.</string>
+    <string name="hint_pc_keyboard_size">Altura do teclado PC na tela. Maior deixa as teclas maiores; menor mostra mais do jogo.</string>
+    <string name="hint_pc_keyboard_opacity">Transparência do teclado PC na tela. Valores menores deixam ver mais do jogo por baixo.</string>
+    <string name="hint_vibrate_osc">Vibra ao tocar nos botões virtuais (se o retorno tátil do sistema estiver ativo) e na vibração do jogo sem controle físico conectado.</string>
+    <string name="hint_show_guide_button">Adiciona um botão Guide (Home/PS) ao controle na tela.</string>
+    <string name="hint_host_audio">Mantém o som do jogo tocando nos alto-falantes do PC ao mesmo tempo que neste dispositivo.</string>
+    <string name="hint_overlay_position">Canto da tela para a sobreposição de desempenho.</string>
+    <string name="summary_reset_all">Redefine todas as configurações para o padrão. PCs pareados, jogos, perfis e idioma são mantidos.</string>
+    <string name="stream_controllers_off">Controles está desativado nas Configurações, então nenhum controle chega ao PC.</string>
+    <string name="title_compact_overlay_device_info">Bateria e relógio na sobreposição compacta</string>
+    <string name="summary_compact_overlay_device_info">Exibe a porcentagem de bateria e a hora local na sobreposição compacta de desempenho.</string>
+</resources>

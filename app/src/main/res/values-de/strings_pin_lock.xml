@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="pin_lock_title">PIN-Sperre</string>
-    <string name="pin_lock_summary">Fragt nach einer PIN, um Nightjar zu öffnen oder einen Stream zu starten. Eine vergessene PIN lässt sich nur zurücksetzen, indem du die App-Daten von Nightjar in den Android-Einstellungen löschst. Dabei werden auch deine gekoppelten PCs entfernt.</string>
+    <string name="pin_lock_summary">Erfordert eine PIN zum Öffnen von Nightjar oder zum Starten eines Streams.</string>
     <string name="pin_set">PIN festlegen</string>
     <string name="pin_change">PIN ändern</string>
     <string name="pin_remove">PIN entfernen</string>
@@ -49,4 +49,6 @@
     <string name="pin_key_delete">Löschen</string>
     <string name="pin_key_confirm">Bestätigen</string>
     <string name="pin_dots_description">%1$d von %2$d Ziffern eingegeben</string>
+    <string name="pin_pcs_none_off">Keine PCs ausgewählt; Sperre ausgeschaltet.</string>
+    <string name="pin_save_failed">Die PIN konnte nicht gespeichert werden. Versuche es erneut.</string>
 </resources>

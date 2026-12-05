@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">%1$s Hz 画面</string>
     <string name="overlay_compact_rtt">RTT %1$s ms</string>
     <string name="overlay_compact_loss">損失 %1$s%%</string>
+    <string name="overlay_micro">マイクロ</string>
+    <string name="overlay_micro_rtt">%1$sms</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">不透明度</string>
     <string name="overlay_compact_waiting">映像を待機中</string>
-    <string name="link_notice_lowered">ホストがビットレートを %1$s Mbps に下げました: ネットワーク</string>
+    <string name="link_notice_lowered">PC がビットレートを %1$s Mbps に下げました: ネットワーク</string>
+    <string name="link_notice_keep">PC がビットレートを %1$s Mbps に下げました。ビットレートを維持するには、コントロールセンターを開いて「ビットレートを維持」をオンにしてください。</string>
+    <string name="link_notice_lowered_only">PC がネットワークのためにビットレートを %1$s Mbps に下げました。</string>
+    <string name="stream_keep_bitrate">ビットレートを維持</string>
+    <string name="stream_keep_bitrate_off">次のストリームから PC に任せます。このストリームはビットレートを維持します。</string>
     <string name="overlay_health_good">ストリーム良好</string>
     <string name="overlay_health_fair">ストリーム不安定</string>
     <string name="overlay_health_poor">ストリーム不良</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">入力</string>
     <string name="stream_section_display">表示</string>
     <string name="stream_section_quality">画質</string>
-    <string name="stream_section_host">ホスト</string>
+    <string name="stream_section_host">PC</string>
     <string name="stream_microphone">マイク</string>
     <string name="stream_cursor_show">マウスカーソルを表示</string>
     <string name="stream_cursor_hide">マウスカーソルを非表示</string>
-    <string name="stream_keyboard_keys_hide">追加のキーボードキーを非表示</string>
     <string name="stream_overlay_page">オーバーレイと診断</string>
     <string name="stream_picture_in_picture">ピクチャー イン ピクチャー</string>
     <string name="stream_quit_game">ゲームを終了</string>
     <string name="stream_quit_game_confirm">PC 上のゲームを終了しますか？\n保存していない進行状況は失われます。</string>
     <string name="stream_end_session">セッションを終了</string>
-    <string name="stream_end_session_confirm">PCのストリーミングセッションを終了しますか？
-ゲームは実行されたままです。</string>
+    <string name="stream_end_session_confirm">PCのセッションを終了しますか？\nPCの画面と音声は元に戻ります。ゲームはPCで実行されたままです。</string>
     <string name="stream_close_game">ゲームを終了</string>
-    <string name="stream_close_game_confirm">PC上のゲームを閉じますか？
-保存されていない進行状況は失われます。</string>
+    <string name="stream_close_game_confirm">PC 上のゲームを終了しますか？\n保存していない進行状況は失われます。</string>
     <string name="stream_choice_selected">選択済み</string>
     <string name="stream_choice_not_selected">未選択</string>
     <string name="stream_web_ui_leaves">ブラウザを開くとストリームから離れますが、ゲームは PC 上で実行され続けます。</string>
-    <string name="stream_menu_hint">ストリームメニューを開くには: %1$s。</string>
+    <string name="stream_menu_hint">コントロールセンターを開くには: %1$s。</string>
     <string name="stream_menu_hint_swipe">画面の端から内側にスワイプして戻る</string>
     <string name="stream_menu_hint_buttons">下から上にスワイプして [戻る] をタップ</string>
     <string name="stream_menu_hint_back">[戻る] を押す</string>
-    <string name="stream_menu_hint_controller">コントローラで Start + Back + LB + RB を押す</string>
+    <string name="stream_menu_hint_controller">コントローラで %1$s を押す</string>
     <string name="stream_menu_hint_keyboard">%1$s を押す</string>
     <string name="stream_menu_hint_or">%1$s、または %2$s</string>
     <string name="stream_menu_hint_list">%1$s、%2$s</string>
@@ -50,12 +55,12 @@
     <string name="stream_menu_shortcuts">ショートカット</string>
     <string name="stream_menu_start_menu">スタートメニュー</string>
     <string name="stream_shortcut_pick_keys">キーを1～8個選んでください。</string>
-    <string name="stream_menu_model_failed">ストリームメニューを表示できませんでした: %1$s</string>
+    <string name="stream_menu_model_failed">コントロールセンターを表示できませんでした: %1$s</string>
     <string name="stream_menu_button_show">メニューボタンを表示</string>
     <string name="stream_menu_button_hide">メニューボタンを非表示</string>
-    <string name="stream_menu_settings">ストリームメニュー</string>
+    <string name="stream_menu_settings">コントロールセンター</string>
     <string name="title_floating_menu_button">フローティングメニューボタン</string>
-    <string name="summary_floating_menu_button">ストリームの上に表示され、メニューを開く丸いボタン</string>
+    <string name="summary_floating_menu_button">ワンタップでコントロールセンターを開ける、ドラッグ可能な画面ボタンを表示します。</string>
     <string name="stream_tile_keyboard">キーボード</string>
     <string name="stream_tile_pc_keyboard">PCキーボード</string>
     <string name="stream_tile_mouse">マウス</string>
@@ -72,6 +77,8 @@
     <string name="stream_tile_pc_commands">PCコマンド</string>
     <string name="stream_tile_diagnostics">診断</string>
     <string name="stream_tile_session_graphics">セッションとグラフィックス</string>
+    <string name="stream_tile_suspend_game">ゲームを一時停止</string>
+    <string name="stream_tile_resume_game">ゲームを再開</string>
     <string name="stream_tile_more">その他</string>
     <string name="stream_tile_return">ストリームに戻る</string>
     <string name="stream_tile_add_shortcut">ショートカットを追加</string>
@@ -82,4 +89,7 @@
     <string name="stream_shortcut_key_unsupported">%1$s はショートカットに使えません。タップして外してください。</string>
     <string name="stream_shortcut_no_keyboard">ショートカットを送信できません: このデバイスには PC へのキーボード入力の権限がありません。</string>
     <string name="stream_shortcut_not_sent">ショートカットを送信できません: ストリームは今入力を受け付けていません。</string>
+    <string name="stream_diagnostics">ストリームとデバイスの診断</string>
+    <string name="diagnostics_copy">診断をコピー</string>
+    <string name="diagnostics_copied">診断をコピーしました</string>
 </resources>

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Przekazuj urządzenia USB</string>
-    <string name="summary_usb_forwarding">Dodaje urządzenia USB do menu streamu: urządzenie podłączone do tego, np. tablet graficzny lub klucz bezpieczeństwa, działa wtedy na PC. Wymaga PC, który oferuje przekazywanie USB.</string>
+    <string name="title_usb_forwarding">Przekierowanie USB</string>
+    <string name="summary_usb_forwarding">Przekazuj podłączone urządzenia USB (np. tablety graficzne lub klucze bezpieczeństwa) do komputera z poziomu Centrum sterowania. Wymaga wsparcia komputera.</string>
     <string name="stream_usb_devices">Urządzenia USB</string>
     <string name="usb_forwarding_pick_title">Przekaż urządzenie USB</string>
+    <string name="usb_forwarding_auto_button">Automatycznie</string>
+    <string name="usb_forwarding_auto_title">Przekazuj po każdym podłączeniu</string>
     <string name="usb_forwarding_none">Brak urządzeń USB do przekazania. Huby i kontrolery obsługiwane przez tę aplikację nie są wyświetlane.</string>
     <string name="usb_forwarding_detach">Odłącz %1$s</string>
     <string name="usb_forwarding_asking">Proszenie PC o podłączenie %1$s…</string>

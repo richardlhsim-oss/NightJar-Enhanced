@@ -8,8 +8,9 @@
 //! for the messages it takes over from them as they are.
 
 use crate::{
-    clipboard_sync, control, cursor_shape, fec_report, keyboard_layout, pen, phase_lock,
-    pipeline_rates, rate_change, steam_controller, text_input, usb,
+    clipboard_sync, control, controller_identity, cursor_shape, fec_report, frame_warp,
+    keyboard_layout, launch_curtain, party_audio, pen, phase_lock, pipeline_rates, ps_speaker_pcm,
+    quick_suspend, rate_change, steam_controller, stream_dvr, text_input, transport_feedback, usb,
 };
 use core::ops::RangeInclusive;
 
@@ -78,11 +79,50 @@ pub const CONTROL_IDS: &[(u16, &str)] = &[
         "cursor shape request",
     ),
     (cursor_shape::CURSOR_SHAPE_MESSAGE_TYPE, "cursor shape"),
+    (
+        cursor_shape::CURSOR_POSITION_MESSAGE_TYPE,
+        "cursor position and state",
+    ),
+    (
+        frame_warp::FRAME_WARP_REQUEST_MESSAGE_TYPE,
+        "frame warp request",
+    ),
+    (
+        frame_warp::FRAME_WARP_MODEL_MESSAGE_TYPE,
+        "frame warp model",
+    ),
+    (frame_warp::FRAME_WARP_TAGS_MESSAGE_TYPE, "frame warp tags"),
+    (
+        frame_warp::FRAME_WARP_MASK_MESSAGE_TYPE,
+        "frame warp HUD mask",
+    ),
+    (
+        transport_feedback::TRANSPORT_FEEDBACK_MESSAGE_TYPE,
+        "transport feedback",
+    ),
+    (
+        frame_warp::FRAME_WARP_V2_META_MESSAGE_TYPE,
+        "frame warp 2 meta",
+    ),
+    (
+        launch_curtain::LAUNCH_CURTAIN_STATE_MESSAGE_TYPE,
+        "launch curtain",
+    ),
+    (stream_dvr::DVR_STATE_MESSAGE_TYPE, "stream DVR"),
+    (quick_suspend::QUICK_SUSPEND_MESSAGE_TYPE, "quick suspend"),
+    (
+        party_audio::PARTY_AUDIO_CONTROL_MESSAGE_TYPE,
+        "couch party audio",
+    ),
     (0x5601, "DualSense haptics"),
+    (
+        ps_speaker_pcm::PS_SPEAKER_PCM_MESSAGE_TYPE,
+        "PlayStation controller speaker PCM",
+    ),
 ];
 
 /// Control message types held back for a message that may be needed later.
-pub const RESERVED_CONTROL_IDS: &[(u16, &str)] = &[(0x5542, "cursor position")];
+pub const RESERVED_CONTROL_IDS: &[(u16, &str)] = &[(0x554F, "Rubylight 7.0.x headroom")];
 
 /// Control message types other clients use; Rubylight defines nothing here.
 pub const OTHER_CLIENTS_CONTROL_IDS: RangeInclusive<u16> = 0x5506..=0x5510;
@@ -97,7 +137,10 @@ pub const ADOPTED_CONTROL_IDS: &[u16] = &[
 pub const HAPTICS_CAPABILITY: u16 = 0x8000;
 
 /// The first and last control message types Rubylight 3.0 defines.
-pub const RUBYLIGHT_3_CONTROL_IDS: RangeInclusive<u16> = 0x5539..=0x5542;
+pub const RUBYLIGHT_3_CONTROL_IDS: RangeInclusive<u16> = 0x5539..=0x5546;
+
+/// The first and last control message types Rubylight 7.0 defines (the last held back).
+pub const RUBYLIGHT_7_CONTROL_IDS: RangeInclusive<u16> = 0x5548..=0x554F;
 
 /// Input packet magics in use, with what they carry.
 pub const INPUT_MAGICS: &[(u32, &str)] = &[
@@ -124,10 +167,27 @@ pub const INPUT_MAGICS: &[(u32, &str)] = &[
         "Steam Controller attributes",
     ),
     (pen::PEN_BARREL_ROLL_MAGIC, "pen with barrel roll"),
+    (
+        ps_speaker_pcm::BINDING_MAGIC,
+        "touchpad contact (40 bytes) or speaker binding (20 bytes)",
+    ),
+    (0x5500_000A, "touchpad frame"),
+    (
+        controller_identity::CONTROLLER_IDENTITY_MAGIC,
+        "controller identity",
+    ),
 ];
 
-/// Input magics other clients use for touchpad packets.
-pub const RESERVED_INPUT_MAGICS: [u32; 2] = pen::RESERVED_MAGICS;
+/// Input magics that carry two packets, told apart by their exact total length (length field
+/// included) alone; a packet of any other length is neither.
+pub const LENGTH_SHARED_INPUT_MAGICS: &[(u32, usize, &str)] = &[
+    (ps_speaker_pcm::BINDING_MAGIC, 40, "touchpad contact"),
+    (
+        ps_speaker_pcm::BINDING_MAGIC,
+        ps_speaker_pcm::BINDING_BYTES,
+        "speaker binding",
+    ),
+];
 
 #[cfg(test)]
 mod tests {
@@ -174,7 +234,10 @@ mod tests {
     #[test]
     fn reserved_ids_stay_free() {
         for (reserved, _) in RESERVED_CONTROL_IDS {
-            assert!(RUBYLIGHT_3_CONTROL_IDS.contains(reserved));
+            assert!(
+                RUBYLIGHT_3_CONTROL_IDS.contains(reserved)
+                    || RUBYLIGHT_7_CONTROL_IDS.contains(reserved)
+            );
             assert!(
                 CONTROL_IDS.iter().all(|(id, _)| id != reserved),
                 "{reserved:#06x}"
@@ -185,7 +248,7 @@ mod tests {
                 .iter()
                 .map(|(id, _)| *id)
                 .collect::<Vec<_>>(),
-            [0x5542]
+            [0x554F]
         );
         let new: Vec<u16> = CONTROL_IDS
             .iter()
@@ -194,21 +257,53 @@ mod tests {
             .collect();
         assert_eq!(
             new,
-            [0x5539, 0x553A, 0x553B, 0x553C, 0x553D, 0x553E, 0x5540, 0x5541]
+            [
+                0x5539, 0x553A, 0x553B, 0x553C, 0x553D, 0x553E, 0x5540, 0x5541, 0x5542, 0x5543,
+                0x5544, 0x5545, 0x5546
+            ]
         );
     }
 
     #[test]
-    fn input_magics_are_unique() {
-        let mut magics: Vec<u32> = INPUT_MAGICS
+    fn rubylight_7_ids_stay_in_their_range() {
+        let mut new: Vec<u16> = CONTROL_IDS
             .iter()
-            .map(|(magic, _)| *magic)
-            .chain(RESERVED_INPUT_MAGICS)
+            .map(|(id, _)| *id)
+            .filter(|id| RUBYLIGHT_7_CONTROL_IDS.contains(id))
             .collect();
+        new.sort_unstable();
+        // One line per id, so items that add one merge cleanly.
+        let expected: &[u16] = &[
+            0x5548, // launch curtain
+            0x5549, // frame warp 2 meta
+            0x554A, // stream DVR
+            0x554B, // quick suspend
+            0x554C, // couch party audio
+        ];
+        assert_eq!(new, expected);
+    }
+
+    #[test]
+    fn input_magics_are_unique() {
+        let mut magics: Vec<u32> = INPUT_MAGICS.iter().map(|(magic, _)| *magic).collect();
         let count = magics.len();
         magics.sort_unstable();
         magics.dedup();
         assert_eq!(magics.len(), count, "an input magic is listed twice");
-        assert_eq!(RESERVED_INPUT_MAGICS, [0x5500_0009, 0x5500_000A]);
+    }
+
+    #[test]
+    fn a_shared_magic_has_one_packet_per_length() {
+        for (magic, len, meaning) in LENGTH_SHARED_INPUT_MAGICS {
+            assert!(
+                INPUT_MAGICS.iter().any(|(listed, _)| listed == magic),
+                "{magic:#x} {meaning}"
+            );
+            let same_length = LENGTH_SHARED_INPUT_MAGICS
+                .iter()
+                .filter(|(other, other_len, _)| other == magic && other_len == len)
+                .count();
+            assert_eq!(same_length, 1, "{magic:#x} {len} {meaning}");
+        }
     }
 }

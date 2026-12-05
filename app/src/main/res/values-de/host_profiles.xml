@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="host_profile_title">Stream-Einstellungen: %1$s</string>
     <string name="host_profile_status_global">Alle Werte folgen den Einstellungen für alle PCs.</string>
     <string name="host_profile_status_custom">Setzt alle Werte auf die Einstellungen für alle PCs zurück.</string>
     <string name="host_profile_explanation">Werte, die du hier setzt, gelten nur für diesen PC. Alles mit „Wie alle PCs“ folgt den Stream-Einstellungen, auch wenn du sie später änderst.</string>
-    <string name="host_profile_resolution">Auflösung (Breite × Höhe)</string>
     <string name="host_profile_width">Breite</string>
     <string name="host_profile_height">Höhe</string>
     <string name="host_profile_match_screen">Wie dieses Display</string>
@@ -12,11 +10,7 @@
     <string name="host_profile_refresh">Bildrate (FPS)</string>
     <string name="host_profile_bitrate">Bitrate (Mbit/s)</string>
     <string name="host_profile_scale">Render-Auflösung des PCs (%)</string>
-    <string name="host_profile_codec">Videocodec</string>
-    <string name="host_profile_virtual_display">Virtuelles Host-Display</string>
     <string name="host_profile_hdr">HDR</string>
-    <string name="host_profile_full_range">Voller Farbbereich</string>
-    <string name="host_profile_yuv444">YUV 4:4:4 bevorzugen</string>
     <string name="host_profile_save">Speichern</string>
     <string name="host_profile_reset">Alles wie bei allen PCs</string>
     <string name="host_profile_saved">Stream-Einstellungen für diesen PC gespeichert</string>

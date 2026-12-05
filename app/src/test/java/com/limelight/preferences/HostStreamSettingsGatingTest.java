@@ -87,12 +87,14 @@ public class HostStreamSettingsGatingTest {
     }
 
     @Test
-    public void rubylightGetsThePickerAndTheSwitchWithoutNotes() {
+    public void rubylightGetsThePickerWithVirtualDisplayAsAChoiceWithoutNotes() {
         withSettings("rubylight-pc", TestHosts.rubylight(), fragment -> {
             Preference display = fragment.findPreference("host_display");
             assertTrue(display.isEnabled());
             assertFalse(summary(display).contains(app.getString(R.string.host_feature_unknown)));
-            assertTrue(fragment.findPreference("virtual").isEnabled());
+            assertNull(fragment.findPreference("virtual"));
+            assertTrue(fragment.findPreference("scale").isEnabled());
+            assertTrue(summary(fragment.findPreference("scale")).contains(app.getString(R.string.summary_virtual_display_scale)));
             assertEquals(6, offeredCodecs(fragment));
         });
     }
@@ -113,6 +115,32 @@ public class HostStreamSettingsGatingTest {
             assertTrue(item, item.endsWith(" · " + app.getString(reason)));
             assertFalse(other, other.contains(app.getString(reason)));
         });
+    }
+
+    @Test
+    public void aPcThatTurnsVrrOffShowsThePacingItsStreamsUse() {
+        android.content.SharedPreferences main = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        com.limelight.binding.video.DisplayFrameRatePolicy.vrrOfferedOverride = true;
+        try {
+            PreferenceConfiguration.readPreferences(app);
+            main.edit().putBoolean(PreferenceConfiguration.VRR_PREF_STRING, true).putString("frame_pacing", "balanced")
+                    .putString("list_resolution", "1920x1080").putString("list_fps", "60")
+                    .putBoolean(PreferenceConfiguration.RESOLUTION_FOLLOWS_SCREEN_PREF_STRING, false).commit();
+            HostStreamProfile.deserialize("v2;res=3840x2160;refresh=12000;vrr=false").save(app, "vrr-off-pc");
+            withSettings("vrr-off-pc", TestHosts.rubylightWithDisplayScale(), fragment -> {
+                String pacing = summary(fragment.findPreference("pacing"));
+                assertTrue(pacing, pacing.contains(app.getString(R.string.pacing_balanced)));
+                assertFalse(pacing, pacing.contains(app.getString(R.string.layers_pacing_vrr)));
+                // The bitrate nobody chose is the one for this PC's size and frame rate.
+                String bitrate = summary(fragment.findPreference("bitrate"));
+                assertTrue(bitrate, bitrate.contains(HostStreamProfile.formatBitrateMbps(
+                        PreferenceConfiguration.getDefaultBitrate("3840x2160", "120")) + " Mbps"));
+            });
+        } finally {
+            com.limelight.binding.video.DisplayFrameRatePolicy.vrrOfferedOverride = null;
+            main.edit().clear().commit();
+            app.getSharedPreferences("HostStreamProfiles", android.content.Context.MODE_PRIVATE).edit().clear().commit();
+        }
     }
 
     @Test
@@ -146,7 +174,7 @@ public class HostStreamSettingsGatingTest {
     }
 
     @Test
-    public void olderRubylightExplainsWhyThePickerIsUnavailable() {
+    public void olderRubylightExplainsWhyThePickerIsUnavailableAndKeepsTheSwitch() {
         withSettings("old-rubylight-pc", TestHosts.fixture("butterpollo-serverinfo.xml"), fragment -> {
             Preference display = fragment.findPreference("host_display");
             assertFalse(display.isEnabled());
@@ -174,7 +202,9 @@ public class HostStreamSettingsGatingTest {
     public void aPcNeverReachedKeepsEveryRowWithANote() {
         withSettings("new-pc", null, fragment -> {
             String note = app.getString(R.string.host_feature_unknown);
-            for (String key : new String[] {"host_display", "virtual", "scale", "dpi"}) {
+            // Display arrangement may be taken, so it holds the virtual display switch.
+            assertNull(fragment.findPreference("virtual"));
+            for (String key : new String[] {"host_display", "scale", "dpi"}) {
                 Preference row = fragment.findPreference(key);
                 assertTrue(key, row.isEnabled());
                 assertTrue(key, summary(row).endsWith(note));
@@ -208,6 +238,75 @@ public class HostStreamSettingsGatingTest {
             assertTrue("the rows have focus", list.hasFocus());
         } finally {
             controller.pause().stop().destroy();
+        }
+    }
+
+    private static ActivityController<StreamSettings> openStreamSettings() {
+        ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).create();
+        controller.get().savedPcReader = Runnable::run;
+        return controller.start().postCreate(null).resume().visible();
+    }
+
+    @Test
+    public void globalRtxEnhancementsGateByPairedPcsAndInheritIntoPcSettings() {
+        android.content.SharedPreferences main = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        String uuid = "rtx-pc";
+        try {
+            // Without any paired PC advertising NvidiaEnhancements, global Video hides both rows.
+            try (ActivityController<StreamSettings> controller = openStreamSettings()) {
+                StreamSettings screen = controller.get();
+                SettingsStructureTest.settle(screen);
+                StreamSettings.SettingsFragment video = SettingsStructureTest.open(screen, "video");
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertFalse(screen.anyRtxHdrPc);
+                assertFalse(screen.anyRtxVideoPc);
+                assertNull(video.getPreferenceScreen().findPreference(PreferenceConfiguration.RTX_HDR_PREF_STRING));
+                assertNull(video.getPreferenceScreen().findPreference(PreferenceConfiguration.RTX_VIDEO_PREF_STRING));
+            }
+
+            // Once a saved PC advertises RTX HDR + RTX Video, both appear globally, read into PreferenceConfiguration,
+            // and per-PC settings inherit the global choice when left unset.
+            com.limelight.nvstream.http.ComputerDetails pc = new com.limelight.nvstream.http.ComputerDetails();
+            pc.uuid = uuid;
+            pc.name = "RTX PC";
+            com.limelight.computers.ComputerDatabaseManager db = new com.limelight.computers.ComputerDatabaseManager(app);
+            try {
+                assertTrue(db.updateComputer(pc));
+            } finally {
+                db.close();
+            }
+            HostCapabilities rtx = TestHosts.caps(TestHosts.serverInfo("rubylight-serverinfo.xml")
+                    .replace("</root>", "<NvidiaEnhancements>3</NvidiaEnhancements></root>"));
+            HostCapabilityCache.save(app, uuid, rtx);
+            main.edit()
+                    .putString(PreferenceConfiguration.RTX_HDR_PREF_STRING, "on")
+                    .putString(PreferenceConfiguration.RTX_VIDEO_PREF_STRING, "off")
+                    .commit();
+
+            PreferenceConfiguration cfg = PreferenceConfiguration.readPreferences(app);
+            assertEquals(Boolean.TRUE, cfg.rtxHdr);
+            assertEquals(Boolean.FALSE, cfg.rtxVideo);
+
+            try (ActivityController<StreamSettings> controller = openStreamSettings()) {
+                StreamSettings screen = controller.get();
+                SettingsStructureTest.settle(screen);
+                StreamSettings.SettingsFragment video = SettingsStructureTest.open(screen, "video");
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertTrue(screen.anyRtxHdrPc);
+                assertTrue(screen.anyRtxVideoPc);
+                assertNotNull(video.getPreferenceScreen().findPreference(PreferenceConfiguration.RTX_HDR_PREF_STRING));
+                assertNotNull(video.getPreferenceScreen().findPreference(PreferenceConfiguration.RTX_VIDEO_PREF_STRING));
+            }
+
+            withSettings(uuid, rtx, fragment -> {
+                assertTrue(summary(fragment.findPreference("rtx_hdr")).contains(
+                        app.getString(R.string.host_profile_follows, app.getString(R.string.host_profile_on))));
+                assertTrue(summary(fragment.findPreference("rtx_video")).contains(
+                        app.getString(R.string.host_profile_follows, app.getString(R.string.host_profile_off))));
+            });
+        } finally {
+            main.edit().clear().commit();
+            HostCapabilityCache.forget(app, uuid);
         }
     }
 }

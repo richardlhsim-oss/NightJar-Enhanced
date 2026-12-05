@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">Сообщить о проблеме</string>
-    <string name="report_problem_summary">Отправить отчёт без личных данных</string>
+    <string name="report_problem_summary">Поделиться диагностическим отчётом без личных данных.</string>
     <string name="report_problem_details">Отправьте отчёт без личных данных.\nВы сами выбираете, куда его отправить.</string>
     <string name="report_problem_share">Отправить отчёт</string>
     <string name="report_problem_failed">Не удалось отправить отчёт.\nПроверьте хранилище и установите приложение для обмена файлами.</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">Не сейчас</string>
     <string name="stream_restore_help">Трансляция прервана.\nОткройте список приложений ПК, чтобы продолжить.</string>
     <string name="stream_presets">Пресеты</string>
-    <string name="stream_presets_help">«Нативный» транслирует в разрешении и с частотой обновления этого экрана со всеми настройками задержки.\n«Экономия заряда» сохраняет это разрешение при 30 FPS.\nПрофили ПК по-прежнему имеют приоритет.</string>
-    <string name="summary_frame_pacing">Баланс между отзывчивостью и плавностью, когда VRR выключен.</string>
-    <string name="summary_language">Выберите язык приложения.</string>
-    <string name="overlay_mode_help">«Выкл.» скрывает оверлей. «Компактный» показывает одну строку: отрисованный FPS, время отклика сети (RTT) и потери кадров, за точкой, которая становится жёлтой или красной при проблемах с трансляцией. «Статистика» показывает измерения трансляции в реальном времени. «Отладка» добавляет перцентили таймингов и диагностику декодера; прокрутите, чтобы увидеть все данные. Это можно изменить и в меню трансляции.</string>
+    <string name="stream_presets_help">Нативный: разрешение и частота обновления экрана с минимальной задержкой.\nПлавный ТВ: разрешение и частота обновления экрана с максимально плавным темпом кадров.\nWi-Fi / В дороге: 2/3 разрешения при 60 FPS для слабой сети.\nЭкономия заряда: 2/3 разрешения при 30 FPS.\nИндивидуальные настройки ПК по-прежнему имеют приоритет.</string>
+    <string name="summary_frame_pacing">Минимальная задержка показывает кадры сразу. Сбалансированно и Максимально плавно ждут обновления экрана ради стабильного движения при чуть большей задержке.</string>
+    <string name="summary_language">Язык интерфейса меню Nightjar.</string>
+    <string name="overlay_mode_help">«Выкл.» скрывает оверлей. «Компактный» показывает одну строку: отрисованный FPS, время отклика сети (RTT) и потери кадров, за точкой, которая становится жёлтой или красной при проблемах с трансляцией. «Микро» показывает те же три значения без подписей и мелким шрифтом — для оверлея, который всегда включён. «Статистика» показывает измерения трансляции в реальном времени. «Отладка» добавляет перцентили таймингов и диагностику декодера; прокрутите, чтобы увидеть все данные. Это можно изменить и в Центре управления.</string>
     <string name="overlay_statistics">Статистика</string>
     <string name="overlay_debug">Отладка</string>
     <string name="overlay_copy">Копировать статистику</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Пинг %1$s · Джиттер %2$s · Потери %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">Скорость не измерена: ошибка теста</string>
-    <string name="pair_connection_fix">Используйте ту же сеть и запустите хост.\nПроверьте брандмауэр и повторите попытку.</string>
+    <string name="pair_connection_fix">Используйте ту же сеть и запустите на ПК приложение для трансляции.\nПроверьте брандмауэр ПК и повторите попытку.</string>
     <string name="pair_try_again">Повторить</string>
     <string name="discovery_add">Добавить ПК вручную</string>
     <string name="discovery_help">Помощь с сопряжением</string>
     <string name="wol_help_title">Настройка Wake-on-LAN</string>
-    <string name="summary_wol_help">Узнайте, как разбудить спящий ПК из приложения.</string>
-    <string name="wol_help_text">1. Выполните сопряжение, пока ПК включён.\n2. Включите Wake-on-LAN на ПК.\n3. Подключитесь к локальной сети и выберите «Разбудить ПК».</string>
+    <string name="wol_help_text">Пробуждает спящий ПК с этого устройства. ПК нужны включённый Wake-on-LAN и проводное подключение к сети, а это устройство должно хотя бы раз подключиться к нему, пока он не спал.</string>
+    <string name="connection_test_cant_connect">Не удаётся подключиться к этому ПК</string>
+    <string name="connection_test_cant_connect_step">Убедитесь, что ПК включён и находится в этой сети, затем повторите попытку.</string>
+    <string name="connection_test_stutters">Трансляция будет дёргаться</string>
+    <string name="connection_test_step_loss">Сеть теряет данные. Подключите это устройство или ПК кабелем или подойдите ближе к роутеру.</string>
+    <string name="connection_test_step_jitter">Задержка постоянно меняется. Подключитесь кабелем или приостановите другие загрузки в этой сети.</string>
+    <string name="connection_test_step_speed">Соединение медленнее, чем нужно для трансляции. Снизьте битрейт в «Настройках».</string>
+    <string name="connection_test_good">Подходит для трансляции</string>
 </resources>

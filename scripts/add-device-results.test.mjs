@@ -209,3 +209,70 @@ test('--replace and --docs update the table data and the docs together', t => {
   assert.equal(readFileSync(join(root, 'devices.md'), 'utf8'), docs);
   assert.equal(JSON.parse(readFileSync(join(root, 'table.json'), 'utf8')).entries[0].added, '2026-10-15');
 });
+
+test('Linux and Windows desktop exports pass with null build/sdk and preserve os, arch, gpu and backend', () => {
+  const linux = {
+    format: 'nightjar-device-results',
+    version: 1,
+    app: { name: 'Nightjar', version: '7.1.2', build: null },
+    device: {
+      manufacturer: null, model: null, codename: null,
+      socManufacturer: null, socModel: null, hardware: null, board: null,
+      android: null, sdk: null, gpu: null,
+      os: 'linux', arch: 'x86_64'
+    },
+    decoderBenchmark: {
+      measured: true,
+      clip: '1920x1080@60',
+      results: [
+        { codec: 'H.264', mime: 'video/avc', decoder: 'h264 vaapi', backend: 'VAAPI', medianDecodeMs: 1.888, featureLowLatency: null, vendorLowLatencyKeys: null },
+        { codec: 'HEVC', mime: 'video/hevc', decoder: 'hevc_vaapi', backend: 'VAAPI', medianDecodeMs: 1.573, featureLowLatency: null, vendorLowLatencyKeys: null },
+        { codec: 'AV1', mime: 'video/av01', decoder: 'av1_v4l2m2m', backend: 'V4L2 M2M', medianDecodeMs: 1.912, featureLowLatency: null, vendorLowLatencyKeys: null }
+      ]
+    },
+    latencyTest: {
+      panelHz: 60.0,
+      audioSampleRate: null,
+      audioFramesPerBuffer: null,
+      frameIntervalMs: { samples: 469, mean: 21.287, p95: 33.337, p99: 33.34 },
+      frameCallbackDelayMs: { samples: 470, mean: 1.9, p95: 9.125, p99: 13.157 },
+      inputDispatchAgeMs: { samples: 2048, mean: 3.403, p95: 14.892, p99: 16.235 },
+      timerWakeupDelayMs: { samples: 99, mean: 0.148, p95: 0.237, p99: 0.34 }
+    }
+  };
+  const checked = validateResults(linux);
+  assert.deepEqual(checked.errors, []);
+  assert.deepEqual(checked.dropped, []);
+  assert.equal(checked.results.app.build, null);
+  assert.equal(checked.results.device.sdk, null);
+  assert.equal(checked.results.device.os, 'linux');
+  assert.equal(checked.results.device.arch, 'x86_64');
+  assert.equal(checked.results.decoderBenchmark.results[0].decoder, 'h264_vaapi');
+  assert.equal(checked.results.decoderBenchmark.results[0].backend, 'VAAPI');
+  assert.equal(checked.results.decoderBenchmark.results[2].backend, 'V4L2 M2M');
+
+  const windows = structuredClone(linux);
+  windows.device.os = 'windows';
+  windows.device.gpu = 'AMD Radeon RX 7900 XT';
+  windows.decoderBenchmark.results = [
+    { codec: 'H.264', mime: 'video/avc', decoder: 'h264_d3d11va', backend: 'D3D11VA', medianDecodeMs: 1.18, featureLowLatency: null, vendorLowLatencyKeys: null }
+  ];
+  const winChecked = validateResults(windows);
+  assert.deepEqual(winChecked.errors, []);
+  assert.deepEqual(winChecked.dropped, []);
+  assert.equal(winChecked.results.device.gpu, 'AMD Radeon RX 7900 XT');
+  assert.equal(winChecked.results.device.os, 'windows');
+  assert.equal(winChecked.results.decoderBenchmark.results[0].backend, 'D3D11VA');
+
+  // Android reports still require build and sdk, and arbitrary spaces in decoder names stay rejected.
+  const androidMissing = parsed();
+  androidMissing.app.build = null;
+  androidMissing.device.sdk = null;
+  const androidErrors = validateResults(androidMissing).errors;
+  assert.ok(androidErrors.some(error => error.startsWith('app.build:')));
+  assert.ok(androidErrors.some(error => error.startsWith('device.sdk:')));
+
+  const badDesktopDecoder = structuredClone(linux);
+  badDesktopDecoder.decoderBenchmark.results[0].decoder = 'h264 arbitrary words';
+  assert.ok(validateResults(badDesktopDecoder).errors.some(error => error.startsWith('decoderBenchmark.results[0].decoder:')));
+});

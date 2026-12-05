@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit;
 final class TileBackdrops {
     /** What the cover is cut to. */
     enum Cut {
-        /** The monitor's face: the design's crop, a little below the cover's middle. */
+        /** The monitor's face: the design's crop, centred vertically on the cover. */
         SCREEN(480, 480 * .62f),
         /** The whole cover. */
         COVER(320, 480);
@@ -45,8 +45,8 @@ final class TileBackdrops {
         }
     }
 
-    /** How far down the cover the face's crop stands: 0 the top, 1 the foot. */
-    private static final float FACE_CROP_Y = .58f;
+    /** How far down the cover the face's crop stands: 0 the top, 0.5 the middle, 1 the foot. */
+    static final float FACE_CROP_Y = .50f;
     private static final Executor WORKER = worker();
     /** A few PCs, under a megabyte each. */
     private static final LruCache<String, Bitmap> CACHE = new LruCache<>(8);
@@ -115,6 +115,12 @@ final class TileBackdrops {
         });
     }
 
+    /** The running game's cover was not on disk when a row last looked; a later bind looks again. */
+    boolean missed(String hostUuid, NvApp running) {
+        return missing.containsKey(key(hostUuid, running, Cut.SCREEN))
+                || missing.containsKey(key(hostUuid, running, Cut.COVER));
+    }
+
     private static void cover(ImageView view, String key, Bitmap tile) {
         view.setTag(R.id.grid_backdrop, key);
         view.setImageBitmap(tile);
@@ -134,7 +140,7 @@ final class TileBackdrops {
         return cut == Cut.SCREEN ? cropToFace(cover) : cover;
     }
 
-    /** The largest part of the cover with the face's shape, centred across and a little below the middle down. */
+    /** The largest part of the cover with the face's shape, centred across and vertically down. */
     static Bitmap cropToFace(Bitmap cover) {
         float aspect = Cut.SCREEN.width / Cut.SCREEN.height;
         int w = cover.getWidth();

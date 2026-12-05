@@ -1,7 +1,5 @@
 package com.limelight;
 
-import java.io.IOException;
-import java.util.logging.FileHandler;
 import java.util.logging.Logger;
 
 public class LimeLog {
@@ -21,10 +19,6 @@ public class LimeLog {
     public static void severe(String msg) {
         REPORT_LOG.add("SEVERE", msg);
         LOGGER.severe(msg);
-    }
-    
-    public static void setFileHandler(String fileName) throws IOException {
-        LOGGER.addHandler(new FileHandler(fileName));
     }
 
     public static String getRedactedLog() {

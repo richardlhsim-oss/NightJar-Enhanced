@@ -24,6 +24,9 @@ public final class DemoConsoleHome extends ConsoleHomeActivity {
         return DemoConsole.repository(this);
     }
 
+    /** The demo is for looking at screens: no update offer over them, and nothing asked of the network. */
+    @Override protected void checkForUpdates() { }
+
     private boolean optionsOpened;
     private DemoFocusLatency focusLatency;
 
@@ -35,7 +38,7 @@ public final class DemoConsoleHome extends ConsoleHomeActivity {
     @Override protected void onStart() {
         super.onStart();
         // "--ez focusLatency true": scripts/home-speed.py reads D-pad press to moved-focus frame from logcat.
-        if (focusLatency == null && DemoFocusLatency.wanted && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+        if (focusLatency == null && DemoFocusLatency.wanted) {
             focusLatency = new DemoFocusLatency(this);
         }
     }
@@ -77,6 +80,13 @@ public final class DemoConsoleHome extends ConsoleHomeActivity {
     }
 
     @Override protected void onResume() {
+        // "--ez setupcard true": the card the first pairing leaves on Home, for the first PC. Once: closed, it stays closed.
+        // The card speaks for Recommended's Auto, which a new install is on and the demo's settings are not.
+        if (getIntent().getBooleanExtra("setupcard", false)) {
+            getIntent().removeExtra("setupcard");
+            com.limelight.preferences.SimpleProfile.applyRecommended(this);
+            com.limelight.console.SetupCard.show(this, DemoFixtures.PC_UUID);
+        }
         if (getIntent().getBooleanExtra("pairwait", false)) {
             com.limelight.nvstream.http.ComputerDetails pc = new com.limelight.nvstream.http.ComputerDetails();
             pc.name = "Living-room PC";

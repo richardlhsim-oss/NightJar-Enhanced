@@ -57,8 +57,7 @@ public final class DecoderBenchmark {
     public static void runIfNeeded(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || running) return;
         Context app = context.getApplicationContext();
-        int hevcLowLatencyMode = hevcLowLatencyMode(app);
-        String benchmarkKey = key(hevcLowLatencyMode);
+        String benchmarkKey = key();
         String glRenderer = GlPreferences.readPreferences(app).glRenderer;
         // Decoder lists depend on the GPU; Game records it on the first stream.
         if (glRenderer == null || glRenderer.isEmpty() || prefs(app).getString("key", "").equals(benchmarkKey)) return;
@@ -70,7 +69,7 @@ public final class DecoderBenchmark {
                 for (int i = 0; i < MIMES.length; i++) {
                     MediaCodecInfo decoder = MediaCodecHelper.findProbableSafeDecoder(MIMES[i], -1);
                     if (decoder == null) continue;
-                    long us = measure(app, decoder, MIMES[i], CLIPS[i], hevcLowLatencyMode);
+                    long us = measure(app, decoder, MIMES[i], CLIPS[i]);
                     LimeLog.info("Decoder benchmark " + decoder.getName() + ": " + (us > 0 ? us + " us/frame" : "failed"));
                     if (us > 0) {
                         editor.putLong(decoder.getName() + "|" + MIMES[i], us);
@@ -80,11 +79,10 @@ public final class DecoderBenchmark {
                         List<String> params = MediaCodecHelper.getIntegerVendorParameters(decoder.getName());
                         if (params != null) {
                             editor.putString(VENDOR_KEYS_PREFIX + suffix,
-                                    String.join(",", VendorLowLatencyKeys.forSupported(params).keySet()));
+                                    String.join(",", VendorLowLatencyKeys.forSupported(decoder.getName(), params).keySet()));
                         }
                     }
                 }
-                // Keep the key for the options actually measured if the user changes them mid-run.
                 editor.putString("key", benchmarkKey).apply();
             } catch (Exception e) {
                 LimeLog.warning("Decoder benchmark failed: " + e);
@@ -100,7 +98,7 @@ public final class DecoderBenchmark {
     public static long result(Context context, MediaCodecInfo decoder, String mime) {
         if (decoder == null) return 0;
         SharedPreferences prefs = prefs(context);
-        if (!prefs.getString("key", "").equals(key(hevcLowLatencyMode(context)))) return 0;
+        if (!prefs.getString("key", "").equals(key())) return 0;
         return prefs.getLong(decoder.getName() + "|" + mime, 0);
     }
 
@@ -124,7 +122,7 @@ public final class DecoderBenchmark {
     /** "H.264 2.1 ms · HEVC 2.4 ms · AV1 4.0 ms", or null before the first measurement. */
     public static String summary(Context context) {
         SharedPreferences prefs = prefs(context);
-        if (!prefs.getString("key", "").equals(key(hevcLowLatencyMode(context)))) return null;
+        if (!prefs.getString("key", "").equals(key())) return null;
         List<String> parts = new ArrayList<>();
         for (String entry : prefs.getAll().keySet()) {
             for (int i = 0; i < MIMES.length; i++) {
@@ -143,7 +141,7 @@ public final class DecoderBenchmark {
         results.clipWidth = CLIP_WIDTH;
         results.clipHeight = CLIP_HEIGHT;
         results.clipFps = CLIP_FPS;
-        results.decoderBenchmarkMeasured = prefs.getString("key", "").equals(key(hevcLowLatencyMode(context)));
+        results.decoderBenchmarkMeasured = prefs.getString("key", "").equals(key());
         if (results.decoderBenchmarkMeasured) results.decoders.addAll(decoders(prefs.getAll()));
     }
 
@@ -182,21 +180,13 @@ public final class DecoderBenchmark {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    private static int hevcLowLatencyMode(Context context) {
-        return PreferenceConfiguration.readHevcLowLatencyMode(PreferenceManager.getDefaultSharedPreferences(context));
-    }
-
-    // Auto and Off keep the key they had before On existed, so earlier measurements stay valid.
-    private static String key(int hevcLowLatencyMode) {
-        return Build.FINGERPRINT + "|" + BuildConfig.VERSION_CODE + "|hevc-low-latency-off=" +
-                (hevcLowLatencyMode == PreferenceConfiguration.HEVC_LOW_LATENCY_OFF) +
-                (hevcLowLatencyMode == PreferenceConfiguration.HEVC_LOW_LATENCY_ON ? "|hevc-low-latency-on" : "");
+    private static String key() {
+        return Build.FINGERPRINT + "|" + BuildConfig.VERSION_CODE + "|hevc-low-latency-off=false";
     }
 
     // Feeds one frame at a time and waits for it, as a low-latency stream does.
     @TargetApi(Build.VERSION_CODES.Q)
-    private static long measure(Context context, MediaCodecInfo decoder, String mime, String clip,
-                                int hevcLowLatencyMode) {
+    private static long measure(Context context, MediaCodecInfo decoder, String mime, String clip) {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec codec = null;
         SurfaceTexture texture = null;
@@ -218,7 +208,8 @@ public final class DecoderBenchmark {
             }
             if (frames.isEmpty()) return 0;
 
-            MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder, 0, true, true, true, hevcLowLatencyMode, false);
+            MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder, 0, true, true, true,
+                    PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO, false);
             texture = new SurfaceTexture(false);
             texture.setDefaultBufferSize(format.getInteger(MediaFormat.KEY_WIDTH), format.getInteger(MediaFormat.KEY_HEIGHT));
             surface = new Surface(texture);

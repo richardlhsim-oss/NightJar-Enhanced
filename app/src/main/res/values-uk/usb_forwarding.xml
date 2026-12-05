@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Переспрямовувати USB-пристрої</string>
-    <string name="summary_usb_forwarding">Додає USB-пристрої до меню стриму: пристрій, підключений до цього, наприклад графічний планшет або ключ безпеки, працює тоді на ПК. Потрібен ПК, який пропонує переспрямування USB.</string>
+    <string name="title_usb_forwarding">Переадресація USB</string>
+    <string name="summary_usb_forwarding">Передавайте під’єднані USB-пристрої (наприклад, графічні планшети чи ключі безпеки) на ПК із Центру керування. Потрібна підтримка ПК.</string>
     <string name="stream_usb_devices">USB-пристрої</string>
     <string name="usb_forwarding_pick_title">Переспрямувати USB-пристрій</string>
+    <string name="usb_forwarding_auto_button">Автоматично</string>
+    <string name="usb_forwarding_auto_title">Передавати щоразу після підключення</string>
     <string name="usb_forwarding_none">Немає USB-пристроїв для переспрямування. Хаби й контролери, якими цей застосунок керує сам, не показуються.</string>
     <string name="usb_forwarding_detach">Від’єднати %1$s</string>
     <string name="usb_forwarding_asking">Запит до ПК на під’єднання %1$s…</string>

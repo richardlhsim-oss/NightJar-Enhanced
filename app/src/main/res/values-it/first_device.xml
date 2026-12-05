@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="report_problem">Segnala un problema</string>
-    <string name="report_problem_summary">Condividi un report senza dati personali</string>
+    <string name="report_problem_summary">Condivide un rapporto diagnostico senza dati personali.</string>
     <string name="report_problem_details">Condividi un report senza dati personali.\nScegli tu dove inviarlo.</string>
     <string name="report_problem_share">Condividi report</string>
     <string name="report_problem_failed">Impossibile condividere il report.\nControlla lo spazio di archiviazione e installa un’app di condivisione file.</string>
@@ -11,10 +11,10 @@
     <string name="crash_report_not_now">Non ora</string>
     <string name="stream_restore_help">Stream interrotto.\nApri l’elenco delle app del PC per riprendere.</string>
     <string name="stream_presets">Preset</string>
-    <string name="stream_presets_help">Nativo trasmette alla risoluzione e alla frequenza di aggiornamento di questo schermo con tutte le impostazioni di latenza attive.\nRisparmio batteria mantiene quella risoluzione a 30 fps.\nI profili dei PC hanno comunque la priorità.</string>
-    <string name="summary_frame_pacing">Bilancia tempo di risposta e fluidità quando il VRR è disattivato.</string>
-    <string name="summary_language">Scegli la lingua usata dall’app.</string>
-    <string name="overlay_mode_help">Disattivato nasconde l’overlay. Compatto mostra una riga: FPS renderizzati, tempo di andata e ritorno di rete (RTT) e perdita di frame, accanto a un punto che diventa ambra o rosso quando lo stream è in difficoltà. Statistiche mostra le misurazioni dello stream in tempo reale. Debug aggiunge percentili di temporizzazione e diagnostica del decoder; scorri per vedere tutti i dettagli. Puoi cambiarla anche dal menu dello stream.</string>
+    <string name="stream_presets_help">Nativo: risoluzione e frequenza di aggiornamento dello schermo con valori a bassa latenza.\nTV fluida: risoluzione e frequenza di aggiornamento sincronizzate per la massima fluidità.\nWi-Fi / Fuori casa: 2/3 della risoluzione a 60 FPS per reti più deboli.\nRisparmio batteria: 2/3 della risoluzione a 30 FPS.\nLe impostazioni per PC mantengono la priorità.</string>
+    <string name="summary_frame_pacing">Latenza minima mostra subito i fotogrammi. Bilanciato e Il più fluido attendono il refresh dello schermo per un movimento più regolare con latenza leggermente maggiore.</string>
+    <string name="summary_language">Lingua dei menu di Nightjar.</string>
+    <string name="overlay_mode_help">Disattivato nasconde l’overlay. Compatto mostra una riga: FPS renderizzati, tempo di andata e ritorno di rete (RTT) e perdita di frame, accanto a un punto che diventa ambra o rosso quando lo stream è in difficoltà. Micro mostra gli stessi tre valori senza etichette, con testo più piccolo, per un overlay sempre visibile. Statistiche mostra le misurazioni dello stream in tempo reale. Debug aggiunge percentili di temporizzazione e diagnostica del decoder; scorri per vedere tutti i dettagli. Puoi cambiarla anche dal Centro di controllo.</string>
     <string name="overlay_statistics">Statistiche</string>
     <string name="overlay_debug">Debug</string>
     <string name="overlay_copy">Copia statistiche</string>
@@ -53,11 +53,17 @@
     <string name="connection_test_stats">Ping %1$s · Jitter %2$s · Perdita %3$s</string>
     <string name="connection_test_unavailable">–</string>
     <string name="connection_test_failed">Velocità non misurata: il test non è riuscito</string>
-    <string name="pair_connection_fix">Usa la stessa rete e avvia l’host.\nControlla il firewall, poi riprova.</string>
+    <string name="pair_connection_fix">Usa la stessa rete e avvia l’app di streaming del PC.\nControlla il firewall, poi riprova.</string>
     <string name="pair_try_again">Riprova</string>
     <string name="discovery_add">Aggiungi un PC manualmente</string>
     <string name="discovery_help">Aiuto accoppiamento</string>
     <string name="wol_help_title">Configura Wake-on-LAN</string>
-    <string name="summary_wol_help">Scopri come riattivare dall’app un PC in sospensione.</string>
-    <string name="wol_help_text">1. Accoppia mentre il PC è acceso.\n2. Attiva Wake-on-LAN sul PC.\n3. Usa la LAN, poi scegli Riattiva PC.</string>
+    <string name="wol_help_text">Riattiva un PC in sospensione da questo dispositivo. Il PC deve avere Wake-on-LAN attivo e una connessione di rete cablata, e questo dispositivo deve essersi connesso a esso una volta mentre era acceso.</string>
+    <string name="connection_test_cant_connect">Impossibile connettersi a questo PC</string>
+    <string name="connection_test_cant_connect_step">Verifica che il PC sia acceso e su questa rete, poi riprova.</string>
+    <string name="connection_test_stutters">Lo stream andrà a scatti</string>
+    <string name="connection_test_step_loss">La rete perde dati. Collega questo dispositivo o il PC via cavo, oppure avvicinati al router.</string>
+    <string name="connection_test_step_jitter">Il ritardo cambia di continuo. Collegati via cavo o metti in pausa gli altri download su questa rete.</string>
+    <string name="connection_test_step_speed">La connessione è più lenta di quanto serve allo stream. Abbassa il bitrate nelle Impostazioni.</string>
+    <string name="connection_test_good">Adatta allo streaming</string>
 </resources>

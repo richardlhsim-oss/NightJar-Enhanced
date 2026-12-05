@@ -1,191 +1,24 @@
-//! File transfer under the native API (`/api/native/v1/files`): list the host's transfer folder,
-//! upload into it and download from it. Same pinned HTTPS and client certificate as the rest of
-//! the native API; gate the calls on `Feature::FileUpload` and `Feature::FileDownload`.
-//!
-//! Bodies stream: no call holds a whole file. Every refusal the host documents becomes
-//! [`FileError::Refused`], by HTTP status and error code together; anything else is an
-//! [`Error`], never a quiet success.
+//! File transfer under the native API (`/api/native/v1/files`): HostClient calls.
+//! Wire DTOs live in `nightjar_policy::http`.
 
+pub use nightjar_policy::http::{
+    FileError, FileList, FileRefusal, RemoteFile, TransferCancel, Uploaded,
+};
 use super::native::error_of;
 use super::native_api::PREFIX;
 use super::transport::{self, encode_query, Request, Timeouts, Upload};
 use super::{Error, HostClient, LONG_CONNECT_TIMEOUT, READ_TIMEOUT};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::io::{ErrorKind, Read, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 const LIST_PATH: &str = "files";
 const CONTENT_PATH: &str = "files/content";
-/// A folder of a few thousand files is well under this.
 pub(super) const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
-/// An upload's answer, or a refusal.
 pub(super) const MAX_JSON_BYTES: usize = 1024 * 1024;
-/// The host gives up on a transfer idle for 30 s. The client waits a little longer, in either
-/// direction, so that the host's answer comes first.
 pub(super) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(35);
 
-/// Cancels one upload or download from another thread, at once, even while it waits on the
-/// host: the transfer's socket is shut down. One per transfer, cheap to share as an `Arc`; it
-/// leaves the client's other requests alone, unlike `HostClient::cancel_pending_requests`.
-#[derive(Default)]
-pub struct TransferCancel(pub(super) transport::Cancel);
-
-impl TransferCancel {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The transfer fails with `Error::Cancelled`, and so does any transfer started with this
-    /// handle later.
-    pub fn cancel(&self) {
-        self.0.cancel();
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
-    }
-}
-
-/// One file in the host's transfer folder.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct RemoteFile {
-    pub name: String,
-    pub size: u64,
-    pub modified_unix_ms: u64,
-}
-
-/// The host's transfer folder.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct FileList {
-    /// Where the files land on the host, for display.
-    pub folder: String,
-    pub free_bytes: u64,
-    /// The largest upload the host takes.
-    pub max_file_bytes: u64,
-    pub files: Vec<RemoteFile>,
-}
-
-/// A finished upload: the name the host stored it under, which gains " (n)" when the name was
-/// taken, and its size.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Uploaded {
-    pub name: String,
-    pub size: u64,
-}
-
-/// A refusal the host documents, by HTTP status and error code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FileRefusal {
-    /// 403 `forbidden`: this device lacks the permission.
-    Forbidden,
-    /// 403 `file_transfer_disabled`: file transfer is off on the host.
-    FileTransferDisabled,
-    /// 400 `invalid_name`.
-    InvalidName,
-    /// 400 `incomplete_upload`: the body ended before its Content-Length.
-    IncompleteUpload,
-    /// 411 `length_required`.
-    LengthRequired,
-    /// 413 `too_large`: over `max_file_bytes`.
-    TooLarge,
-    /// 507 `insufficient_storage`.
-    InsufficientStorage,
-    /// 409 `no_console_user`: nobody is signed in on the host.
-    NoConsoleUser,
-    /// 409 `transfer_busy`: another upload from this device is running.
-    TransferBusy,
-    /// 404 `not_found`: no such file.
-    NotFound,
-    /// 403 `folders_disabled`: the host shares no folders.
-    FoldersDisabled,
-    /// 403 `folder_unreadable`: Windows denies the host's signed-in user reading the shared
-    /// folder, or a folder or file in it.
-    FolderUnreadable,
-}
-
-impl FileRefusal {
-    const ALL: [(u16, &'static str, FileRefusal); 12] = [
-        (403, "forbidden", FileRefusal::Forbidden),
-        (
-            403,
-            "file_transfer_disabled",
-            FileRefusal::FileTransferDisabled,
-        ),
-        (400, "invalid_name", FileRefusal::InvalidName),
-        (400, "incomplete_upload", FileRefusal::IncompleteUpload),
-        (411, "length_required", FileRefusal::LengthRequired),
-        (413, "too_large", FileRefusal::TooLarge),
-        (
-            507,
-            "insufficient_storage",
-            FileRefusal::InsufficientStorage,
-        ),
-        (409, "no_console_user", FileRefusal::NoConsoleUser),
-        (409, "transfer_busy", FileRefusal::TransferBusy),
-        (404, "not_found", FileRefusal::NotFound),
-        (403, "folders_disabled", FileRefusal::FoldersDisabled),
-        (403, "folder_unreadable", FileRefusal::FolderUnreadable),
-    ];
-
-    fn from_answer(status: u16, code: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .find(|(s, c, _)| *s == status && *c == code)
-            .map(|(_, _, refusal)| *refusal)
-    }
-
-    /// The host's error code.
-    pub fn code(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, _, refusal)| *refusal == self)
-            .map_or("", |(_, code, _)| code)
-    }
-}
-
-/// Why a file call gave no success.
-#[derive(Debug)]
-pub enum FileError {
-    /// The host answered with a documented refusal.
-    Refused {
-        refusal: FileRefusal,
-        status: u16,
-        message: String,
-    },
-    /// Reading the file to upload, or writing the download, failed on this device.
-    Local(std::io::Error),
-    Host(Error),
-}
-
-impl std::fmt::Display for FileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FileError::Refused {
-                status, message, ..
-            } => write!(f, "host error {status}: {message}"),
-            FileError::Local(e) => write!(f, "local file: {e}"),
-            FileError::Host(e) => e.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for FileError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            FileError::Local(e) => Some(e),
-            FileError::Host(e) => Some(e),
-            FileError::Refused { .. } => None,
-        }
-    }
-}
-
-impl From<Error> for FileError {
-    fn from(e: Error) -> Self {
-        FileError::Host(e)
-    }
-}
-
-/// The error body with the code as the host sent it: the pinned `ErrorCode` has no file codes.
 #[derive(Deserialize)]
 struct ErrorBody {
     error: RawError,
@@ -200,14 +33,14 @@ struct RawError {
 
 /// A non-2xx answer: a documented refusal, or the native API's error for anything else.
 fn refusal(response: transport::Response, path: &str) -> FileError {
-    if let Ok(ErrorBody { error }) = serde_json::from_slice(&response.body) {
-        if let Some(refusal) = FileRefusal::from_answer(response.status, &error.code) {
-            return FileError::Refused {
-                refusal,
-                status: response.status,
-                message: error.message,
-            };
-        }
+    if let Ok(ErrorBody { error }) = serde_json::from_slice(&response.body)
+        && let Some(refusal) = nightjar_policy::http::FileRefusal::from_answer(response.status, &error.code)
+    {
+        return FileError::Refused {
+            refusal,
+            status: response.status,
+            message: error.message,
+        };
     }
     FileError::Host(error_of(response, path))
 }
@@ -360,7 +193,11 @@ impl HostClient {
             content_type: "application/octet-stream",
             method: "POST",
         };
-        match transport::upload(&request, &self.cancel, upload, progress, &stop.0) {
+        let cancel = Arc::new(transport::Cancel::default());
+        let hook = stop.register_hook(Arc::new({ let cancel = cancel.clone(); move || cancel.cancel() }))?;
+        let res = transport::upload(&request, &self.cancel, upload, progress, &cancel);
+        stop.unregister_hook(hook);
+        match res {
             Ok(response) => uploaded(response, &path, length),
             Err(error) => Err(file.or(error)),
         }
@@ -432,7 +269,11 @@ pub(super) fn download_listed(
         length = done;
         progress(done, total);
     };
-    match transport::download(request, cancel, &mut sink, &mut counted, &stop.0) {
+    let stop_cancel = Arc::new(transport::Cancel::default());
+    let hook = stop.register_hook(Arc::new({ let stop_cancel = stop_cancel.clone(); move || stop_cancel.cancel() }))?;
+    let res = transport::download(request, cancel, &mut sink, &mut counted, &stop_cancel);
+    stop.unregister_hook(hook);
+    match res {
         Ok(response) => downloaded(response, path, length),
         Err(_) if sink.inner.over => Err(Error::Malformed(format!(
             "native API {path}: the host sent more than the {listed} bytes it listed"
@@ -442,257 +283,36 @@ pub(super) fn download_listed(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::http::native_api::error::ErrorCode;
-
-    fn response(status: u16, body: &str) -> transport::Response {
-        transport::Response {
-            status,
-            reason: "Reason".into(),
-            content_type: Some("application/json".into()),
-            body: body.as_bytes().to_vec(),
-        }
+pub(super) fn download_stream_optional(
+    request: &Request<'_>,
+    cancel: &transport::Cancel,
+    path: &str,
+    listed: Option<u64>,
+    sink: &mut dyn Write,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+    stop: &TransferCancel,
+) -> Result<u64, FileError> {
+    if let Some(limit) = listed {
+        return download_listed(request, cancel, path, limit, sink, &mut |done, total| progress(done, Some(total)), stop);
     }
-
-    fn error(status: u16, code: &str) -> transport::Response {
-        response(
-            status,
-            &format!(r#"{{"error":{{"code":"{code}","message":"Host says {code}"}}}}"#),
-        )
-    }
-
-    #[test]
-    fn a_download_takes_no_more_than_its_listed_size() {
-        let mut file = Vec::new();
-        let mut sink = Local::new(Listed {
-            inner: &mut file,
-            left: 5,
-            over: false,
-        });
-        sink.write_all(b"abc").unwrap();
-        sink.write_all(b"de").unwrap();
-        assert!(!sink.inner.over, "exactly the listed size is fine");
-        let error = sink.write_all(b"f").unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidData);
-        assert!(sink.inner.over);
-        drop(sink);
-        assert_eq!(file, b"abcde", "nothing past the listed size is written");
-    }
-
-    /// The design's error tables, Files and Shared folders, row by row.
-    const TABLE: [(u16, &str, FileRefusal); 12] = [
-        (403, "forbidden", FileRefusal::Forbidden),
-        (
-            403,
-            "file_transfer_disabled",
-            FileRefusal::FileTransferDisabled,
-        ),
-        (400, "invalid_name", FileRefusal::InvalidName),
-        (400, "incomplete_upload", FileRefusal::IncompleteUpload),
-        (411, "length_required", FileRefusal::LengthRequired),
-        (413, "too_large", FileRefusal::TooLarge),
-        (
-            507,
-            "insufficient_storage",
-            FileRefusal::InsufficientStorage,
-        ),
-        (409, "no_console_user", FileRefusal::NoConsoleUser),
-        (409, "transfer_busy", FileRefusal::TransferBusy),
-        (404, "not_found", FileRefusal::NotFound),
-        (403, "folders_disabled", FileRefusal::FoldersDisabled),
-        (403, "folder_unreadable", FileRefusal::FolderUnreadable),
-    ];
-
-    #[test]
-    fn every_documented_refusal_is_typed_for_every_call() {
-        for (status, code, expected) in TABLE {
-            let answers: [Result<(), FileError>; 3] = [
-                decode::<FileList>(error(status, code), LIST_PATH, 200).map(drop),
-                decode::<Uploaded>(error(status, code), LIST_PATH, 201).map(drop),
-                downloaded(error(status, code), CONTENT_PATH, 0).map(drop),
-            ];
-            for answer in answers {
-                match answer {
-                    Err(FileError::Refused {
-                        refusal,
-                        status: got,
-                        message,
-                    }) => {
-                        assert_eq!((refusal, got), (expected, status), "{code}");
-                        assert_eq!(message, format!("Host says {code}"));
-                    }
-                    other => panic!("{status} {code}: {other:?}"),
-                }
-            }
-            assert_eq!(expected.code(), code);
-        }
-    }
-
-    #[test]
-    fn fields_the_spec_does_not_name_are_ignored() {
-        // The native error body's optional fields; a busy host gives no retry time.
-        let body = r#"{"error":{"code":"transfer_busy","message":"busy","setting":null,"retry_after_ms":1500}}"#;
-        match decode::<Uploaded>(response(409, body), LIST_PATH, 201) {
-            Err(FileError::Refused {
-                refusal: FileRefusal::TransferBusy,
-                status: 409,
-                message,
-            }) => assert_eq!(message, "busy"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_undocumented_answer_is_a_loud_host_error() {
-        // A known code under another status, a code from elsewhere in the API, and no JSON.
-        let answers = [
-            (error(403, "not_found"), Some(ErrorCode::NotFound)),
-            (error(400, "too_large"), Some(ErrorCode::Unknown)),
-            (error(409, "session_busy"), Some(ErrorCode::SessionBusy)),
-            (error(500, "internal"), Some(ErrorCode::Internal)),
-            (error(418, "teapot"), Some(ErrorCode::Unknown)),
-            (response(500, "<html>oops</html>"), None),
-            (response(413, ""), None),
-        ];
-        for (answer, code) in answers {
-            let status = answer.status;
-            let error = decode::<Uploaded>(answer, LIST_PATH, 201).unwrap_err();
-            match (&error, code) {
-                (FileError::Host(Error::Api { status: got, error }), Some(code)) => {
-                    assert_eq!((*got, error.code), (status, code));
-                }
-                (FileError::Host(Error::Status { code, .. }), None) => {
-                    assert_eq!(*code, i32::from(status));
-                }
-                _ => panic!("{status}: {error:?}"),
-            }
-        }
-        // A 404 without the native error body names the path.
-        match downloaded(response(404, ""), CONTENT_PATH, 0) {
-            Err(FileError::Host(Error::NotFound(path))) => {
-                assert_eq!(path, format!("/{CONTENT_PATH}"))
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_upload_needs_201_and_its_answer() {
-        let body = r#"{"name":"photo (1).jpg","size":5}"#;
-        assert_eq!(
-            uploaded(response(201, body), LIST_PATH, 5).unwrap(),
-            Uploaded {
-                name: "photo (1).jpg".into(),
-                size: 5
-            }
-        );
-        // The host stored another size than was sent.
-        for length in [0, 4, 6] {
-            match uploaded(response(201, body), LIST_PATH, length) {
-                Err(FileError::Host(Error::Malformed(m))) => {
-                    assert_eq!(
-                        m,
-                        format!("native API files: the host stored 5 of {length} bytes")
-                    )
-                }
-                other => panic!("{length}: {other:?}"),
-            }
-        }
-        for status in [200, 202, 204, 299] {
-            match uploaded(response(status, body), LIST_PATH, 5) {
-                Err(FileError::Host(Error::Status { code, .. })) => {
-                    assert_eq!(code, i32::from(status))
-                }
-                other => panic!("{status}: {other:?}"),
-            }
-        }
-        for broken in ["", "{}", r#"{"name":"a"}"#, r#"{"name":"a","size":-1}"#] {
-            assert!(
-                matches!(
-                    uploaded(response(201, broken), LIST_PATH, 1),
-                    Err(FileError::Host(Error::Malformed(_)))
-                ),
-                "{broken}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_download_needs_200() {
-        assert_eq!(downloaded(response(200, ""), CONTENT_PATH, 7).unwrap(), 7);
-        for status in [201, 204, 206, 299] {
-            match downloaded(response(status, ""), CONTENT_PATH, 7) {
-                Err(FileError::Host(Error::Status { code, .. })) => {
-                    assert_eq!(code, i32::from(status))
-                }
-                other => panic!("{status}: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn a_listing_needs_200_and_its_fields() {
-        let body = r#"{"folder":"C:\\Users\\u\\Downloads\\Rubylight","free_bytes":10,
-            "max_file_bytes":4294967296,"files":[{"name":"a.txt","size":3,"modified_unix_ms":1}]}"#;
-        let list = decode::<FileList>(response(200, body), LIST_PATH, 200).unwrap();
-        assert_eq!(list.folder, r"C:\Users\u\Downloads\Rubylight");
-        assert_eq!(list.max_file_bytes, 4 << 30);
-        assert_eq!(
-            list.files,
-            [RemoteFile {
-                name: "a.txt".into(),
-                size: 3,
-                modified_unix_ms: 1
-            }]
-        );
-        assert!(matches!(
-            decode::<FileList>(response(201, body), LIST_PATH, 200),
-            Err(FileError::Host(Error::Status { code: 201, .. }))
-        ));
-        assert!(matches!(
-            decode::<FileList>(response(200, r#"{"folder":"x"}"#), LIST_PATH, 200),
-            Err(FileError::Host(Error::Malformed(_)))
-        ));
-    }
-
-    /// A file the transfer may not write.
-    struct Full;
-
-    impl Write for Full {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(ErrorKind::PermissionDenied.into())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_cancel_wins_over_whatever_failed_after_it() {
-        let failed_disk = || {
-            let mut sink = Local::new(Full);
-            assert!(sink.write_all(b"x").is_err());
-            sink
-        };
-        assert!(matches!(
-            failed_disk().or(Error::Cancelled),
-            FileError::Host(Error::Cancelled)
-        ));
-        assert!(matches!(
-            failed_disk().or(Error::Malformed("cut short".into())),
-            FileError::Local(e) if e.kind() == ErrorKind::PermissionDenied
-        ));
-        assert!(matches!(
-            Local::new(std::io::empty()).or(Error::Malformed("cut short".into())),
-            FileError::Host(Error::Malformed(_))
-        ));
-        // One handle per transfer, cancelled from another thread.
-        let stop = std::sync::Arc::new(TransferCancel::new());
-        let other = stop.clone();
-        std::thread::spawn(move || other.cancel()).join().unwrap();
-        assert!(stop.is_cancelled());
+    let mut sink = Local::new(sink);
+    let mut length = 0u64;
+    let mut counted = |done, total| {
+        length = done;
+        progress(done, total);
+    };
+    let stop_cancel = Arc::new(transport::Cancel::default());
+    let hook = stop.register_hook(Arc::new({
+        let stop_cancel = stop_cancel.clone();
+        move || stop_cancel.cancel()
+    }))?;
+    let res = transport::download_optional(request, cancel, &mut sink, &mut counted, &stop_cancel);
+    stop.unregister_hook(hook);
+    match res {
+        Ok(response) => downloaded(response, path, length),
+        Err(error) => Err(sink.or(error)),
     }
 }
+
+#[cfg(test)]
+mod tests;

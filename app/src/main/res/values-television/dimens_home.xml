@@ -4,6 +4,6 @@
     <dimen name="shelf_card_width">126dp</dimen>
     <dimen name="shelf_host_width">320dp</dimen>
     <dimen name="shelf_keyline">48dp</dimen>
-    <!-- Room for a line, the title and the key hints; what the hero leaves below it shows the next shelf peeking in. -->
-    <dimen name="hero_height">104dp</dimen>
+    <!-- Balanced compact 7.0 TV hero (~25% shorter) so Continue Playing and shelves sit cleanly above the fold. -->
+    <dimen name="hero_height">78dp</dimen>
 </resources>

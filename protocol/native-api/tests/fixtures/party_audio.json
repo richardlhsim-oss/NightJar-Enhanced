@@ -1,0 +1,43 @@
+{
+  "revision": 12,
+  "active": true,
+  "caller_slot_id": 1,
+  "caller_is_owner": true,
+  "host_output": {
+    "mode": "remote_only",
+    "configurable": true,
+    "endpoint_name": "Living Room TV (HDMI)",
+    "reason": null,
+    "message": null
+  },
+  "own_mix": {
+    "game_volume_pct": 85,
+    "voice_volume_pct": 120,
+    "ducking": "subtle",
+    "muted": false
+  },
+  "slots": [
+    {
+      "slot_id": 1,
+      "device_name": "Living Room Handheld",
+      "is_owner": true,
+      "is_self": true,
+      "mic_active": false,
+      "speaking": false,
+      "muted_for_me": false,
+      "volume_pct": 100,
+      "pan": 0
+    },
+    {
+      "slot_id": 2,
+      "device_name": "Alex's Phone",
+      "is_owner": false,
+      "is_self": false,
+      "mic_active": true,
+      "speaking": true,
+      "muted_for_me": false,
+      "volume_pct": 100,
+      "pan": -35
+    }
+  ]
+}

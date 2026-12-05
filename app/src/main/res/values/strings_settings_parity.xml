@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings shared with desktop Nightjar: Sharper colored text, Controllers, Mouse mode, When Nightjar
+     opens, group names, row hints and notices. -->
+<resources>
+    <string name="title_sharp_color">4:4:4 full color</string>
+    <string name="summary_sharp_color">Uses full 4:4:4 color detail so colored text and thin UI lines stay crisp. Needs more decoding power and PC support.</string>
+    <string-array name="sharp_color_names">
+        <item>Off</item>
+        <item>On</item>
+    </string-array>
+    <string name="title_controllers">Controllers</string>
+    <string name="summary_controllers">Separate players assigns each controller its own slot. Single player combines all controllers into Player 1; Off disables controller input.</string>
+    <string-array name="controllers_names">
+        <item>Off</item>
+        <item>Single player</item>
+        <item>Separate players</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>Captured</item>
+        <item>Desktop pointer</item>
+        <item>Automatic</item>
+    </string-array>
+    <string-array name="start_screen_names">
+        <item>Home</item>
+        <item>Show my PCs</item>
+        <item>Continue my last game</item>
+        <item>A chosen game</item>
+    </string-array>
+    <string name="summary_pace_calibration_row">Measures and saves the fastest safe PyroWave packet pace for your network (useful for USB Ethernet docks). Takes 1-3 minutes.</string>
+    <string name="summary_network_tests">Tests network latency, jitter, packet loss, and download speed to your PC.</string>
+    <string name="settings_category_touch_mouse">Touch &amp; mouse</string>
+    <string name="settings_category_connection">Connection</string>
+    <string name="sharp_color_unavailable_pc">4:4:4 full color is not supported by this PC.</string>
+    <string name="sharp_color_unavailable_device">4:4:4 full color is not supported on this device.</string>
+    <string name="sharp_color_stopped">4:4:4 full color stopped. Reconnecting in standard color.</string>
+    <string name="sharp_color_hdr_dropped">Streaming in SDR because this PC does not support HDR with 4:4:4 full color.</string>
+    <string name="hint_show_onscreen_controls">Show a touch gamepad overlay for playing without a physical controller. Lower Opacity to see more of the game.</string>
+    <string name="hint_mouse_speed">Cursor speed for a physical mouse. Touch modes have separate speed settings.</string>
+    <string name="hint_trackpad_speed">Pointer and camera speed in Trackpad touch modes and the on-screen touchpad. Higher moves faster with less fine precision.</string>
+    <string name="hint_local_cursor_speed">Pointer speed in Local cursor touch mode. Default matches finger movement 1:1.</string>
+    <string name="hint_pc_keyboard_size">Height of the on-screen PC keyboard. Larger gives bigger keys; smaller shows more of the game.</string>
+    <string name="hint_pc_keyboard_opacity">Transparency of the on-screen PC keyboard. Lower values let more of the game show through.</string>
+    <string name="hint_vibrate_osc">Vibrate on touch button presses (if system touch feedback is enabled) and for game rumble when no physical controller is connected.</string>
+    <string name="hint_show_guide_button">Add a Guide (Home/PS) button to the on-screen gamepad.</string>
+    <string name="hint_host_audio">Keep game audio playing on the PC\'s speakers as well as this device.</string>
+    <string name="hint_overlay_position">Screen corner for the performance overlay.</string>
+    <string name="summary_reset_all">Reset all settings to defaults. Paired PCs, games, profiles, and language are kept.</string>
+    <!-- Said at a stream's start when controllers are connected but Controllers is Off. -->
+    <string name="stream_controllers_off">Controllers is Off in Settings, so no controller reaches the PC.</string>
+    <string name="title_compact_overlay_device_info">Battery and clock in compact overlay</string>
+    <string name="summary_compact_overlay_device_info">Display battery percentage and local time inside the compact performance overlay.</string>
+</resources>

@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_clipboard_image_send">將剪貼簿圖片傳送至主機</string>
-    <string name="stream_clipboard_image_receive">複製主機剪貼簿圖片</string>
+    <string name="stream_clipboard_image_send">將剪貼簿圖片傳送至電腦</string>
+    <string name="stream_clipboard_image_receive">複製電腦剪貼簿圖片</string>
     <string name="stream_clipboard_image_empty">剪貼簿中沒有圖片</string>
-    <string name="stream_clipboard_image_sent">剪貼簿圖片已傳送至主機</string>
-    <string name="stream_clipboard_image_none">主機剪貼簿中沒有圖片</string>
-    <string name="stream_clipboard_image_received">已將主機圖片複製到剪貼簿</string>
-    <string name="clipboard_image_too_large">圖片太大，主機剪貼簿無法容納</string>
-    <string name="clipboard_image_too_large_here">主機圖片太大，無法複製到此裝置</string>
+    <string name="stream_clipboard_image_sent">剪貼簿圖片已傳送至電腦</string>
+    <string name="stream_clipboard_image_none">電腦剪貼簿中沒有圖片</string>
+    <string name="stream_clipboard_image_received">已將電腦圖片複製到剪貼簿</string>
+    <string name="clipboard_image_too_large">圖片太大，電腦剪貼簿無法容納</string>
+    <string name="clipboard_image_too_large_here">電腦上的圖片太大，無法複製到此裝置</string>
     <string name="clipboard_image_not_png">無法讀取圖片</string>
-    <string name="clipboard_image_no_host">此主機無法共用剪貼簿圖片</string>
-    <string name="clipboard_image_forbidden">主機不允許此裝置使用其剪貼簿</string>
-    <string name="clipboard_image_unsupported">主機無法轉換此圖片</string>
+    <string name="clipboard_image_no_host">此電腦無法共用剪貼簿圖片</string>
+    <string name="clipboard_image_forbidden">電腦不允許此裝置使用其剪貼簿</string>
+    <string name="clipboard_image_unsupported">電腦無法轉換此圖片</string>
     <string name="stream_clipboard_not_copied">未複製文字：串流已關閉</string>
     <string name="stream_clipboard_image_not_copied">未複製圖片：串流已關閉</string>
     <string name="folders_title">共用資料夾</string>
@@ -48,8 +48,9 @@
     <string name="folders_no_console_user">電腦上沒有使用者登入。</string>
     <string name="folders_busy">此裝置的另一項傳輸正在進行。請在其結束後再試一次。</string>
     <string name="folders_size_unknown">檔案大小不明，因此無法上傳。</string>
-    <string name="folders_unsupported">此電腦未提供共用資料夾：其主機版本過舊，或尚未共用任何資料夾。請在電腦的網頁介面中共用一個資料夾。</string>
+    <string name="folders_unsupported">此電腦未提供共用資料夾：其串流應用程式版本過舊，或尚未共用任何資料夾。請在電腦的網頁 UI 中共用一個資料夾。</string>
     <string name="folders_save_lost">儲存對話方塊開啟期間，要儲存的檔案資訊遺失了。未儲存任何內容。</string>
     <string name="folders_partial_left">%1$s 不完整的檔案仍留在 %2$s。</string>
     <string name="folders_bad_path">Nightjar 無法開啟此路徑：%1$s</string>
+    <string name="folders_waiting">等待中：%1$d</string>
 </resources>

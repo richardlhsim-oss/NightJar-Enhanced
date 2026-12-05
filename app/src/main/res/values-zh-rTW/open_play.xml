@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">Nightjar 開啟時</string>
-    <string name="summary_open_on_start">你的電腦，或倒數 3 秒進入遊戲。</string>
+    <string name="title_open_on_start">啟動畫面</string>
+    <string name="summary_open_on_start">選擇啟動時開啟的頁面：首頁、電腦清單，或可取消的 3 秒倒數以啟動上次或最愛的遊戲。</string>
     <string name="open_play_menu">Nightjar 啟動時開啟</string>
     <string name="open_play_menu_stop">Nightjar 啟動時不再開啟</string>
     <string name="open_play_countdown">%2$d 秒後在 %1$s 上啟動</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">沒有網路,因此 Nightjar 照常開啟。</string>
     <string name="open_play_waiting_network">正在等待網路…</string>
     <string name="open_play_no_answer">%1$s 未及時回應。</string>
-    <string-array name="open_on_start_names">
-        <item>顯示我的電腦</item>
-        <item>繼續上次的遊戲</item>
-        <item>選定的遊戲</item>
-    </string-array>
 </resources>

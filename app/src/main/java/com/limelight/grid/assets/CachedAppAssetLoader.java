@@ -27,15 +27,13 @@ public class CachedAppAssetLoader {
     private static final int MAX_CONCURRENT_NETWORK_LOADS = 3;
     private static final int MAX_CONCURRENT_CACHE_LOADS = 1;
 
-    private static final int MAX_PENDING_CACHE_LOADS = 100;
     private static final int MAX_PENDING_NETWORK_LOADS = 40;
     private static final int MAX_PENDING_DISK_LOADS = 40;
 
     private final ThreadPoolExecutor cacheExecutor = new ThreadPoolExecutor(
             MAX_CONCURRENT_CACHE_LOADS, MAX_CONCURRENT_CACHE_LOADS,
             30, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<Runnable>(MAX_PENDING_CACHE_LOADS),
-            new ThreadPoolExecutor.DiscardOldestPolicy());
+            new LinkedBlockingQueue<Runnable>());
 
     private final ThreadPoolExecutor foregroundExecutor = new ThreadPoolExecutor(
             MAX_CONCURRENT_DISK_LOADS, MAX_CONCURRENT_DISK_LOADS,
@@ -151,6 +149,10 @@ public class CachedAppAssetLoader {
                     return null;
                 }
             }
+            if (tuple.hostHasNoCover) {
+                // HTTP 404 is definitive for this game cover; skip retry sleeps.
+                return null;
+            }
 
             // Wait 1 second with a bit of fuzz
             try {
@@ -261,6 +263,10 @@ public class CachedAppAssetLoader {
 
             final ImageView imageView = imageViewRef.get();
             final TextView textView = textViewRef.get();
+            // Only the host's 404 or its placeholder; a failed load says nothing about the game's cover.
+            if (bitmap == null && (placeholder || tuple.hostHasNoCover) && imageView != null && textView != null) {
+                requestCoverFallback(tuple, imageView, textView);
+            }
             if (getLoaderTask(imageView) == this && textView != null && bitmap == null && placeholder) {
                 // The cached placeholder: the title on the cover's own surface, as for a game without art
                 imageView.setImageDrawable(new AsyncDrawable(imageView.getResources(), noAppImageBitmap, this));
@@ -303,6 +309,57 @@ public class CachedAppAssetLoader {
                 }
             }
         }
+    }
+
+    /** Games whose SteamGridDB cover is being looked up through this loader now. */
+    private final java.util.Set<Integer> coverFallbackAsked = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Clears any cover binding tracked for {@code imageView} when a caller binds non-loader art or clears the view. */
+    public static void clearBoundView(ImageView imageView) {
+        if (imageView != null) imageView.setTag(R.id.cover_bound_tuple, null);
+    }
+
+    /**
+     * The host answered 404 for this game's cover or sent its grey placeholder: when a SteamGridDB key is set, the
+     * lookup runs off the main thread and its image is shown in place of the title. The host's own box-art cache is
+     * never written: the image comes from the game-info cache and lives in memory here, so a real cover the host
+     * sends later still wins. Silent when it finds nothing.
+     */
+    private void requestCoverFallback(LoaderTuple tuple, ImageView imageView, TextView textView) {
+        android.content.Context context = imageView.getContext().getApplicationContext();
+        if (!com.limelight.console.GameInfo.coverWanted(context)) return;
+        if (!coverFallbackAsked.add(tuple.app.getAppId())) return;
+        WeakReference<ImageView> imageRef = new WeakReference<>(imageView);
+        WeakReference<TextView> textRef = new WeakReference<>(textView);
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        com.limelight.console.GameInfo.get(context).cover(com.limelight.console.GameInfo.Game.of(tuple.app), file -> {
+            ScaledBitmap art = file == null ? null : decodeFallback(file);
+            main.post(() -> {
+                coverFallbackAsked.remove(tuple.app.getAppId());
+                if (art == null) return;
+                memoryLoader.populateCache(tuple, art);
+                withoutArt.remove(tuple.app.getAppId());
+                ImageView view = imageRef.get();
+                TextView text = textRef.get();
+                LoaderTask current = getLoaderTask(view);
+                LoaderTuple bound = view == null ? null : (LoaderTuple) view.getTag(R.id.cover_bound_tuple);
+                // A view bound to another game since (or cleared) stays with its newer binding.
+                if (view != null && text != null && tuple.equals(bound)
+                        && (current == null || current.tuple == null || current.tuple.equals(tuple))) {
+                    populateImageView(tuple.app, view, text);
+                }
+                if (artListener != null) artListener.accept(tuple.app);
+            });
+        });
+    }
+
+    private ScaledBitmap decodeFallback(java.io.File file) {
+        android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+        options.inSampleSize = Math.max(1, (int) scalingDivider);
+        Bitmap bitmap = android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(), options);
+        return bitmap == null ? null : new ScaledBitmap(bounds.outWidth, bounds.outHeight, bitmap);
     }
 
     /** A cover frame crops its art to fill it, whatever the art's shape. */
@@ -396,6 +453,7 @@ public class CachedAppAssetLoader {
 
     public boolean populateImageView(NvApp app, ImageView imgView, TextView textView) {
         LoaderTuple tuple = new LoaderTuple(computer, app);
+        imgView.setTag(R.id.cover_bound_tuple, tuple);
 
         // Names can change while the same artwork is still loading. Bind the label even
         // when reusing that request, otherwise a renamed game keeps its previous title.
@@ -437,6 +495,8 @@ public class CachedAppAssetLoader {
         public final ComputerDetails computer;
         public final NvApp app;
         public final String cacheKey;
+        /** Set by the last network load: the host answered 404, it has no cover for the game. */
+        public volatile boolean hostHasNoCover;
 
         public LoaderTuple(ComputerDetails computer, NvApp app) {
             this.computer = computer;

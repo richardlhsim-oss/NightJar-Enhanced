@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_list_gamepad_quit_combo">Controller-Tastenkombination zum Beenden</string>
-    <string name="summary_list_gamepad_quit_combo">Diese Tasten zusammen halten, um den Stream zu verlassen; er endet, sobald alle losgelassen sind. Aus überlässt das dem Stream-Menü, das Start+Select+LB+RB öffnet. Gilt ab dem nächsten Stream.</string>
+    <string name="title_list_gamepad_quit_combo">Kurzbefehl zum Stream-Beenden</string>
+    <string name="summary_list_gamepad_quit_combo">Halte diese Tastenkombination, um den Stream ohne Kontrollzentrum zu beenden. Wähle eine Kombination, die deine Spiele nicht verwenden.</string>
     <string name="gamepad_quit_combo_off">Aus</string>
     <string name="stream_controller_mouse">Controller-Maus</string>
-    <string name="title_list_guide_menu_hold">Guide halten öffnet das Stream-Menü</string>
-    <string name="summary_list_guide_menu_hold">Ein kurzer Druck geht weiter als Guide an den PC. Gilt ab dem nächsten Stream.</string>
+    <string name="title_list_guide_menu_hold">Guide halten für Kontrollzentrum</string>
+    <string name="summary_list_guide_menu_hold">Wie lange die Guide-Taste gehalten wird, um das Kontrollzentrum zu öffnen (kurzes Drücken geht an den PC). Auf Aus stellen, wenn Spiele langes Guide-Drücken nutzen.</string>
 </resources>

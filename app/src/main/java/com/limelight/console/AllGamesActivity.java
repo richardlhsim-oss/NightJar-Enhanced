@@ -1,10 +1,13 @@
 package com.limelight.console;
 
+import android.app.Activity;
+import android.content.Context;
 import android.content.res.Configuration;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.preference.PreferenceManager;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextPaint;
@@ -20,19 +23,26 @@ import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
+import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.computers.ComputerManagerService;
+import com.limelight.computers.HostActions;
 import com.limelight.nativeapi.ConsoleRepository;
 import com.limelight.nativeapi.ConsoleSnapshot;
 import com.limelight.nvstream.http.ComputerDetails;
-import com.limelight.ui.AppTheme;
+import com.limelight.ui.ActionSheet;
+import com.limelight.ui.GlassForm;
+import com.limelight.ui.NavigationDialogBuilder;
 import com.limelight.ui.NightjarActivity;
 import com.limelight.ui.ShellBar;
 import com.limelight.ui.TopAppBar;
+import com.limelight.utils.FrontendSync;
 import com.limelight.utils.UiHelper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,8 +57,6 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     public static final String EXTRA_FILTER = "filter";
     static final int MAX_COLUMNS = 6;
     private static final int COVER_WIDTH_DP = 140;
-    /** The narrowest a poster's card gets before the grid drops a column. */
-    private static final int MIN_CARD_WIDTH_DP = 120;
     /** How far a focused TV poster's glow reaches past its 24 dp bleed: the grid's frame keeps that much room. */
     static final int GLOW_ROOM_DP = 40;
     /** A TV's safe edge, the usual overscan margin: this share of the screen's height in from its bottom. */
@@ -57,6 +65,7 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     static final int FIT_ROOM_DP = 4;
     private static final long DEBOUNCE_MS = 250;
     private static final String SHELF = "all-games";
+    private static final String STATE_QUERY = "query";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -68,8 +77,9 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     private ShelfAdapter.Env env;
     private ShelfAdapter adapter;
     private GridLayoutManager grid;
-    /** On a TV, the room above the first row inside the grid's frame, which a focused row keeps for its glow; 0 elsewhere. */
-    private int roomAbove;
+    private AllGamesTvFrame tvFrame;
+    private AllGamesSearchBar searchBar;
+    private AllGamesFactFilter factFilter;
     private RecyclerView list;
     private LinearLayout filterRow;
     private View loading;
@@ -78,12 +88,22 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     private TextView focusTitle;
     private volatile ConsoleRepository repository;
     private CoverLoaders covers;
+    private HomeModel unsortedModel = HomeModel.empty();
     private HomeModel model = HomeModel.empty();
+    /** Home's View, whose Sort by and Order All games follows. */
+    private HomeView view = HomeView.defaults(false);
+    /** Explicit sort chosen while on Not added, overriding its default Host order. */
+    private HomeView unaddedSortOverride;
+    private ActionSheet sortSheet;
     private String filter = HomeModel.FILTER_ALL;
     private String filterSignature;
     private String refreshedSignature;
+    /** What the last reload drew the PCs from; a poll that brings nothing else does not reload. */
+    private final HostsDrawn drawn = new HostsDrawn();
+    private static final long RESUME_REFRESH_MS = 500L;
     private int generation;
     private boolean shown;
+    private boolean pausedOnce;
     private boolean loaded;
     private boolean focusPending = true;
     /** The card that has focus last, by key and place; a bind keeps focus on it even before the grid lays out. */
@@ -91,11 +111,13 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     private int focusedAt = -1;
     /** Each focus request outdates the ones still posted. */
     private int focusTicket;
-    private int lastWidthPx;
-    private int lastHeightPx;
-    /** Each column's width; on a TV a poster shrunk to fit the frame's height is narrower, the slack spread between. */
-    private int slotPx;
     private final Runnable reload = this::reloadNow;
+    private final Runnable followUpRefresh = () -> {
+        if (!shown || isFinishing() || isDestroyed()) return;
+        if (feed != null) HostFeed.invalidateRecentStreams(feed.binder());
+        refreshedSignature = null;
+        reloadNow();
+    };
 
     /** The data behind the screen; the debug demo overrides this with canned hosts. */
     protected ConsoleRepository createRepository(String uniqueId) {
@@ -110,7 +132,7 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
     /** The games this screen is adding on a host now; see {@link GameOpener.Screen#adding}. */
     private final Set<String> adding = new HashSet<>();
     private final GameOpener.Screen opener = new GameOpener.Screen() {
-        @Override public android.app.Activity activity() { return AllGamesActivity.this; }
+        @Override public Activity activity() { return AllGamesActivity.this; }
         @Override public ConsoleRepository repository() { return repository; }
         @Override public ComputerDetails host(String uuid) { return feed.host(uuid); }
         @Override public Class<? extends GameDetailActivity> detailActivity() { return AllGamesActivity.this.detailActivity(); }
@@ -121,10 +143,40 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         }
     };
 
+    /** The PC capsule's options act through these, as on Home. */
+    private final HostActions hostActions = new HostActions(this, new HostActions.Callbacks() {
+        @Override public ComputerManagerService.ComputerManagerBinder binder() { return feed == null ? null : feed.binder(); }
+        @Override public boolean isForeground() { return shown; }
+        @Override public void onPaired(ComputerDetails computer) { }
+        @Override public void onRemoved(ComputerDetails computer) {
+            feed.forget(computer.uuid);
+            refreshedSignature = null;
+            scheduleReload();
+        }
+        @Override public void onRenamed(ComputerDetails computer) {
+            refreshedSignature = null;
+            scheduleReload();
+        }
+        @Override public void onWakeSent(ComputerDetails computer) { }
+        // A form change waited for the wake.
+        @Override public void onWakeEnded(ComputerDetails computer) { followFormSoon(); }
+        @Override public void pausePolling() { feed.pause(); }
+        @Override public void resumePolling() { if (shown) feed.resume(); }
+    });
+    private HostCapsule capsule;
+    private View topRow;
+    private View tools;
+
     /** Its chrome follows the form: a rotation into another form lays it out again. */
     @Override
     protected boolean followsForm() {
         return true;
+    }
+
+    /** A pairing or a wake from the PC capsule keeps this screen until it is done; it then follows the form. */
+    @Override
+    protected boolean holdsForm() {
+        return hostActions.isPairing() || hostActions.isWaking() || hostActions.isShowingError();
     }
 
     @Override
@@ -134,68 +186,13 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         if (requested != null) filter = requested;
         setContentView(R.layout.activity_all_games);
         UiHelper.notifyNewRootView(this);
+        view = HomeView.read(PreferenceManager.getDefaultSharedPreferences(this), isTelevision());
 
         TopAppBar.configure(this, R.id.all_games_toolbar, getString(R.string.console_all_games_title), 0);
         // All games belongs to Home: Home in the bar is the page it came from, so it closes this one.
         ShellBar.install(this, ShellBar.Destination.HOME);
         findViewById(R.id.shell_home).setOnClickListener(v -> finish());
-        if (isTelevision()) {
-            getWindow().setBackgroundDrawable(new ColorDrawable(AppTheme.tvCanvas(this)));
-            // The sky of Home, PCs and Settings; the grid fills the screen, so no moon behind the posters.
-            com.limelight.ui.NightSkyView sky = findViewById(R.id.all_games_sky);
-            sky.setMoonShown(false);
-            sky.setVisibility(View.VISIBLE);
-            // Edge to edge, not inset by the TV margin as a lighter frame.
-            sky.bleedPastPadding();
-            // Rows scrolling up fade out under the heading and filters instead of stopping on a hard edge.
-            View grid = findViewById(R.id.all_games_grid);
-            grid.setVerticalFadingEdgeEnabled(true);
-            // The frame clips the grid. A focused poster's glow reaches past its 24 dp bleed and the row's top padding, and
-            // was cut square there: the frame stands further out at the top and sides, and the list pads by as much. The
-            // room above goes to the first row, not the padding: the fade starts at the padding's edge, and rows scrolled
-            // into an unfaded strip would stand under the focused title.
-            int room = Math.round(GLOW_ROOM_DP * getResources().getDisplayMetrics().density);
-            android.view.ViewGroup.MarginLayoutParams frame = (android.view.ViewGroup.MarginLayoutParams)
-                    ((View) grid.getParent()).getLayoutParams();
-            frame.topMargin -= room;
-            // That room lies over the focus line and filters: a touch there is theirs, not the grid's.
-            ((GridFrame) grid.getParent()).passTouchesAbove(room);
-            frame.setMarginStart(frame.getMarginStart() - room);
-            frame.setMarginEnd(frame.getMarginEnd() - room);
-            int above = grid.getPaddingTop() + room;
-            roomAbove = above;
-            // The last row can come up to the place every focused row takes: as much room below it as above (fitColumns).
-            int fitRoom = Math.round(FIT_ROOM_DP * getResources().getDisplayMetrics().density);
-            grid.setPaddingRelative(grid.getPaddingStart() + room, 0, grid.getPaddingEnd() + room, above + fitRoom);
-            ((RecyclerView) grid).addItemDecoration(new RecyclerView.ItemDecoration() {
-                @Override
-                public void getItemOffsets(@NonNull android.graphics.Rect out, @NonNull View card, @NonNull RecyclerView parent,
-                                           @NonNull RecyclerView.State state) {
-                    int at = parent.getChildAdapterPosition(card);
-                    int columns = AllGamesActivity.this.grid.getSpanCount();
-                    out.top = at != RecyclerView.NO_POSITION && at < columns ? above : 0;
-                    // Posters narrower than their columns keep the first at the start and the last at the end, the gaps even.
-                    int slack = Math.max(0, slotPx - env.cardWidthPx);
-                    if (at == RecyclerView.NO_POSITION || slack == 0 || columns < 2) return;
-                    int start = at % columns * slack / (columns - 1);
-                    boolean rtl = parent.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-                    out.left = rtl ? slack - start : start;
-                    out.right = rtl ? start : slack - start;
-                }
-            });
-            grid.setFadingEdgeLength(getResources().getDimensionPixelSize(R.dimen.all_games_fade) + room);
-            // The frame ends at the TV's safe edge, so a focused row's ring and glow fit whole. As the page's weighted last
-            // child it ended the glow room short of the page's margin: a LinearLayout gives a negative margin no space.
-            View gridFrame = (View) grid.getParent();
-            gridFrame.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if (t != ot || b != ob) v.post(() -> reachSafeEdge(v));
-            });
-            // A handheld in the forced TV layout rotates without being made again: the screen's height changes, the
-            // frame's own place may not.
-            findViewById(R.id.all_games_page).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-                if (r - l != or - ol || b - t != ob - ot) v.post(() -> reachSafeEdge(gridFrame));
-            });
-        }
+        setUpTopRow();
 
         loading = findViewById(R.id.all_games_loading);
         empty = findViewById(R.id.all_games_empty);
@@ -203,7 +200,6 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         focusMeta = findViewById(R.id.all_games_focus_meta);
         focusTitle = findViewById(R.id.all_games_focus_title);
         list = findViewById(R.id.all_games_grid);
-        if (!isTelevision()) alignToGutter();
 
         feed = new HostFeed(this, this);
         env = new ShelfAdapter.Env(this, null, feed::host, new ConsoleHomeAdapter.Listener() {
@@ -225,9 +221,10 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
             // cut square: scrolling a card into view keeps the room the first row has above it.
             @Override
             public boolean requestChildRectangleOnScreen(@NonNull RecyclerView parent, @NonNull View child,
-                                                         @NonNull android.graphics.Rect rect, boolean immediate,
+                                                         @NonNull Rect rect, boolean immediate,
                                                          boolean focusedChildVisible) {
-                android.graphics.Rect withRoom = new android.graphics.Rect(rect);
+                Rect withRoom = new Rect(rect);
+                int roomAbove = tvFrame == null ? 0 : tvFrame.roomAbove();
                 if (roomAbove > 0) withRoom.top = Math.min(rect.top, 0) - roomAbove;
                 return super.requestChildRectangleOnScreen(parent, child, withRoom, immediate, focusedChildVisible);
             }
@@ -235,26 +232,96 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         list.setLayoutManager(grid);
         list.setItemAnimator(null);
         list.setAdapter(adapter);
-        list.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitColumns(r - l, b - t));
+        tvFrame = new AllGamesTvFrame(this, isTelevision(), list, grid, adapter, env);
+        tvFrame.install();
+        factFilter = new AllGamesFactFilter(this, filterRow, () -> model, () -> filter, this::bindGrid);
+        capsule = new HostCapsule(this, findViewById(android.R.id.content), findViewById(R.id.all_games_pc), new HostCapsule.Screen() {
+            @Override public HomeModel model() { return model; }
+            @Override public ComputerDetails host(String uuid) { return feed.host(uuid); }
+            @Override public ComputerManagerService.ComputerManagerBinder binder() { return feed.binder(); }
+            @Override public HostActions actions() { return hostActions; }
+            @Override public void setHostFilter(String uuid) {
+                HomeHostFilter.set(AllGamesActivity.this, uuid);
+                scheduleReload();
+            }
+        });
+        searchBar = new AllGamesSearchBar(this, topRow, tools, () -> focusPending = false,
+                this::bindGrid, this::focusFirstMatch);
+        searchBar.install(state != null ? state.getString(STATE_QUERY) : null);
         feed.bind();
     }
 
     /**
-     * The layout's insets are the TV's, inside its overscan margin. Elsewhere the title, the filters and the poster grid
-     * line up with the shell bar on the screen gutter, and the focus line goes: a phone's posters carry their own titles.
+     * Home's top row: on a handheld and a TV the tabs in a glass capsule, then the PC capsule and Search at the row's end. A
+     * phone keeps its tabs as the bar across the top, and the capsule and Search stand at the end of the title's line.
      */
-    private void alignToGutter() {
-        int gutter = getResources().getDimensionPixelSize(R.dimen.screen_gutter);
-        for (int id : new int[] {R.id.all_games_title, R.id.all_games_filters_scroll}) {
-            View view = findViewById(id);
-            view.setPaddingRelative(gutter, view.getPaddingTop(), gutter, view.getPaddingBottom());
+    private void setUpTopRow() {
+        topRow = findViewById(R.id.all_games_top_row);
+        tools = findViewById(R.id.all_games_tools);
+        GlassForm form = GlassForm.of(this);
+        View bar = findViewById(R.id.shell_bar);
+        View sortButton = findViewById(R.id.all_games_sort);
+        if (sortButton != null) sortButton.setOnClickListener(v -> showSortSheet());
+        if (form == GlassForm.PHONE) {
+            ViewGroup row = (ViewGroup) topRow;
+            ViewGroup glass = findViewById(R.id.all_games_tabs);
+            glass.removeView(bar);
+            row.removeView(glass);
+            row.addView(bar, 0, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            findViewById(R.id.all_games_top_spacer).setVisibility(View.GONE);
+            row.removeView(tools);
+            ((ViewGroup) findViewById(R.id.all_games_title_row)).addView(tools);
+            // The title's line is narrower than a TV's row: a long name leaves the title its room.
+            ((TextView) tools.findViewById(R.id.home_pc_name)).setMaxWidth(
+                    getResources().getDimensionPixelSize(R.dimen.glass_capsule) * 3);
+            return;
         }
-        findViewById(R.id.all_games_focus).setVisibility(View.GONE);
-        // The grid's frame reaches 24 dp past the content on both sides; each phone card keeps its cover inset as margin.
-        int bleed = Math.round(24 * getResources().getDisplayMetrics().density);
-        int inset = getResources().getDimensionPixelSize(R.dimen.cover_inset);
-        int side = bleed + gutter - inset;
-        list.setPaddingRelative(side, list.getPaddingTop(), side, list.getPaddingBottom());
+        HomeChrome.styleTabs(this, form);
+        HomeChrome.keepRingUnclipped(bar, findViewById(R.id.shell_bar_items));
+        ShellBar.linkTopRow(this, R.id.all_games_pc, R.id.all_games_sort, R.id.all_games_search);
+    }
+
+    private void showSortSheet() {
+        if (sortSheet != null) return;
+        View anchor = findViewById(R.id.all_games_sort);
+        ActionSheet sheet = GlassForm.of(this) == GlassForm.PHONE || anchor == null
+                ? new ActionSheet(this, getString(R.string.home_view_sort))
+                : ActionSheet.under(this, getString(R.string.home_view_sort), anchor);
+        sortSheet = sheet;
+        boolean forUnadded = HomeModel.FILTER_UNADDED.equals(filter);
+        HomeViewSheet.addSortChoices(this, sheet, null,
+                () -> forUnadded ? HomeModel.effectiveSortForFilter(filter, view, unaddedSortOverride) : view,
+                next -> {
+                    if (forUnadded) {
+                        unaddedSortOverride = next;
+                    } else {
+                        view = next;
+                        view.save(PreferenceManager.getDefaultSharedPreferences(this));
+                        model = unsortedModel.sorted(view);
+                    }
+                    bindGrid(false);
+                }, model.hasPlaytime());
+        sheet.setOnClosed(() -> sortSheet = null);
+        sheet.show();
+    }
+
+    boolean isSearching() {
+        return searchBar != null && searchBar.isSearching();
+    }
+
+    void openSearch() {
+        if (searchBar != null) searchBar.open();
+    }
+
+    /** All the filter's games again, and focus back on Search. */
+    void closeSearch() {
+        if (searchBar != null) searchBar.close();
+    }
+
+    private boolean focusFirstMatch() {
+        if (adapter.getItemCount() == 0) return false;
+        focusCard(0, 0);
+        return true;
     }
 
     private boolean isTelevision() {
@@ -267,67 +334,11 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         return Math.max(2, Math.min(MAX_COLUMNS, contentWidthPx / Math.max(1, minCardWidthPx)));
     }
 
-    /**
-     * Each poster fills its column, so the grid spans the screen's width whatever it is. On a TV a poster is at most as
-     * tall as lets a focused row's ring and glow fit the frame; one shrunk for that is narrower than its column.
-     */
-    private void fitColumns(int widthPx, int heightPx) {
-        if (widthPx <= 0 || (widthPx == lastWidthPx && heightPx == lastHeightPx)) return;
-        lastWidthPx = widthPx;
-        lastHeightPx = heightPx;
-        int content = widthPx - list.getPaddingLeft() - list.getPaddingRight();
-        int count = columnsFor(content, Math.round(MIN_CARD_WIDTH_DP * getResources().getDisplayMetrics().density));
-        int slot = content / count;
-        int cover = ShelfAdapter.coverHeight(this, isTelevision(), slot);
-        int card = slot;
-        int tallest = roomAbove > 0 ? tallestCover(heightPx) : 0;
-        if (tallest > 0 && cover > tallest) {
-            int poster = tallest * 2 / 3;
-            cover = poster * 3 / 2;
-            card = poster + 2 * getResources().getDimensionPixelSize(R.dimen.cover_inset);
-        }
-        if (count == grid.getSpanCount() && slot == slotPx && card == env.cardWidthPx && cover == env.coverHeightPx) return;
-        int width = card;
-        int height = cover;
-        list.post(() -> {
-            slotPx = slot;
-            env.cardWidthPx = width;
-            env.coverHeightPx = height;
-            grid.setSpanCount(count);
-            adapter.notifyDataSetChanged();
-            list.invalidateItemDecorations();
-        });
-    }
-
-    /**
-     * The tallest TV poster whose focused ring and glow fit the frame of the given height. A focused poster grows about its
-     * middle, so they reach as far below it as above; above, the first row's room holds them, so the frame keeps as much
-     * below the poster, and a little room.
-     */
-    private int tallestCover(int frameHeightPx) {
-        int inset = getResources().getDimensionPixelSize(R.dimen.cover_inset);
-        int fitRoom = Math.round(FIT_ROOM_DP * getResources().getDisplayMetrics().density);
-        return frameHeightPx - 2 * (roomAbove + inset) - fitRoom;
-    }
-
-    /** Gives the grid's frame the height that ends it at the TV's safe edge. */
-    private static void reachSafeEdge(View frame) {
-        int screen = frame.getRootView().getHeight();
-        if (screen <= 0) return;
-        int[] at = new int[2];
-        frame.getLocationInWindow(at);
-        int height = screen - Math.round(screen * SAFE_EDGE) - at[1];
-        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) frame.getLayoutParams();
-        if (height <= 0 || (params.height == height && params.weight == 0)) return;
-        params.height = height;
-        params.weight = 0;
-        frame.setLayoutParams(params);
-    }
-
     @Override
     protected void onSaveInstanceState(@NonNull Bundle out) {
         super.onSaveInstanceState(out);
         out.putString(EXTRA_FILTER, filter);
+        if (isSearching()) out.putString(STATE_QUERY, searchBar.query());
     }
 
     @Override
@@ -339,19 +350,31 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         feed.resume();
         refreshedSignature = null;
         scheduleReload();
+        handler.removeCallbacks(followUpRefresh);
+        if (pausedOnce) {
+            handler.postDelayed(followUpRefresh, RESUME_REFRESH_MS);
+        }
     }
 
     @Override
     protected void onPause() {
         shown = false;
+        pausedOnce = true;
         feed.pause();
+        handler.removeCallbacks(followUpRefresh);
         handler.removeCallbacks(reload);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        if (sortSheet != null) {
+            sortSheet.dismiss();
+            sortSheet = null;
+        }
         handler.removeCallbacksAndMessages(null);
+        if (factFilter != null) factFilter.destroy();
+        hostActions.destroy();
         feed.unbind();
         worker.shutdownNow();
         if (covers != null) covers.release();
@@ -360,7 +383,8 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
 
     @Override
     public void onHostsChanged() {
-        scheduleReload();
+        // Every poll reports its PC, changed or not; only news is worth reading the library and binding the grid for.
+        if (drawn.changed(feed.hosts(), false)) scheduleReload();
     }
 
     private void scheduleReload() {
@@ -379,25 +403,48 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         }
         final ConsoleRepository repo = repository;
         final List<ComputerDetails> hosts = feed.hosts();
+        drawn.set(hosts, false);
         final String signature = ConsoleHomeActivity.signature(hosts);
         final boolean refresh = !signature.equals(refreshedSignature);
         refreshedSignature = signature;
         final int mine = ++generation;
         final Set<String> online = onlineOf(hosts);
+        final String hostFilter = HomeHostFilter.chosen(this);
         if (refresh) loading.setVisibility(View.VISIBLE);
         worker.execute(() -> {
             try {
-                show(mine, HomeModel.of(repo.cached(hosts), online, HomeModel.launchDenied(hosts)), !refresh);
+                HomeModel cached = HomeModel.of(repo.cached(hosts), online, HomeModel.launchDenied(hosts), hostFilter);
+                show(mine, cached, cached.sorted(view), !refresh);
                 if (refresh) {
                     ConsoleSnapshot fresh = repo.refresh(hosts);
-                    show(mine, HomeModel.of(fresh, online, HomeModel.launchDenied(hosts)), true);
+                    HomeModel freshModel = HomeModel.of(fresh, online, HomeModel.launchDenied(hosts), hostFilter);
+                    show(mine, freshModel, freshModel.sorted(view), true);
+                    redrawAtNextPoll(mine);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                clearRefreshedSignature(mine);
+                redrawAtNextPoll(mine);
             } catch (RuntimeException e) {
-                com.limelight.LimeLog.warning("All games could not load: " + e);
-                show(mine, HomeModel.empty(), true);
+                LimeLog.warning("All games could not load: " + e);
+                clearRefreshedSignature(mine);
+                show(mine, HomeModel.empty(), HomeModel.empty(), true);
+                redrawAtNextPoll(mine);
             }
+        });
+    }
+
+    /** Clears the refreshed signature if no newer reload took over, so the next poll retries the refresh. */
+    private void clearRefreshedSignature(int mine) {
+        runOnUiThread(() -> {
+            if (mine == generation) refreshedSignature = null;
+        });
+    }
+
+    /** A read of the PCs changed what is saved, and a failed load drew nothing: the next poll draws again, once. */
+    private void redrawAtNextPoll(int mine) {
+        runOnUiThread(() -> {
+            if (mine == generation) drawn.forget();
         });
     }
 
@@ -409,9 +456,10 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         return online;
     }
 
-    private void show(int mine, HomeModel next, boolean done) {
+    private void show(int mine, HomeModel raw, HomeModel next, boolean done) {
         runOnUiThread(() -> {
             if (mine != generation || isFinishing() || isDestroyed()) return;
+            unsortedModel = raw;
             model = next;
             if (done) {
                 loaded = true;
@@ -419,8 +467,10 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
             }
             // A filter the library no longer has (the last game of a store went) falls back to All once it has loaded.
             if (loaded && !next.filters.isEmpty() && filterOf(next, filter) == null) filter = HomeModel.FILTER_ALL;
+            capsule.show(next);
             bindFilters();
             bindGrid(false);
+            if (done) factFilter.loadFacts();
         });
     }
 
@@ -436,12 +486,20 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         return model.cardsUnder(filter);
     }
 
+    /** The cards a filter shows whose titles have every word of the search, in Home's search's order; all without one. */
+    static List<HomeModel.GameCard> cardsOf(HomeModel model, String filter, String query) {
+        List<HomeModel.GameCard> cards = cardsOf(model, filter);
+        return query.trim().isEmpty() ? cards : HomeSearch.matches(cards, query);
+    }
+
     /** A chip's name: All, Installed, Games, the store's or collection's, Other apps, Not added or Hidden. */
-    static CharSequence labelOf(android.content.Context context, HomeModel.Filter f) {
+    static CharSequence labelOf(Context context, HomeModel.Filter f) {
         if (f.storeName != null) return f.storeName;
         switch (f.key) {
             case HomeModel.FILTER_INSTALLED:
                 return context.getString(R.string.console_filter_installed);
+            case HomeModel.FILTER_NOT_INSTALLED:
+                return context.getString(R.string.console_chip_not_installed);
             case HomeModel.FILTER_GAMES:
                 return context.getString(R.string.console_row_games);
             case HomeModel.FILTER_OTHER:
@@ -494,13 +552,14 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
             View chip = filterRow.getChildAt(i);
             chip.setSelected(filter.equals(chip.getTag()));
         }
+        factFilter.bindFactChips();
     }
 
     /** The name, then the count a shade lighter. */
     private static CharSequence chipText(CharSequence label, int count) {
         SpannableStringBuilder text = new SpannableStringBuilder(label).append("  ");
         int start = text.length();
-        text.append(String.format(java.util.Locale.getDefault(), "%d", count));
+        text.append(String.format(Locale.getDefault(), "%d", count));
         text.setSpan(new CharacterStyle() {
             @Override
             public void updateDrawState(TextPaint paint) {
@@ -523,10 +582,18 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         // no position for it (the cached library, then a refresh that answers at once).
         String before = list.hasFocus() ? focusedKey : null;
         int at = focusedAt;
+        String query = searchBar == null ? "" : searchBar.query();
+        List<HomeModel.GameCard> filtered = HomeModel.FILTER_UNADDED.equals(filter) && unaddedSortOverride != null
+                ? (query.trim().isEmpty() ? model.cardsUnder(filter, unaddedSortOverride)
+                        : HomeSearch.matches(model.cardsUnder(filter, unaddedSortOverride), query))
+                : cardsOf(model, filter, query);
         List<ShelfAdapter.Item> items = new ArrayList<>();
-        for (HomeModel.GameCard card : cardsOf(model, filter)) items.add(new ShelfAdapter.Item(card.key, card, null));
+        for (HomeModel.GameCard card : factFilter.withFacts(filtered)) {
+            items.add(new ShelfAdapter.Item(card.key, card, null));
+        }
         adapter.setItems(SHELF, items);
         boolean none = items.isEmpty();
+        ((TextView) empty).setText(query.trim().isEmpty() ? R.string.console_all_games_empty : R.string.library_no_matches);
         empty.setVisibility(none && loaded ? View.VISIBLE : View.GONE);
         if (newFilter) {
             grid.scrollToPosition(0);
@@ -592,15 +659,17 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
         boolean hide = !card.hidden();
         CharSequence star = getString(remove ? R.string.console_favourite_remove : R.string.console_favourite_add);
         CharSequence hiding = getString(hide ? R.string.applist_menu_hide_app : R.string.applist_menu_show_app);
-        CharSequence openPlay = OpenPlay.menuLabel(this, card.hostUuid, card.appId);
-        UiHelper.showDialog(this, new com.limelight.ui.NavigationDialogBuilder(this)
+        CharSequence openPlay = OpenPlay.menuLabel(this, card.hostUuid, card.appId,
+                card.source != null ? card.source.stableId() : "");
+        UiHelper.showDialog(this, new NavigationDialogBuilder(this)
                 .setTitle(card.title)
                 .setItems(copies.isEmpty() ? new CharSequence[]{star, openPlay}
                         : new CharSequence[]{star, openPlay, hiding}, (dialog, which) -> {
                     if (which == 0) {
                         setFavourite(card, !remove);
                     } else if (which == 1) {
-                        OpenPlay.toggle(this, card.hostUuid, card.hostName, card.appId, card.source != null ? card.source.stableId() : "", card.title);
+                        OpenPlay.toggle(this, card.hostUuid, card.hostName, card.appId,
+                                card.source != null ? card.source.stableId() : "", card.title);
                     } else {
                         setHidden(copies, hide);
                     }
@@ -615,11 +684,11 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
             try {
                 repo.setHidden(copies, hide);
             } catch (RuntimeException e) {
-                com.limelight.LimeLog.warning("All games could not hide a game: " + e);
+                LimeLog.warning("All games could not hide a game: " + e);
             }
             runOnUiThread(() -> {
                 for (ConsoleSnapshot.Source copy : copies) {
-                    com.limelight.utils.FrontendSync.appListChanged(this, feed.host(copy.hostUuid));
+                    FrontendSync.appListChanged(this, feed.host(copy.hostUuid));
                 }
                 scheduleReload();
             });
@@ -634,7 +703,7 @@ public class AllGamesActivity extends NightjarActivity implements HostFeed.Liste
             try {
                 repo.setFavourite(card.hostUuid, card.hostName, key, card.appId, card.title, starred);
             } catch (RuntimeException e) {
-                com.limelight.LimeLog.warning("All games could not update a favourite: " + e);
+                LimeLog.warning("All games could not update a favourite: " + e);
             }
             runOnUiThread(this::scheduleReload);
         });

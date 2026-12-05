@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="controller_mapping_title">Кнопки контроллера</string>
-    <string name="controller_mapping_summary">Переназначение кнопок для каждой модели контроллера</string>
+    <string name="controller_mapping_title">Переназначение кнопок</string>
+    <string name="controller_mapping_summary">Переназначьте кнопки и стики или измените тип контроллера для ПК, если игры показывают неверные подсказки кнопок.</string>
     <string name="controller_mapping_intro">Нажмите «Назначить кнопку», затем нажмите кнопку контроллера, которую нужно переназначить.\nИзменения вступят в силу со следующей трансляции.</string>
     <string name="controller_mapping_waiting">Подключите контроллер и нажмите «Назначить кнопку».</string>
     <string name="controller_mapping_unnamed">Контроллер</string>
@@ -23,5 +23,5 @@
     <string name="controller_connect_as">Подключать как</string>
     <string name="controller_connect_as_automatic">Автоматически</string>
     <string name="controller_connect_as_xbox_summary">Xbox (без датчиков движения и тачпада)</string>
-    <string name="pc_tap_to_pair">%1$s\nНажмите для сопряжения</string>
+    <string name="controller_button_scan">Дополнительная кнопка %1$s</string>
 </resources>

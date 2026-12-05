@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_list_gamepad_menu_combo">Buttons to show/hide the Control Center</string>
+    <string name="summary_list_gamepad_menu_combo">Hold this button combo to open the Control Center, and again to close it. Pick a combo your games do not use; the stream exit shortcut can’t be picked.</string>
+    <string name="gamepad_menu_combo_unset">Unset</string>
+    <string name="gamepad_menu_combo_reset">Reset</string>
+    <string-array name="gamepad_menu_combo_names" translatable="false">
+        <item>@string/gamepad_menu_combo_unset</item>
+        <item>Start+Select</item>
+        <item>Start+Select+LB+RB</item>
+        <item>Select+LB+RB+Y</item>
+        <item>Start+LB+RB+A</item>
+        <item>Start+LB+RB+B</item>
+        <item>LB+RB+X+Y</item>
+        <item>LB+RB+A+B</item>
+    </string-array>
+    <string-array name="gamepad_menu_combo_values" translatable="false">
+        <item>unset</item>
+        <item>start_select</item>
+        <item>start_select_lb_rb</item>
+        <item>select_lb_rb_y</item>
+        <item>start_lb_rb_a</item>
+        <item>start_lb_rb_b</item>
+        <item>lb_rb_x_y</item>
+        <item>lb_rb_a_b</item>
+    </string-array>
+</resources>

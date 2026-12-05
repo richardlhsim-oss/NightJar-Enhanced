@@ -8,9 +8,24 @@
 //! it, or did not. The host clamps either to what the device and the encoder allow, and says
 //! so per field.
 //!
+//! A bitrate is in the unit of the launch, in both directions. A client that sent the bitrate
+//! its user set (`x-ml-video.configuredBitrateKbps`) asks for one in that unit and the
+//! encoder gets what a launch with it would have, less the share for error correction, audio
+//! and overhead; a client that sent none asks for the encoder's own. Rubylight 6.0.1 and
+//! older took every number as the encoder's own.
+//!
 //! So results can come out of request order: one for a rate carries the bitrate the host set
 //! when the request came, and a bitrate-only request sent after it is answered first. A client
 //! takes a result's bitrate only when no result for a later serial came before it.
+//!
+//! A request with both values 0 asks for nothing: it is invalid as a change and is the
+//! [query](RateChangeRequest::query) for what the stream runs at. Every host that takes 0x553C
+//! answers it without changing anything (no bitrate, no rate, and the host's controllers stay
+//! in charge): the result's bitrate and rate are the stream's as the host counts them, the
+//! bitrate in the unit the host takes requests in. Its statuses only say nothing changed (the
+//! bitrate unchanged and the rate refused as invalid, or both unchanged when the host could not
+//! load the device's configuration), so a client reads the values alone. Sending that bitrate back leaves the encoder where it is on a
+//! host of either kind, so a client asks first and keeps or steers from the answer.
 //!
 //! Request, little-endian: version u8, reserved u8, reserved u16, serial u32, bitrate_kbps
 //! u32, fps_millihz u32; 0 leaves that value unchanged. Result: version u8, reserved u8 x3,
@@ -42,6 +57,23 @@ pub struct RateChangeRequest {
 }
 
 impl RateChangeRequest {
+    /// The query: a request that asks for nothing, which every host taking 0x553C answers
+    /// without changing anything, with the stream's bitrate and rate as it counts them (the
+    /// bitrate in the unit it takes requests in). A client sends it before it keeps or steers
+    /// the bitrate, so the numbers it sends later are in the host's unit.
+    pub fn query(serial: u32) -> Self {
+        Self {
+            serial,
+            bitrate_kbps: 0,
+            fps_millihz: 0,
+        }
+    }
+
+    /// Asks for nothing: [`Self::query`]. Invalid as a change ([`Self::valid`]).
+    pub fn is_query(&self) -> bool {
+        self.bitrate_kbps == 0 && self.fps_millihz == 0
+    }
+
     pub fn encode(&self) -> [u8; RATE_CHANGE_REQUEST_BYTES] {
         let mut out = [0; RATE_CHANGE_REQUEST_BYTES];
         out[0] = VERSION;
@@ -264,6 +296,30 @@ mod tests {
                 Some(valid),
                 "{bitrate_kbps} {fps_millihz}"
             );
+        }
+    }
+
+    #[test]
+    fn the_query_asks_for_nothing_and_is_no_change() {
+        let query = RateChangeRequest::query(9);
+        assert_eq!(
+            query,
+            RateChangeRequest {
+                serial: 9,
+                bitrate_kbps: 0,
+                fps_millihz: 0,
+            }
+        );
+        assert!(query.is_query());
+        assert!(!query.valid(), "as a change it stays invalid");
+        assert_eq!(RateChangeRequest::decode(&query.encode()), Some(query));
+        for (bitrate_kbps, fps_millihz) in [(20_000, 0), (0, 60_000), (20_000, 60_000)] {
+            let request = RateChangeRequest {
+                serial: 9,
+                bitrate_kbps,
+                fps_millihz,
+            };
+            assert!(!request.is_query(), "{bitrate_kbps} {fps_millihz}");
         }
     }
 

@@ -5,8 +5,8 @@
 
 use super::depacketizer::Depacketizer;
 use super::{
-    is_before16, is_before32, le32, FecBlock, FecStatus, Io, Packet, VideoConfig, VideoSignal,
-    VideoSink, FLAG_CONTAINS_PIC_DATA, FLAG_EOF, FLAG_SOF, MAX_RTP_HEADER_SIZE,
+    is_before16, is_before32, le32, rtp_data_offset, FecBlock, FecStatus, Io, Packet, VideoConfig,
+    VideoSignal, VideoSink, FLAG_CONTAINS_PIC_DATA, FLAG_EOF, FLAG_SOF, MAX_RTP_HEADER_SIZE,
     NV_VIDEO_PACKET_SIZE,
 };
 use crate::fec::ReedSolomon;
@@ -34,11 +34,21 @@ pub(super) struct RtpQueue {
     next_contiguous_seq: u16,
     missing_packets: u32,
     use_fast_queue_path: bool,
+    /// One bit per `data + parity` offset of the block, so that a duplicate costs no scan:
+    /// 57 words cover the 3,632 packets of the largest block.
+    seen: [u64; 57],
+    /// High-water mark of `seen` words touched by the current block, cleared on the next.
+    seen_words: usize,
+    /// For early chunks: maps data packet offset to its index in `pending` (`u16::MAX` if absent),
+    /// making [`Self::forward_ready`] O(1) when a hole fills.
+    pending_slot: Vec<u16>,
+    /// The pending block's first timestamp and its presentation time.
+    block_timestamp: u32,
+    block_presentation_us: u64,
     reported_lost_frame: bool,
 
     current_frame: u32,
 
-    multi_fec_capable: bool,
     current_block: u8,
     last_block: u8,
 
@@ -46,8 +56,7 @@ pub(super) struct RtpQueue {
     received_oos_data: bool,
 
     packet_size: usize,
-    rfi: bool,
-    fec_supported: bool,
+    pub(super) rfi: bool,
     records: bool,
     /// Records go to the depacketizer as their packets arrive instead of when the frame
     /// completes ([`VideoConfig::early_chunks`]).
@@ -55,11 +64,15 @@ pub(super) struct RtpQueue {
     /// Data packets of the pending block already given to the depacketizer: the run from the
     /// block's first packet with no hole. They stay pending for FEC recovery.
     forwarded: u32,
+    /// Blocks of a conventional frame go to the depacketizer as they complete instead of all
+    /// at its last block ([`Self::queue_completed_ahead`]).
+    process_ahead: bool,
 
     /// FEC recovery's code and scratch, kept so that recovering a block allocates nothing.
     fec: Option<ReedSolomon>,
     fec_missing: Vec<bool>,
     fec_shards: Vec<Box<[u8]>>,
+    fec_staged: Vec<Packet>,
 }
 
 impl RtpQueue {
@@ -80,27 +93,38 @@ impl RtpQueue {
             next_contiguous_seq: 0,
             missing_packets: 0,
             use_fast_queue_path: false,
+            seen: [0; 57],
+            seen_words: 0,
+            pending_slot: Vec::new(),
+            block_timestamp: 0,
+            block_presentation_us: 0,
             reported_lost_frame: false,
             current_frame: 1,
-            multi_fec_capable: config.at_least(7, 1, 431),
             current_block: 0,
             last_block: 0,
             last_oos_frame_pts: 0,
             received_oos_data: false,
             packet_size: config.packet_size,
             rfi: config.rfi,
-            fec_supported: config.app_version[0] >= 5,
             records: config.pyrowave_records,
             early: config.pyrowave_records && config.early_chunks,
             forwarded: 0,
+            process_ahead: !config.pyrowave_records,
             fec: None,
             fec_missing: Vec::new(),
             fec_shards: Vec::new(),
+            fec_staged: Vec::new(),
         }
     }
 
     pub(super) fn current_frame_number(&self) -> u32 {
         self.current_frame
+    }
+
+    /// The previous behaviour, every block of a frame processed at its last, for comparison.
+    #[cfg(test)]
+    pub(super) fn set_process_ahead(&mut self, on: bool) {
+        self.process_ahead = on && !self.records;
     }
 
     fn purge_pending<S: VideoSink>(&mut self, io: &mut Io<S>) {
@@ -109,7 +133,12 @@ impl RtpQueue {
         }
     }
 
-    fn purge_completed<S: VideoSink>(&mut self, io: &mut Io<S>) {
+    fn purge_completed<S: VideoSink>(
+        &mut self,
+        depacketizer: &mut Depacketizer,
+        io: &mut Io<S>,
+    ) {
+        depacketizer.rewind();
         for packet in self.completed.drain(..) {
             io.pools.recycle_packet(packet.buf);
         }
@@ -166,24 +195,38 @@ impl RtpQueue {
         is_parity: bool,
         is_fec_recovery: bool,
     ) -> Result<(), Packet> {
+        // The block's offsets are a contiguous run, so a bitmap covers them all.
+        let offset = usize::from(packet.seq.wrapping_sub(self.buffer_lowest_seq));
+        let word = offset / 64;
+        let bit = 1u64 << (offset % 64);
+        if self.seen.get(word).is_some_and(|w| w & bit != 0) {
+            return Err(packet);
+        }
+        if let Some(w) = self.seen.get_mut(word) {
+            *w |= bit;
+            self.seen_words = self.seen_words.max(word + 1);
+        }
         let mut out_of_sequence = false;
         if self.use_fast_queue_path && packet.seq == self.next_contiguous_seq {
             self.next_contiguous_seq = packet.seq.wrapping_add(1);
         } else {
-            for entry in &self.pending {
-                if packet.seq == entry.seq {
-                    return Err(packet);
-                } else if is_before16(packet.seq.into(), entry.seq.into()) {
-                    out_of_sequence = true;
-                }
-            }
-            // An out-of-order packet leaves next_contiguous_seq behind, so stay on the slow
-            // path for the rest of this block to catch duplicates.
+            out_of_sequence = !self.pending.is_empty()
+                && is_before16(packet.seq.into(), self.received_highest_seq.into());
             self.use_fast_queue_path = false;
         }
 
         packet.is_parity = is_parity;
-        packet.presentation_time_us = u64::from(packet.timestamp) * 1000 / 90;
+        // All packets of a block share the timestamp: divide once per block, when the first
+        // arrives (a recovered packet takes the head's timestamp, so it matches too).
+        if self.pending.is_empty() {
+            self.block_presentation_us = u64::from(packet.timestamp) * 1000 / 90;
+            self.block_timestamp = packet.timestamp;
+        }
+        packet.presentation_time_us = if packet.timestamp == self.block_timestamp {
+            self.block_presentation_us
+        } else {
+            u64::from(packet.timestamp) * 1000 / 90
+        };
         packet.rtp_timestamp = packet.timestamp;
 
         // Recovered packets are ours, so they say nothing about reordering on the network.
@@ -199,7 +242,11 @@ impl RtpQueue {
             }
         }
 
+        let slot = self.pending.len();
         self.pending.push(packet);
+        if self.early && !is_parity && offset < self.pending_slot.len() {
+            self.pending_slot[offset] = slot as u16;
+        }
         Ok(())
     }
 
@@ -240,10 +287,6 @@ impl RtpQueue {
             return 0;
         }
 
-        if !self.fec_supported {
-            return -1;
-        }
-
         let (data, parity) = (
             self.buffer_data_packets as usize,
             self.buffer_parity_packets as usize,
@@ -272,7 +315,11 @@ impl RtpQueue {
             packet.buf[packet.len..receive_size].fill(0);
             self.fec_shards[index] = std::mem::take(&mut packet.buf);
         }
-        for (shard, &missing) in self.fec_shards.iter_mut().zip(&self.fec_missing) {
+        let data_packets = self.buffer_data_packets as usize;
+        for (shard, &missing) in self.fec_shards[..data_packets]
+            .iter_mut()
+            .zip(&self.fec_missing[..data_packets])
+        {
             if missing {
                 *shard = io.pools.packet();
             }
@@ -291,13 +338,13 @@ impl RtpQueue {
 
         let head_header = self.pending[0].buf[0];
         let head_timestamp = self.pending[0].timestamp;
-        let data_packets = self.buffer_data_packets as usize;
-        for index in 0..total {
+        self.fec_staged.clear();
+        for index in 0..data_packets {
             if !self.fec_missing[index] {
                 continue;
             }
             let buf = std::mem::take(&mut self.fec_shards[index]);
-            if ret != 0 || index >= data_packets {
+            if ret != 0 {
                 io.pools.recycle_packet(buf);
                 continue;
             }
@@ -328,11 +375,22 @@ impl RtpQueue {
                 continue;
             }
             recovered.len = self.packet_size + offset;
+            self.fec_staged.push(recovered);
+        }
+        if ret != 0 {
+            for packet in self.fec_staged.drain(..) {
+                io.pools.recycle_packet(packet.buf);
+            }
+            return -1;
+        }
+        let mut staged = std::mem::take(&mut self.fec_staged);
+        for recovered in staged.drain(..) {
             io.stats.packets_recovered += 1;
             if let Err(packet) = self.queue_packet(recovered, false, true) {
                 io.pools.recycle_packet(packet.buf);
             }
         }
+        self.fec_staged = staged;
         ret
     }
 
@@ -357,15 +415,17 @@ impl RtpQueue {
             packet.receive_time_us = self.buffer_first_recv_time_us;
             depacketizer.queue_early_packet(packet, io);
             self.forwarded += 1;
-            let waiting = self.pending.len() - self.received_parity_packets as usize;
-            if waiting <= self.forwarded as usize {
+            let next_offset = self.forwarded as usize;
+            if next_offset >= self.received_data_packets as usize
+                || next_offset >= self.pending_slot.len()
+            {
                 return;
             }
-            let seq = self.buffer_lowest_seq.wrapping_add(self.forwarded as u16);
-            let Some(next) = self.pending.iter().rposition(|p| !p.is_parity && p.seq == seq) else {
+            let slot = self.pending_slot[next_offset];
+            if slot == u16::MAX {
                 return;
-            };
-            index = next;
+            }
+            index = usize::from(slot);
         }
     }
 
@@ -379,6 +439,7 @@ impl RtpQueue {
     ) {
         let lowest = self.buffer_lowest_seq;
         let start = self.completed.len();
+        let in_order = self.use_fast_queue_path;
         for mut packet in self.pending.drain(..) {
             if packet.is_parity {
                 io.pools.recycle_packet(packet.buf);
@@ -388,7 +449,10 @@ impl RtpQueue {
             packet.receive_time_us = self.buffer_first_recv_time_us;
             self.completed.push(packet);
         }
-        self.completed[start..].sort_by_key(|p| p.seq.wrapping_sub(lowest));
+        // A block that arrived in order is sorted already.
+        if !in_order {
+            self.completed[start..].sort_unstable_by_key(|p| p.seq.wrapping_sub(lowest));
+        }
         if self.early {
             let forwarded = std::mem::take(&mut self.forwarded) as usize;
             for (index, packet) in self.completed.drain(start..).enumerate() {
@@ -406,10 +470,41 @@ impl RtpQueue {
         depacketizer: &mut Depacketizer,
         io: &mut Io<S>,
     ) {
-        // Room for the whole frame up front (records add 8 bytes per packet).
-        depacketizer.reserve(self.completed.len() * (self.packet_size + 8) + 4);
-        for packet in self.completed.drain(..) {
-            depacketizer.queue_rtp_packet(packet, io);
+        let ahead = depacketizer.take_ahead();
+        // Room for the rest of the frame up front (records add 8 bytes per packet).
+        depacketizer.reserve((self.completed.len() - ahead) * (self.packet_size + 8) + 4);
+        for (index, packet) in self.completed.drain(..).enumerate() {
+            if index < ahead {
+                io.pools.recycle_packet(packet.buf);
+            } else {
+                depacketizer.queue_rtp_packet(packet, io);
+            }
+        }
+    }
+
+    /// Processes the completed blocks of a frame whose last block is still to come, so that
+    /// the last block's packets are all that remain when it completes. They stay in the
+    /// completed list until then: a lost frame or a recovery change rewinds the depacketizer
+    /// ([`Depacketizer::rewind`]) and the frame is processed again or dropped as before.
+    fn queue_completed_ahead<S: VideoSink>(
+        &mut self,
+        depacketizer: &mut Depacketizer,
+        io: &mut Io<S>,
+    ) {
+        if !self.process_ahead {
+            return;
+        }
+        let start = depacketizer.ahead();
+        if start == 0 {
+            // Room for the whole frame, guessed from the blocks so far.
+            let blocks = usize::from(self.last_block) + 1;
+            let done = usize::from(self.current_block);
+            depacketizer.reserve(self.completed.len() * blocks / done * self.packet_size + 4);
+        }
+        for packet in &self.completed[start..] {
+            if !depacketizer.queue_ahead(packet, io) {
+                break;
+            }
         }
     }
 
@@ -456,36 +551,60 @@ impl RtpQueue {
         result
     }
 
+    /// Whether `add_packet` would reject this unencrypted datagram before reading anything else,
+    /// so the caller can drop it without taking a packet buffer. Mirrors the rejections that
+    /// `add_ordinary` makes first, and counts nothing. A PyroWave record stream is never rejected
+    /// here.
+    pub(super) fn rejects_datagram(&self, datagram: &[u8]) -> bool {
+        if self.records || datagram.is_empty() {
+            return false;
+        }
+        let offset = rtp_data_offset(datagram[0]);
+        if datagram.len() < offset + NV_VIDEO_PACKET_SIZE {
+            return true;
+        }
+        let frame = le32(datagram, offset + 4);
+        let block = (datagram[offset + 11] >> 4) & 3;
+        if is_before32(frame, self.current_frame)
+            || (frame == self.current_frame && block < self.current_block)
+        {
+            return true;
+        }
+        if frame == self.current_frame && block == self.current_block && !self.pending.is_empty() {
+            let seq = u16::from_be_bytes([datagram[2], datagram[3]]);
+            return is_before16(seq.into(), self.next_contiguous_seq.into());
+        }
+        false
+    }
+
     fn add_ordinary<S: VideoSink>(
         &mut self,
-        mut packet: Packet,
+        packet: Packet,
         depacketizer: &mut Depacketizer,
         io: &mut Io<S>,
     ) -> Result<(), Packet> {
-        if is_before16(packet.seq.into(), self.next_contiguous_seq.into()) {
-            return Err(packet);
-        }
         let offset = packet.data_offset();
         if packet.len < offset + NV_VIDEO_PACKET_SIZE {
             return Err(packet);
-        }
-        // Legacy hosts look like single-block multi-FEC hosts.
-        if !self.multi_fec_capable {
-            packet.buf[offset + 10] = 0x10;
-            packet.buf[offset + 11] = 0;
         }
         let frame = le32(&packet.buf, offset + 4);
         let fec_info = le32(&packet.buf, offset + 12);
         let blocks = packet.buf[offset + 11];
 
-        if is_before16(frame, self.current_frame) {
-            return Err(packet);
-        }
-
         let fec_index = (fec_info & 0x3F_F000) >> 12;
         let block = (blocks >> 4) & 0x3;
 
-        if frame == self.current_frame && block < self.current_block {
+        if is_before32(frame, self.current_frame)
+            || (frame == self.current_frame && block < self.current_block)
+        {
+            return Err(packet);
+        }
+
+        if frame == self.current_frame
+            && block == self.current_block
+            && !self.pending.is_empty()
+            && is_before16(packet.seq.into(), self.next_contiguous_seq.into())
+        {
             return Err(packet);
         }
 
@@ -498,7 +617,7 @@ impl RtpQueue {
                 // Losing one block loses the rest of its frame.
                 if self.last_block != 0 && self.current_frame == frame {
                     self.purge_pending(io);
-                    self.purge_completed(io);
+                    self.purge_completed(depacketizer, io);
                     if !self.reported_lost_frame {
                         self.notify_frame_lost(depacketizer, io, self.current_frame, false);
                     }
@@ -516,10 +635,9 @@ impl RtpQueue {
                 0
             };
             if block != expected {
-                self.report_fec_status(io);
                 self.purge_pending(io);
-                self.purge_completed(io);
-                if !self.reported_lost_frame {
+                self.purge_completed(depacketizer, io);
+                if self.current_frame != frame || !self.reported_lost_frame {
                     self.notify_frame_lost(depacketizer, io, frame, false);
                 }
                 self.current_frame = frame.wrapping_add(1);
@@ -530,7 +648,7 @@ impl RtpQueue {
 
             self.purge_pending(io);
             if self.current_frame != frame {
-                self.purge_completed(io);
+                self.purge_completed(depacketizer, io);
                 // A whole frame went missing. The frame before this one may already have been
                 // reported by the speculative RFI logic.
                 if self.current_frame.wrapping_add(1) != frame || !self.reported_lost_frame {
@@ -550,8 +668,15 @@ impl RtpQueue {
             self.received_highest_seq = 0;
             self.missing_packets = 0;
             self.use_fast_queue_path = true;
+            self.seen[..self.seen_words].fill(0);
+            self.seen_words = 0;
             self.reported_lost_frame = false;
             self.buffer_data_packets = (fec_info & 0xFFC0_0000) >> 22;
+            if self.early {
+                let data = self.buffer_data_packets as usize;
+                self.pending_slot.clear();
+                self.pending_slot.resize(data, u16::MAX);
+            }
             self.fec_percentage = (fec_info & 0xFF0) >> 4;
             self.buffer_parity_packets =
                 (self.buffer_data_packets * self.fec_percentage).div_ceil(100);
@@ -610,6 +735,7 @@ impl RtpQueue {
             self.stage_complete_fec_block(depacketizer, io);
             if self.current_block < self.last_block {
                 self.current_block += 1;
+                self.queue_completed_ahead(depacketizer, io);
             } else {
                 self.submit_completed_frame(depacketizer, io);
                 self.current_frame = self.current_frame.wrapping_add(1);
@@ -619,3 +745,6 @@ impl RtpQueue {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

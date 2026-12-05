@@ -6,7 +6,8 @@
     <string name="pc_keyboard_layout_us">Anglais (US)</string>
     <string name="pc_keyboard_layout_de">Allemand (QWERTZ)</string>
     <string name="pc_keyboard_layout_title">Disposition du clavier</string>
-    <string name="pc_keyboard_layout_summary">La disposition du clavier PC à l’écran. Ses touches envoient des positions de touche : c’est donc la disposition du clavier Windows sur le PC qui décide du caractère tapé. Réglez les deux sur la même disposition.</string>
+    <string name="pc_keyboard_layout_summary">Libellés des touches du clavier PC à l’écran. Alignez-les sur la disposition Windows de votre PC pour taper les bons caractères.</string>
     <string name="pc_keyboard_size_title">Taille du clavier</string>
     <string name="pc_keyboard_opacity_title">Opacité du clavier</string>
+    <string name="pc_keyboard_layout_fr">Français (AZERTY)</string>
 </resources>

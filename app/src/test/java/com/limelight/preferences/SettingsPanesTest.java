@@ -27,6 +27,12 @@ import static org.junit.Assert.*;
         shadows = com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
         instrumentedPackages = "com.limelight.nvstream.jni")
 public class SettingsPanesTest {
+    /** These tests walk the whole list of sections: More settings is open, as for a user who chose it. */
+    @org.junit.Before
+    public void openMoreSettings() {
+        StreamSettings.rememberRail(org.robolectric.RuntimeEnvironment.getApplication(), true);
+    }
+
     private static final String WIDE = "w1280dp-h720dp-land-mdpi";
     private static final String TV = "w960dp-h540dp-land-television-xhdpi";
 
@@ -109,24 +115,25 @@ public class SettingsPanesTest {
             StreamSettings screen = controller.get();
             assertTrue(screen.getFragmentManager().findFragmentById(R.id.settings_sections)
                     instanceof StreamSettings.RootFragment);
-            assertEquals("video", shownSection(screen));
+            assertEquals("simple", shownSection(screen));
             assertEquals(screen.getString(R.string.settings), screen.getTitle().toString());
             assertNull("the selected tab names the page", ((com.google.android.material.appbar.MaterialToolbar)
                     screen.findViewById(R.id.settings_toolbar)).getTitle());
             assertEquals(View.VISIBLE, screen.findViewById(R.id.shell_bar).getVisibility());
             ListView list = sections(screen);
-            assertTrue("the section on the right is marked on the left", list.isItemChecked(row(list, "video")));
+            assertTrue("the section on the right is marked on the left", list.isItemChecked(row(list, "simple")));
         } finally { controller.pause().stop().destroy(); }
     }
 
     @Test @Config(qualifiers = TV)
-    public void aTelevisionShowsControlsFirstAndFocusesTheSections() {
+    public void aTelevisionShowsRecommendedFirstAndFocusesTheSections() {
         ActivityController<StreamSettings> controller = open();
         try {
             StreamSettings screen = controller.get();
-            assertEquals("input", shownSection(screen));
+            assertEquals("simple", shownSection(screen));
             ListView list = sections(screen);
             assertTrue("first focus is on content, not the toolbar", list.hasFocus());
+            assertTrue("Recommended is marked on the left", list.isItemChecked(row(list, "simple")));
             assertFalse(content(screen).hasFocus());
         } finally { controller.pause().stop().destroy(); }
     }
@@ -273,7 +280,7 @@ public class SettingsPanesTest {
                 if (summary != null) assertEquals(Integer.MAX_VALUE, summary.getMaxLines());
             }
             View row = screen.getLayoutInflater().inflate(R.layout.settings_section, list, false);
-            assertEquals(Math.round(64 * screen.getResources().getDisplayMetrics().density), row.getMinimumHeight());
+            assertEquals(Math.round(56 * screen.getResources().getDisplayMetrics().density), row.getMinimumHeight());
         } finally { controller.pause().stop().destroy(); }
     }
 
@@ -318,7 +325,7 @@ public class SettingsPanesTest {
             assertNotNull(result);
             result.getOnPreferenceClickListener().onPreferenceClick(result);
             settle(screen);
-            assertEquals("video", shownSection(screen));
+            assertEquals("simple", shownSection(screen));
             assertEquals("", view.getQuery().toString());
         } finally { controller.pause().stop().destroy(); }
     }
@@ -397,17 +404,17 @@ public class SettingsPanesTest {
     }
 
     @Test @Config(qualifiers = WIDE)
-    public void theRailOpensAtItsTopWithPresetsFirstAlsoWhenRecreatedWide() {
+    public void theRailOpensAtItsTopWithRecommendedFirstAlsoWhenRecreatedWide() {
         ActivityController<StreamSettings> first = open();
         ListView rail = sections(first.get());
-        assertEquals("stream_presets", ((Preference) rail.getItemAtPosition(0)).getKey());
+        assertEquals("simple", ((Preference) rail.getItemAtPosition(0)).getKey());
         assertEquals(0, rail.getFirstVisiblePosition());
         assertEquals("the first row stands whole", rail.getListPaddingTop(), rail.getChildAt(0).getTop());
         ActivityController<StreamSettings> second = restore(WIDE, save(first));
         try {
             ListView list = sections(second.get());
-            assertEquals("stream_presets", ((Preference) list.getItemAtPosition(0)).getKey());
-            assertEquals("video", shownSection(second.get()));
+            assertEquals("simple", ((Preference) list.getItemAtPosition(0)).getKey());
+            assertEquals("simple", shownSection(second.get()));
         } finally { second.pause().stop().destroy(); }
     }
 
@@ -443,7 +450,7 @@ public class SettingsPanesTest {
     @Test @Config(qualifiers = WIDE)
     public void narrowingTheScreenOpensTheListWhenNoSectionWasPicked() {
         ActivityController<StreamSettings> wide = open();
-        assertEquals("video", shownSection(wide.get()));
+        assertEquals("simple", shownSection(wide.get()));
         ActivityController<StreamSettings> phone = restore(PHONE, save(wide));
         try {
             StreamSettings screen = phone.get();
@@ -474,7 +481,7 @@ public class SettingsPanesTest {
         ActivityController<StreamSettings> wide = restore(WIDE, save(phone));
         try {
             StreamSettings screen = wide.get();
-            assertEquals("video", shownSection(screen));
+            assertEquals("simple", shownSection(screen));
             assertTrue(screen.getFragmentManager().findFragmentById(R.id.settings_sections) instanceof StreamSettings.RootFragment);
         } finally { wide.pause().stop().destroy(); }
     }
@@ -522,7 +529,7 @@ public class SettingsPanesTest {
             result.getOnPreferenceClickListener().onPreferenceClick(result);
             settle(screen);
             assertEquals("", view.getQuery().toString());
-            assertEquals("video", shownSection(screen));
+            assertEquals("simple", shownSection(screen));
             screen.getOnBackPressedDispatcher().onBackPressed();
             settle(screen);
             assertEquals("the query is back", "bitrate", view.getQuery().toString());
@@ -533,6 +540,45 @@ public class SettingsPanesTest {
             settle(screen);
             assertEquals("the section it came from", "audio", shownSection(screen));
         } finally { controller.pause().stop().destroy(); }
+    }
+
+    /** Review, TV preview: "Search results" stood beside the bar's back arrow and again over the pane. Once, on every form. */
+    @Test @Config(qualifiers = WIDE)
+    public void searchResultsAreNamedOnceBesideTwoPanes() {
+        searchResultsAreNamedOnce();
+    }
+
+    @Test @Config(qualifiers = TV)
+    public void searchResultsAreNamedOnceOnATv() {
+        searchResultsAreNamedOnce();
+    }
+
+    @Test @Config(qualifiers = PHONE)
+    public void searchResultsAreNamedOnceOnAPhone() {
+        searchResultsAreNamedOnce();
+    }
+
+    private static void searchResultsAreNamedOnce() {
+        ActivityController<StreamSettings> controller = open();
+        try {
+            StreamSettings screen = controller.get();
+            screen.openSearch();
+            SearchView view = screen.findViewById(R.id.settings_search);
+            view.setQuery("controller", true);
+            settle(screen);
+            String title = screen.getString(R.string.settings_search_results);
+            java.util.List<View> named = new java.util.ArrayList<>();
+            collectShown(screen.getWindow().getDecorView(), title, named);
+            assertEquals("named once: " + named, 1, named.size());
+        } finally { controller.pause().stop().destroy(); }
+    }
+
+    private static void collectShown(View view, String text, java.util.List<View> found) {
+        if (view instanceof android.widget.TextView && view.isShown()
+                && text.contentEquals(((android.widget.TextView) view).getText())) found.add(view);
+        if (!(view instanceof android.view.ViewGroup)) return;
+        android.view.ViewGroup group = (android.view.ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) collectShown(group.getChildAt(i), text, found);
     }
 
     @Test @Config(qualifiers = WIDE)

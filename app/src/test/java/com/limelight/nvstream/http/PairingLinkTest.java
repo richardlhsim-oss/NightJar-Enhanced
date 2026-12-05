@@ -32,6 +32,7 @@ public class PairingLinkTest {
     public void readsTheLinkTheHostWrites() {
         PairingLink link = PairingLink.parse("  " + GOOD + "\n");
         assertNotNull(link);
+        assertEquals(GOOD, link.text);
         assertEquals("192.168.4.2", link.host);
         assertEquals(47989, link.port);
         assertEquals("4821", link.otp);
@@ -41,12 +42,29 @@ public class PairingLinkTest {
         assertArrayEquals(HexFormat.of().parseHex(FP), link.certSha256());
         assertTrue(PairingLink.looksLikeLink(GOOD));
 
+        PairingLink fromChat = PairingLink.parse("Here is my link: " + GOOD + " valid for 5m");
+        assertNotNull(fromChat);
+        assertEquals(GOOD, fromChat.text);
+
         PairingLink v6 = PairingLink.parse("rubylight://pair?v=1&host=%5Bfe80%3A%3A1%2525eth0%5D&port=00080&otp=1"
                 + "&fp=" + FP.toUpperCase() + "&name=%CF%80%20%2F%20100%25");
         assertNotNull(v6);
         assertEquals("[fe80::1%25eth0]", v6.host);
         assertEquals(80, v6.port);
         assertEquals("π / 100%", v6.name);
+    }
+
+    @Test
+    public void percentEncodedNulBytesRoundTripThroughJni() {
+        PairingLink link = PairingLink.parse(
+                "rubylight://pair?v=1&host=192.168.1.10&port=47989&otp=48%0021&pass=a%00b&id=id%001&fp="
+                        + FP + "&name=My%00PC");
+        assertNotNull(link);
+        assertEquals("48\u000021", link.otp);
+        assertEquals("a\u0000b", link.passphrase);
+        assertEquals("id\u00001", link.uniqueId);
+        assertEquals("My\u0000PC", link.name);
+        assertEquals("MyPC", link.shownName());
     }
 
     @Test

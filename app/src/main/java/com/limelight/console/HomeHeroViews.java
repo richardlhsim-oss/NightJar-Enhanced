@@ -22,16 +22,23 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * A hero's views for its game. On a phone a carousel of covers with the one Play over the middle cover's foot; on a handheld
- * the cover, its chips, title and buttons, with the other games to continue in a panel beside them.
+ * A hero's views for its game. On a phone its name and when it was played, then a carousel of covers with the one Play
+ * under the middle cover; on a handheld the cover, its chips, title and buttons, with the other games to continue in a panel
+ * beside them. The game hangs on the item as a tag, where {@link HomeHeroStage} finds whose art to show.
  */
 abstract class HomeHeroViews {
     final MaterialButton play;
     final ConsoleHomeAdapter.Listener listener;
     final Context context;
+    private final View item;
+    private final TextView name;
+    private final TextView line;
     HomeModel.GameCard game;
 
     HomeHeroViews(View root, ConsoleHomeAdapter.Listener listener) {
+        this.item = root;
+        this.name = root.findViewById(R.id.hero_title);
+        this.line = root.findViewById(R.id.hero_line);
         this.play = root.findViewById(R.id.hero_play);
         this.listener = listener;
         this.context = root.getContext();
@@ -46,8 +53,20 @@ abstract class HomeHeroViews {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) play.setFocusedByDefault(true);
         play.setOnFocusChangeListener((v, focused) -> {
             if (focused && game != null) listener.onHeroShown(game);
-            listener.onHeroFocus(focused ? play.getText() : null);
+            listener.onHeroFocus(focused ? "" : null);
         });
+    }
+
+    /**
+     * The hero is about this game now: its name, one line of what is known about it, and whose art the stage shows.
+     * {@code keepLine} keeps the line's place when there is nothing to say, where games change under a finger.
+     */
+    void name(HomeModel.GameCard card, boolean keepLine) {
+        name.setText(card.title);
+        CharSequence said = lineOf(context, card, System.currentTimeMillis());
+        line.setText(said);
+        line.setVisibility(said != null && said.length() > 0 ? View.VISIBLE : keepLine ? View.INVISIBLE : View.GONE);
+        item.setTag(HomeHeroStage.GAME, card);
     }
 
     /** {@code animate}: the game changed under a press, so the new one comes in; a refresh just writes. */
@@ -156,8 +175,9 @@ abstract class HomeHeroViews {
 
         private void write(HomeModel.GameCard card) {
             game = card;
+            name(card, true);
             play.setText(HomeHero.playLabel(card));
-            if (play.isFocused()) listener.onHeroFocus(play.getText());
+            if (play.isFocused()) listener.onHeroFocus("");
         }
 
         @Override
@@ -288,7 +308,7 @@ abstract class HomeHeroViews {
             }
             cover.setContentDescription(ShelfAdapter.CardHolder.describe(context, card, ShelfAdapter.CardHolder.whereOf(context, card),
                     ShelfAdapter.CardHolder.stateOf(context, card)));
-            title.setText(card.title);
+            name(card, false);
             boolean away = OfflineLook.allAway(card.hostUuids, hosts);
             CharSequence state = away ? context.getString(R.string.console_badge_asleep) : ShelfAdapter.CardHolder.stateOf(context, card);
             if (state == null) state = ShelfAdapter.CardHolder.availabilityOf(context, card);
@@ -299,15 +319,14 @@ abstract class HomeHeroViews {
             storeChip.setText(store);
             storeChip.setVisibility(store == null ? View.GONE : View.VISIBLE);
             play.setText(HomeHero.playLabel(card));
-            if (play.isFocused()) listener.onHeroFocus(play.getText());
+            if (play.isFocused()) listener.onHeroFocus("");
             favourite.setVisibility(card.notAdded() ? View.GONE : View.VISIBLE);
             favourite.setIconResource(card.favourite ? R.drawable.ic_star_filled : R.drawable.ic_glass_star);
             favourite.setSelected(card.favourite);
             favourite.setContentDescription(context.getString(card.favourite ? R.string.console_favourite_remove : R.string.console_favourite_add));
-            boolean running = !away && card.badge == HomeModel.Badge.RUNNING && host != null
-                    && host.hasPermission(ComputerDetails.PERMISSION_LAUNCH);
-            if (quit.isFocused() && !running) play.requestFocus();
-            quit.setVisibility(running ? View.VISIBLE : View.GONE);
+            // Keep hero actions capped to Play/Resume + 1 secondary pill (Favourite); Quit game lives in Options / Game Detail.
+            if (quit.isFocused()) play.requestFocus();
+            quit.setVisibility(View.GONE);
             int lines = rows.getAdapter() == null ? 0 : rows.getAdapter().getItemCount();
             panel.setVisibility(lines > 0 ? View.VISIBLE : View.GONE);
             // Three lines stand beside the hero, more scroll inside the panel.

@@ -30,7 +30,7 @@
     <string name="files_no_upload_permission">本裝置不能傳送檔案到這台電腦。請在電腦上開啟網頁 UI 的「Devices」頁面，為本裝置允許「Upload files」。</string>
     <string name="files_no_download_permission">本裝置不能下載這台電腦的檔案。請在電腦上開啟網頁 UI 的「Devices」頁面，為本裝置允許「Download files」。</string>
     <string name="files_off">這台電腦已關閉檔案傳輸。請在電腦的網頁 UI 中「File transfer」下開啟。</string>
-    <string name="files_unavailable">這台電腦的主機不支援檔案傳輸。</string>
+    <string name="files_unavailable">這台電腦的串流應用程式不支援檔案傳輸。</string>
     <string name="files_no_library">此版本的 Nightjar 無法傳輸檔案。</string>
     <string name="files_offline">電腦不在線上。</string>
     <string name="files_pick_pc">要傳送到哪台電腦？</string>
@@ -54,4 +54,7 @@
     <string name="files_problem_host">電腦回應了錯誤。</string>
     <string name="files_save_lost">儲存對話方塊開啟期間下載遺失，因此沒有儲存任何內容。請再次輕觸下載。</string>
     <string name="files_partial_left">無法刪除未完成的下載：%1$s 仍在你儲存的位置，且不是完整的檔案。請在那裡刪除它。</string>
+    <string name="files_running">進行中的檔案傳輸：%1$d</string>
+    <string name="files_busy_other_pc">仍在與另一台電腦傳輸檔案。請等待傳輸完成，或在那台電腦的「檔案」頁面中取消，然後重試。</string>
+    <string name="files_failed">失敗的檔案傳輸：%1$d</string>
 </resources>

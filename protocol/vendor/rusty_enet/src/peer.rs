@@ -6,7 +6,7 @@ use crate::{
     enet_peer_ping_interval, enet_peer_reset, enet_peer_send, enet_peer_throttle_configure,
     enet_peer_timeout,
     error::{BadParameter, PeerSendError},
-    ENetPeer, Packet, Socket, ENET_PEER_STATE_ACKNOWLEDGING_CONNECT,
+    ENetOutgoingCommand, ENetPeer, Packet, Socket, ENET_PEER_STATE_ACKNOWLEDGING_CONNECT,
     ENET_PEER_STATE_ACKNOWLEDGING_DISCONNECT, ENET_PEER_STATE_CONNECTED,
     ENET_PEER_STATE_CONNECTING, ENET_PEER_STATE_CONNECTION_PENDING,
     ENET_PEER_STATE_CONNECTION_SUCCEEDED, ENET_PEER_STATE_DISCONNECTED,
@@ -142,6 +142,13 @@ impl<S: Socket> Peer<S> {
         unsafe { enet_peer_ping_interval(self.0, ping_interval) }
     }
 
+    /// Rubylight: when the peer is heard from again after a silence of two ping intervals or
+    /// more, resend its outstanding reliable commands now instead of after the timeouts that
+    /// doubled while it was silent. Off by default, which is stock ENet; a reset turns it off.
+    pub fn set_resend_after_silence(&mut self, enabled: bool) {
+        unsafe { (*self.0).resend_after_silence = enabled }
+    }
+
     /// Configure the peer's throttle parameters.
     ///
     /// Unreliable packets are dropped by ENet in response to the varying conditions of the
@@ -228,6 +235,35 @@ impl<S: Socket> Peer<S> {
         self.state() == PeerState::Connected
     }
 
+    /// The ENet clock (milliseconds, wrapping; see `enet_time_get`) at which this peer next needs
+    /// a service call: the resend of its oldest unacknowledged reliable command, or, while
+    /// connected with nothing unacknowledged, its next ping. `None` when neither is pending.
+    ///
+    /// This mirrors when ENet itself acts (`enet_protocol_check_timeouts` and the ping test in
+    /// `enet_protocol_send_outgoing_commands`), so a caller that sleeps until then serves ENet on
+    /// time without polling.
+    #[must_use]
+    pub(crate) fn next_service_time(&self) -> Option<u32> {
+        unsafe {
+            let peer = self.0;
+            let sentinel = core::ptr::addr_of_mut!((*peer).sent_reliable_commands.sentinel);
+            let oldest = (*peer).sent_reliable_commands.sentinel.next;
+            if oldest != sentinel {
+                // The list is in send order, so its first command is the first to time out.
+                let command = oldest.cast::<ENetOutgoingCommand>();
+                return Some(
+                    (*command)
+                        .sent_time
+                        .wrapping_add((*command).round_trip_timeout),
+                );
+            }
+            if (*peer).state == ENET_PEER_STATE_CONNECTED {
+                return Some((*peer).last_receive_time.wrapping_add((*peer).ping_interval));
+            }
+            None
+        }
+    }
+
     /// Number of channels allocated for communication with peer.
     #[must_use]
     pub fn channel_count(&self) -> usize {
@@ -294,6 +330,16 @@ impl<S: Socket> Peer<S> {
     #[must_use]
     pub fn round_trip_time(&self) -> Duration {
         Duration::from_millis(u64::from(unsafe { (*self.0).round_trip_time }))
+    }
+
+    /// Whether reliable packets wait in the peer's queue because the reliable window (data in
+    /// transit, limited by the packet throttle) has no room for them. Nightjar addition.
+    #[must_use]
+    pub fn has_unsent_reliable(&self) -> bool {
+        unsafe {
+            (*self.0).outgoing_send_reliable_commands.sentinel.next
+                != core::ptr::addr_of_mut!((*self.0).outgoing_send_reliable_commands.sentinel)
+        }
     }
 
     /// Round trip time (RTT) variance. See [`Peer::round_trip_time`].

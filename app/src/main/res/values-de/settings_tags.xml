@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tag_unused_without_any">Ohne %1$s oder %2$s nicht verwendbar</string>
+    <string name="tag_unused_without">Ohne %1$s nicht verwendbar</string>
+</resources>

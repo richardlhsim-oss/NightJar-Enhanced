@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
-import android.os.Build;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
@@ -182,7 +181,19 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
         params.width = innerWidth(width, params);
         params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         view.setLayoutParams(params);
-        return new CardHolder(env, view, cover, type == ALL_TILE);
+        CardHolder holder = new CardHolder(env, view, cover, type == ALL_TILE);
+        if (type == COVER_GAME && view instanceof com.limelight.ui.CoverCard) {
+            ((com.limelight.ui.CoverCard) view).setLift(() -> liftAt(view, holder.getBindingAdapterPosition()));
+        }
+        return holder;
+    }
+
+    /**
+     * Which side a shelf's card keeps still when focus lifts it. Every shelf/grid card lifts symmetrically about its
+     * middle so the first and last cards' focus rings never shift across the inter-card gap onto a neighbor (#267).
+     */
+    int liftAt(View card, int position) {
+        return com.limelight.ui.CoverCard.LIFT_MIDDLE;
     }
 
     @Override
@@ -191,6 +202,12 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
         if (item.game != null) holder.bindGame(shelf, item);
         else if (item.all != null) holder.bindAll(shelf, item);
         else holder.bindHost(shelf, item);
+    }
+
+    @Override
+    public void onViewRecycled(@NonNull CardHolder holder) {
+        holder.clearMark();
+        super.onViewRecycled(holder);
     }
 
     /** A poster in grey: a game the host lists but has not installed. One filter for every such card, set at bind. */
@@ -345,6 +362,8 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
             ArtFit.reset(image);
             if (card.appId == 0) {
                 // A game not added has no app id, so no cover the host can send: its title on the poster's surface.
+                image.setTag(null);
+                com.limelight.grid.assets.CachedAppAssetLoader.clearBoundView(image);
                 image.setImageDrawable(null);
                 imageText.setText(card.title);
                 imageText.setVisibility(View.VISIBLE);
@@ -420,6 +439,10 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
                     return context.getString(R.string.console_row_unadded);
                 case GAMES:
                     return context.getString(R.string.console_row_games);
+                case INSTALLED:
+                    return context.getString(R.string.console_filter_installed);
+                case NOT_INSTALLED:
+                    return context.getString(R.string.console_chip_not_installed);
                 default:
                     return context.getString(HomeModel.FILTER_ALL.equals(row.filter) || HomeModel.LIBRARY_ROW.equals(row.key)
                             ? R.string.console_section_library : R.string.console_row_other);
@@ -496,13 +519,11 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
                 env.listener.onHostOptions(card);
                 return true;
             });
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                // A mouse's right button.
-                itemView.setOnContextClickListener(v -> {
-                    env.listener.onHostOptions(card);
-                    return true;
-                });
-            }
+            // A mouse's right button.
+            itemView.setOnContextClickListener(v -> {
+                env.listener.onHostOptions(card);
+                return true;
+            });
             // The dots are marked by the D-pad, never a focus stop of their own (a style can make buttons focusable).
             more.setFocusable(false);
             more.setContentDescription(context.getString(R.string.library_more_for, card.name));
@@ -520,9 +541,18 @@ final class ShelfAdapter extends RecyclerView.Adapter<ShelfAdapter.CardHolder> {
             });
         }
 
+        void clearMark() {
+            markMore(false);
+        }
+
         private void markMore(boolean marked) {
+            if (moreMarked == marked) {
+                if (more != null) more.setHovered(marked);
+                return;
+            }
             moreMarked = marked;
-            more.setHovered(marked);
+            if (more != null) more.setHovered(marked);
+            if (env.listener != null) env.listener.onHostMoreMark(this, marked ? () -> markMore(false) : null);
         }
 
         /**

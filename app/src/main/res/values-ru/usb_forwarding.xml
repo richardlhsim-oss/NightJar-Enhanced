@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">Перенаправлять USB-устройства</string>
-    <string name="summary_usb_forwarding">Добавляет USB-устройства в меню стрима: устройство, подключённое к этому, например графический планшет или ключ безопасности, начинает работать на ПК. Нужен ПК, который предлагает перенаправление USB.</string>
+    <string name="title_usb_forwarding">Проброс USB</string>
+    <string name="summary_usb_forwarding">Передавайте подключённые USB-устройства (например, графические планшеты или ключи безопасности) на ПК из Центра управления. Требует поддержки ПК.</string>
     <string name="stream_usb_devices">USB-устройства</string>
     <string name="usb_forwarding_pick_title">Перенаправить USB-устройство</string>
+    <string name="usb_forwarding_auto_button">Автоматически</string>
+    <string name="usb_forwarding_auto_title">Передавать при каждом подключении</string>
     <string name="usb_forwarding_none">Нет USB-устройств для перенаправления. Хабы и контроллеры, которыми это приложение управляет само, не показываются.</string>
     <string name="usb_forwarding_detach">Отключить %1$s</string>
     <string name="usb_forwarding_asking">Запрос к ПК на подключение %1$s…</string>

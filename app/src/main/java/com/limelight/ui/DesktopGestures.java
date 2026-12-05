@@ -67,6 +67,13 @@ public final class DesktopGestures {
         });
     }
     public void setPointer(Pointer pointer) { this.pointer = pointer; }
+    private Runnable onTransformChanged;
+    public void setOnTransformChanged(Runnable listener) { this.onTransformChanged = listener; }
+    // The soft keyboard moved the stream: the transform is redrawn for where it now is.
+    public void syncBounds() {
+        if (view.getWidth() > 0 && view.getHeight() > 0) viewport.resize(view.getWidth(), view.getHeight());
+        apply();
+    }
     public DesktopViewport viewport() { return viewport; }
     public boolean enabled() { return enabled; }
     public void setEnabled(boolean enabled) {
@@ -140,6 +147,7 @@ public final class DesktopGestures {
     }
     private void apply() {
         view.setVideoTransform(viewport.scale(), viewport.x(), viewport.y());
+        if (onTransformChanged != null) onTransformChanged.run();
         boolean zoomed = viewport.scale() > 1;
         if (zoomed != wasZoomed) {
             wasZoomed = zoomed;

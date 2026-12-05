@@ -153,6 +153,32 @@ public class ControllerInputReleaseTest {
     }
 
     @Test
+    public void invalidOrDestroyedUsbHandlesZeroOutputsAndPickMenuMouseBoundsAreChecked() {
+        int[] steerOut = new int[14];
+        steerOut[0] = 1;
+        assertEquals(0, com.limelight.nvstream.jni.NightjarInputJni.usbSteerMenuStep(0L, 1, ControllerPacket.A_FLAG, 0f, 0f, 0, steerOut));
+        assertEquals(0, steerOut[0]);
+
+        int[] captureOut = {1, 2, 3, 4};
+        com.limelight.nvstream.jni.NightjarInputJni.usbCapturePadStep(0L, 1, ControllerPacket.A_FLAG, 0.9f, 0f, 1, captureOut);
+        assertArrayEquals(new int[] {0, 0, 0, 0}, captureOut);
+
+        long handle = com.limelight.nvstream.jni.NightjarInputJni.usbInputStateCreate();
+        com.limelight.nvstream.jni.NightjarInputJni.usbInputStateDestroy(handle);
+        steerOut[0] = 1;
+        assertEquals(0, com.limelight.nvstream.jni.NightjarInputJni.usbSteerMenuStep(handle, 1, ControllerPacket.A_FLAG, 0f, 0f, 0, steerOut));
+        assertEquals(0, steerOut[0]);
+        captureOut = new int[] {1, 2, 3, 4};
+        com.limelight.nvstream.jni.NightjarInputJni.usbCapturePadStep(handle, 1, ControllerPacket.A_FLAG, 0.9f, 0f, 1, captureOut);
+        assertArrayEquals(new int[] {0, 0, 0, 0}, captureOut);
+
+        assertEquals(-2, com.limelight.nvstream.jni.NightjarInputJni.pickMenuMouseTarget(
+                new boolean[] {true}, new short[] {0}, new boolean[] {false}, 5));
+        assertEquals(-2, com.limelight.nvstream.jni.NightjarInputJni.pickMenuMouseTarget(
+                new boolean[] {true}, new short[] {0}, new boolean[] {false}, -1));
+    }
+
+    @Test
     public void theAndroidMappedQuitComboLeavesToo() {
         MenuGame activity = Robolectric.buildActivity(MenuGame.class).get();
         PreferenceConfiguration prefs = new PreferenceConfiguration();
@@ -692,8 +718,6 @@ public class ControllerInputReleaseTest {
         ReflectionHelpers.setField(activity, "controllerHandler", handler);
         ReflectionHelpers.setField(activity, "inputCaptureProvider", capture);
         ReflectionHelpers.setField(activity, "grabbedInput", false);
-        // The stream hotkeys come from the table desktop Nightjar shares.
-        com.limelight.ui.StreamMenuModel.use(new com.limelight.ui.RustStreamMenuModel());
         try {
             handler.setInputEnabled(false);
             connection.states.clear();
@@ -714,7 +738,6 @@ public class ControllerInputReleaseTest {
             assertEquals(1, connection.states.size());
             assertEquals(ControllerPacket.A_FLAG, connection.states.get(0)[0]);
         } finally {
-            com.limelight.ui.StreamMenuModel.use(null);
             usb.clear();
             handler.destroy();
         }

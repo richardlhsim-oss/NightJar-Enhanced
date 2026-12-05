@@ -4,19 +4,53 @@
     preferences_root.xml, and scripts/generate-settings.py documents them in docs/settings.md.
 
     Keys are stored user settings: move, retitle or reword rows, but never rename a key.
-    Rows show their title and current value. android:summary is an optional short line;
-    android:dialogMessage holds the longer explanation, shown in the picker or behind the
-    switch's info button. A category without a title continues its section's own heading.
+    Rows show their title and current value. android:dialogMessage holds the row's one-line
+    hint, shown in the picker or behind the switch's info button; an action row without a value
+    shows it as android:summary. A category without a title continues its section's own heading.
 
-    settings_tiers.xml lists each section's main rows. The others fold behind the section's
-    last row, category_more_<section> (StreamSettings): they keep their key and category, and
-    search still finds them.
+    Each section starts with an untitled category of its main rows (settings_tiers.xml), then
+    its More row (category_more_<section>), then the folded rows in their groups. A row that
+    does not apply now is hidden, not greyed (StreamSettings.applySettingRules, SettingRules),
+    so no row here declares android:dependency.
 -->
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:seekbar="http://schemas.moonlight-stream.com/apk/res/seekbar">
 
+    <!-- Recommended: the simple layer (SimpleProfile). Its choices write the values of the sections below;
+         a value changed there shows here as Custom (settings_custom). "Screen" is a read-only line: the
+         profile always streams at this device's own size and refresh rate. -->
+    <PreferenceCategory android:key="category_simple_main">
+        <com.limelight.preferences.SimpleProfilePreference
+            android:key="simple_smoothness"
+            android:title="@string/title_simple_smoothness"
+            android:dialogMessage="@string/summary_simple_smoothness"
+            android:entries="@array/simple_smoothness_names"
+            android:entryValues="@array/simple_smoothness_values" />
+        <com.limelight.preferences.SimpleProfilePreference
+            android:key="simple_picture"
+            android:title="@string/title_simple_picture"
+            android:dialogMessage="@string/summary_simple_picture"
+            android:entries="@array/simple_picture_names"
+            android:entryValues="@array/simple_picture_values" />
+        <Preference android:key="simple_screen" android:title="@string/title_simple_screen"
+            android:summary="@string/summary_simple_screen" android:persistent="false" />
+        <com.limelight.preferences.SimpleProfilePreference
+            android:key="simple_hdr"
+            android:title="@string/title_simple_hdr"
+            android:dialogMessage="@string/summary_simple_hdr"
+            android:entries="@array/simple_hdr_names"
+            android:entryValues="@array/simple_hdr_values" />
+        <com.limelight.preferences.ConsoleModePreference
+            android:key="checkbox_console_home"
+            android:title="@string/title_simple_console"
+            android:dialogMessage="@string/summary_simple_console"
+            android:defaultValue="true" />
+        <Preference android:key="simple_back_to_recommended" android:title="@string/simple_back_to_recommended"
+            android:summary="@string/summary_simple_back_to_recommended" android:persistent="false" />
+    </PreferenceCategory>
+
     <!-- Video -->
-    <PreferenceCategory android:key="category_basic_settings">
+    <PreferenceCategory android:key="category_video_main">
         <com.limelight.preferences.ResolutionPreference
             android:key="list_resolution"
             android:title="@string/title_resolution_list"
@@ -32,6 +66,13 @@
             android:entries="@array/fps_names"
             android:entryValues="@array/fps_values"
             android:defaultValue="60" />
+        <!-- On while the bitrate follows the resolution, frame rate and codec (bitrate_user_set); moving
+             the slider turns it off. Stores nothing itself (StreamSettings). -->
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="automatic_bitrate"
+            android:title="@string/title_automatic_bitrate"
+            android:dialogMessage="@string/dialog_automatic_bitrate"
+            android:persistent="false" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_bitrate_kbps"
             android:dialogMessage="@string/dialog_seekbar_bitrate"
@@ -44,13 +85,88 @@
             seekbar:presets="@array/bitrate_presets_kbps"
             android:text="@string/suffix_seekbar_bitrate_mbps"
             android:title="@string/title_seekbar_bitrate" />
-        <!-- The default for every PC; the stream menu's toggle saves a choice for one PC (AutoBitrateChoice). -->
+        <!-- Used instead of the bitrate above for a PC outside this network (RemoteConnection). -->
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_remote_bitrate_kbps"
+            android:dialogMessage="@string/dialog_remote_bitrate"
+            seekbar:min="500"
+            android:max="2000000"
+            seekbar:step="500"
+            seekbar:keyStep="1000"
+            seekbar:divisor="1000"
+            seekbar:logScale="true"
+            android:defaultValue="1500"
+            android:text="@string/suffix_seekbar_bitrate_mbps"
+            android:title="@string/title_remote_bitrate" />
         <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_auto_bitrate"
-            android:title="@string/title_auto_bitrate"
-            android:dialogMessage="@string/dialog_auto_bitrate"
-            android:summaryOff="@string/summary_off_auto_bitrate"
+            android:key="checkbox_enable_hdr"
+            android:title="@string/title_enable_hdr"
+            android:dialogMessage="@string/summary_enable_hdr"
             android:defaultValue="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_video">
+        <Preference android:key="more_video" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_basic_settings">
+        <!-- The one adaptive bitrate setting: The PC decides, Lower it sooner or Never: keep my bitrate. The choice
+             made here holds for every PC; the stream menu saves a choice for one PC (AutoBitrateChoice). -->
+        <com.limelight.preferences.MaterialListPreference
+            android:key="lower_bitrate"
+            android:title="@string/title_lower_bitrate"
+            android:dialogMessage="@string/summary_lower_bitrate"
+            android:entries="@array/lower_bitrate_names"
+            android:entryValues="@array/lower_bitrate_values"
+            android:defaultValue="pc" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_mobile_bitrate_kbps"
+            android:title="@string/title_mobile_bitrate"
+            android:dialogMessage="@string/summary_mobile_bitrate"
+            android:entries="@array/mobile_bitrate_names"
+            android:entryValues="@array/mobile_bitrate_values"
+            android:defaultValue="0" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="video_format"
+            android:title="@string/title_video_format"
+            android:entries="@array/video_format_names"
+            android:entryValues="@array/video_format_values"
+            android:dialogMessage="@string/summary_video_format"
+            android:defaultValue="auto" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_hdr_format"
+            android:title="@string/title_hdr_format"
+            android:entries="@array/hdr_format_names"
+            android:entryValues="@array/hdr_format_values"
+            android:dialogMessage="@string/summary_hdr_format"
+            android:defaultValue="auto" />
+        <!-- Off or On: writes checkbox_yuv444 and experimental_packed_444 alike (PreferenceConfiguration.sharpColor);
+             a stream tries native 4:4:4, then packed full chroma (SharpColor). Hidden while the codec is PyroWave. -->
+        <Preference android:key="sharp_color" android:title="@string/title_sharp_color"
+            android:dialogMessage="@string/summary_sharp_color" android:persistent="false" />
+        <!-- 10-bit SDR when HDR is not streamed; the HDR switch above wins (Sdr10Policy). -->
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_enable_sdr_10bit"
+            android:title="@string/title_enable_sdr10"
+            android:dialogMessage="@string/summary_enable_sdr10"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_frame_warp"
+            android:title="@string/title_frame_warp"
+            android:dialogMessage="@string/summary_frame_warp"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_rtx_hdr"
+            android:title="@string/title_rtx_hdr"
+            android:dialogMessage="@string/summary_rtx_hdr"
+            android:entries="@array/rtx_enhancement_names"
+            android:entryValues="@array/rtx_enhancement_values"
+            android:defaultValue="host" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_rtx_video"
+            android:title="@string/title_rtx_video"
+            android:dialogMessage="@string/summary_rtx_video"
+            android:entries="@array/rtx_enhancement_names"
+            android:entryValues="@array/rtx_enhancement_values"
+            android:defaultValue="host" />
         <!-- The same feature as the stream menu's Automatic quality; the two minimums show only while it is on
              (StreamSettings, SettingRules). -->
         <com.limelight.preferences.MaterialListPreference
@@ -80,98 +196,54 @@
             android:title="@string/title_thermal_protection"
             android:dialogMessage="@string/dialog_thermal_protection"
             android:defaultValue="false" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_mobile_bitrate_kbps"
-            android:title="@string/title_mobile_bitrate"
-            android:dialogMessage="@string/summary_mobile_bitrate"
-            android:entries="@array/mobile_bitrate_names"
-            android:entryValues="@array/mobile_bitrate_values"
-            android:defaultValue="0" />
-        <!-- Used instead of the bitrate above for a PC outside this network (RemoteConnection). -->
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_remote_bitrate_kbps"
-            android:dialogMessage="@string/dialog_remote_bitrate"
-            seekbar:min="500"
-            android:max="2000000"
-            seekbar:step="500"
-            seekbar:keyStep="1000"
-            seekbar:divisor="1000"
-            seekbar:logScale="true"
-            android:defaultValue="1000"
-            android:text="@string/suffix_seekbar_bitrate_mbps"
-            android:title="@string/title_remote_bitrate" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="video_format"
-            android:title="@string/title_video_format"
-            android:entries="@array/video_format_names"
-            android:entryValues="@array/video_format_values"
-            android:dialogMessage="@string/summary_video_format"
-            android:defaultValue="auto" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_enable_hdr"
-            android:title="@string/title_enable_hdr"
-            android:dialogMessage="@string/summary_enable_hdr"
-            android:defaultValue="false" />
-        <!-- 10-bit SDR when HDR is not streamed; the HDR switch above wins (Sdr10Policy). -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_enable_sdr_10bit"
-            android:title="@string/title_enable_sdr10"
-            android:dialogMessage="@string/summary_enable_sdr10"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="experimental_packed_444"
-            android:title="@string/title_packed_444"
-            android:dialogMessage="@string/summary_packed_444"
-            android:defaultValue="false" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_video">
-        <Preference android:key="more_video" android:title="@string/settings_more" android:persistent="false" />
     </PreferenceCategory>
 
     <!-- Display & image -->
-    <PreferenceCategory android:key="category_display_refresh" android:title="@string/settings_category_refresh">
-        <!-- Adaptive refresh replaces frame pacing and the lower refresh rate; host frame times replace only frame pacing (StreamSettings, SettingRules). -->
+    <PreferenceCategory android:key="category_display_main">
+        <com.limelight.preferences.PreviewRowPreference android:key="video_scaling"
+            android:title="@string/video_scaling_title" android:persistent="false" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="stream_orientation"
+            android:title="@string/title_stream_orientation"
+            android:dialogMessage="@string/summary_stream_orientation"
+            android:entries="@array/stream_orientation_names"
+            android:entryValues="@array/stream_orientation_values"
+            android:defaultValue="auto" />
+        <!-- Adaptive refresh replaces frame pacing and the lower refresh rate (StreamSettings, SettingRules). -->
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_vrr"
             android:title="@string/title_vrr"
             android:dialogMessage="@string/summary_vrr"
-            android:disableDependentsState="true"
             android:defaultValue="false" />
-        <!-- Applies with adaptive refresh on or off: frames are released at their host frame times. -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_host_frame_times"
-            android:title="@string/title_host_frame_times"
-            android:dialogMessage="@string/summary_host_frame_times"
-            android:defaultValue="false" />
-        <!-- Greyed while host frame times replace it. -->
+        <!-- Hidden while Variable refresh rate replaces it. -->
         <com.limelight.preferences.MaterialListPreference
             android:key="frame_pacing"
-            android:dependency="checkbox_vrr"
             android:title="@string/title_frame_pacing"
             android:dialogMessage="@string/summary_frame_pacing"
-            android:entries="@array/video_frame_pacing_names"
-            android:entryValues="@array/video_frame_pacing_values"
+            android:entries="@array/frame_pacing_choice_names"
+            android:entryValues="@array/frame_pacing_choice_values"
             android:defaultValue="latency" />
-        <!-- Part of Balanced frame pacing: shown only with it (StreamSettings, SettingRules). -->
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_display">
+        <Preference android:key="more_display" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_display_refresh" android:title="@string/settings_category_refresh">
+        <!-- V-Sync at a fraction of the refresh on a whole multiple of the stream (FramePacingPolicy.refreshesPerFrame). -->
         <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_drop_late_frames"
-            android:title="@string/title_drop_late_frames"
-            android:dialogMessage="@string/summary_drop_late_frames"
+            android:key="checkbox_fractional_vsync"
+            android:title="@string/title_fractional_vsync"
+            android:dialogMessage="@string/summary_fractional_vsync"
             android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
+        <!-- Off, On or On, matched to the game: writes checkbox_reduce_refresh_rate and
+             checkbox_content_rate_frame_rate (LowerRefreshChoice). The game's rate needs a host that sends frame
+             times, and a vote never changes the mode with a blank screen. Hidden with Variable refresh rate. -->
+        <com.limelight.preferences.LowerRefreshPreference
             android:key="checkbox_reduce_refresh_rate"
-            android:dependency="checkbox_vrr"
-            android:title="@string/title_checkbox_reduce_refresh_rate"
-            android:dialogMessage="@string/summary_checkbox_reduce_refresh_rate"
-            android:defaultValue="false" />
-        <!-- Needs a host that sends frame times; a vote never changes the mode with a blank screen. Without
-             a lower refresh rate allowed the vote cannot drop below the stream's own, so it needs that switch. -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_content_rate_frame_rate"
-            android:dependency="checkbox_reduce_refresh_rate"
-            android:title="@string/title_content_rate_frame_rate"
-            android:dialogMessage="@string/summary_content_rate_frame_rate"
-            android:defaultValue="false" />
+            android:title="@string/title_lower_refresh"
+            android:dialogMessage="@string/summary_lower_refresh"
+            android:entries="@array/lower_refresh_choice_names"
+            android:entryValues="@array/lower_refresh_choice_values"
+            android:defaultValue="off" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_upscaling" android:title="@string/settings_category_image">
         <com.limelight.preferences.MaterialListPreference
@@ -190,8 +262,6 @@
             android:max="100"
             seekbar:step="1"
             android:text="%" />
-        <Preference android:key="checkbox_stretch_video"
-            android:title="@string/video_scaling_title" android:persistent="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="video_alignment"
             android:title="@string/title_video_alignment"
@@ -199,31 +269,22 @@
             android:entries="@array/video_alignment_names"
             android:entryValues="@array/video_alignment_values"
             android:defaultValue="center" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="stream_orientation"
-            android:title="@string/title_stream_orientation"
-            android:dialogMessage="@string/summary_stream_orientation"
-            android:entries="@array/stream_orientation_names"
-            android:entryValues="@array/stream_orientation_values"
-            android:defaultValue="auto" />
+        <Preference android:key="picture_position"
+            android:title="@string/picture_position_title"
+            android:summary="@string/summary_picture_position" android:persistent="false" />
         <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_yuv444"
-            android:title="@string/title_yuv444"
-            android:dialogMessage="@string/summary_yuv444"
+            android:key="checkbox_full_range"
+            android:title="@string/title_full_range"
+            android:dialogMessage="@string/summary_full_range"
             android:defaultValue="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_host_display" android:title="@string/settings_category_pc_display">
+        <!-- The main Display arrangement with Virtual display folded in: writes host_display_location and
+             checkbox_virtual_display (DisplayArrangementChoice); a PC's own choice wins (HostDisplayChoice). -->
         <Preference android:key="host_display_location" android:title="@string/host_display_menu"
-            android:summary="@string/settings_pc_display_mode_value" android:persistent="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_virtual_display"
-            android:title="@string/title_virtual_display"
-            android:summary="@string/settings_needs_host_support"
-            android:dialogMessage="@string/summary_virtual_display"
-            android:defaultValue="false" />
+            android:dialogMessage="@string/summary_display_arrangement" android:persistent="false" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_virtual_display_scale"
-            android:dependency="checkbox_virtual_display"
             android:title="@string/title_virtual_display_scale"
             android:dialogMessage="@string/summary_virtual_display_scale"
             android:defaultValue="100"
@@ -239,17 +300,278 @@
             android:entryValues="@array/virtual_display_dpi_values"
             android:defaultValue="0" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_display">
-        <Preference android:key="more_display" android:title="@string/settings_more" android:persistent="false" />
-    </PreferenceCategory>
 
-    <!-- Controls -->
-    <PreferenceCategory android:key="category_gamepad_settings" android:title="@string/category_gamepad_settings">
+    <!-- Touch & keyboard -->
+    <PreferenceCategory android:key="category_input_main">
+        <Preference android:key="touch_mode"
+            android:title="@string/stream_touch_mode" android:persistent="false" />
+        <!-- Mouse mode, Captured, Desktop pointer or Automatic (MouseModeChoice): list_mouse_mode with the older switch checkbox_absolute_mouse_mode. -->
+        <Preference android:key="checkbox_absolute_mouse_mode" android:title="@string/title_checkbox_absolute_mouse_mode"
+            android:dialogMessage="@string/summary_checkbox_absolute_mouse_mode" android:persistent="false" />
         <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_multi_controller"
-            android:title="@string/title_checkbox_multi_controller"
-            android:dialogMessage="@string/summary_checkbox_multi_controller"
+            android:key="checkbox_show_onscreen_controls"
+            android:title="@string/title_checkbox_show_onscreen_controls"
+            android:dialogMessage="@string/hint_show_onscreen_controls"
+            android:defaultValue="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_input">
+        <Preference android:key="more_input" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_input_settings" android:title="@string/settings_category_touch_mouse">
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_pinch_to_zoom"
+            android:title="@string/title_pinch_to_zoom"
+            android:dialogMessage="@string/summary_pinch_to_zoom"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_mouse_speed"
+            android:title="@string/title_mouse_speed"
+            android:dialogMessage="@string/hint_mouse_speed"
+            android:defaultValue="100"
+            seekbar:min="25"
+            android:max="400"
+            android:text="%" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_mouse_nav_buttons"
+            android:title="@string/title_checkbox_mouse_nav_buttons"
+            android:dialogMessage="@string/summary_checkbox_mouse_nav_buttons"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_local_mouse_cursor"
+            android:title="@string/title_checkbox_local_mouse_cursor"
+            android:dialogMessage="@string/summary_checkbox_local_mouse_cursor"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_trackpad_speed"
+            android:title="@string/title_trackpad_speed"
+            android:dialogMessage="@string/hint_trackpad_speed"
+            android:defaultValue="100"
+            seekbar:min="25"
+            android:max="400"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_local_cursor_speed"
+            android:title="@string/title_local_cursor_speed"
+            android:dialogMessage="@string/hint_local_cursor_speed"
+            android:defaultValue="100"
+            seekbar:min="25"
+            android:max="400"
+            android:text="%" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_trackpad_acceleration_curve"
+            android:title="@string/title_trackpad_acceleration"
+            android:dialogMessage="@string/summary_trackpad_acceleration"
+            android:entries="@array/trackpad_acceleration_curve_names"
+            android:entryValues="@array/trackpad_acceleration_curve_values"
+            android:defaultValue="medium" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_trackpad_momentum_glide"
+            android:title="@string/title_trackpad_momentum"
+            android:dialogMessage="@string/summary_trackpad_momentum"
+            android:entries="@array/trackpad_momentum_glide_names"
+            android:entryValues="@array/trackpad_momentum_glide_values"
+            android:defaultValue="off" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_trackpad_area"
+            android:title="@string/title_trackpad_area"
+            android:dialogMessage="@string/summary_trackpad_area"
+            android:entries="@array/trackpad_area_names"
+            android:entryValues="@array/trackpad_area_values"
+            android:defaultValue="full" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_three_finger_tap"
+            android:title="@string/title_three_finger_tap"
+            android:dialogMessage="@string/summary_three_finger_tap"
+            android:entries="@array/three_finger_tap_names"
+            android:entryValues="@array/three_finger_tap_values"
+            android:defaultValue="keyboard" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_four_finger_tap"
+            android:title="@string/title_four_finger_tap"
+            android:dialogMessage="@string/summary_four_finger_tap"
+            android:entries="@array/three_finger_tap_names"
+            android:entryValues="@array/three_finger_tap_values"
+            android:defaultValue="none" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_multi_touch_finger_taps"
+            android:title="@string/title_multi_touch_finger_taps"
+            android:dialogMessage="@string/summary_multi_touch_finger_taps"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_finger_tap_on_cancel"
+            android:title="@string/title_finger_tap_on_cancel"
+            android:dialogMessage="@string/summary_finger_tap_on_cancel"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_trackpad_sensitivity_x"
+            android:title="@string/title_trackpad_sensitivity_x"
+            android:dialogMessage="@string/summary_trackpad_sensitivity_x"
+            android:defaultValue="100"
+            seekbar:min="-200"
+            seekbar:step="10"
+            android:max="200"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_trackpad_sensitivity_y"
+            android:title="@string/title_trackpad_sensitivity_y"
+            android:dialogMessage="@string/summary_trackpad_sensitivity_y"
+            android:defaultValue="100"
+            seekbar:min="-200"
+            seekbar:step="10"
+            android:max="200"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_trackpad_scroll_speed"
+            android:title="@string/title_trackpad_scroll_speed"
+            android:dialogMessage="@string/summary_trackpad_scroll_speed"
+            android:defaultValue="50"
+            seekbar:min="10"
+            seekbar:step="10"
+            android:max="300"
+            android:text="%" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_trackpad_swap_axis"
+            android:title="@string/title_trackpad_swap_axis"
+            android:dialogMessage="@string/summary_trackpad_swap_axis"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_native_touchpad"
+            android:title="@string/title_native_touchpad"
+            android:dialogMessage="@string/summary_native_touchpad"
+            android:defaultValue="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_keyboard_shortcuts" android:title="@string/settings_category_keyboard">
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_keyboard_follows_text_fields"
+            android:title="@string/title_checkbox_keyboard_follows_text_fields"
+            android:dialogMessage="@string/summary_checkbox_keyboard_follows_text_fields"
             android:defaultValue="true" />
+        <!-- A Rubylight PC offers it to launches that ask. -->
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_clipboard_sync"
+            android:title="@string/title_clipboard_sync"
+            android:dialogMessage="@string/summary_clipboard_sync"
+            android:defaultValue="false" />
+        <Preference android:key="stream_hotkeys"
+            android:title="@string/stream_hotkeys_title"
+            android:summary="@string/stream_hotkeys_summary" />
+        <!-- Off, Always or In full screen: writes checkbox_capture_system_keys and
+             checkbox_system_keys_fullscreen_only (SwitchPairChoice). -->
+        <Preference android:key="checkbox_capture_system_keys" android:title="@string/title_checkbox_capture_system_keys"
+            android:dialogMessage="@string/summary_system_keys" android:persistent="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_back_as_meta"
+            android:title="@string/title_checkbox_back_as_meta"
+            android:dialogMessage="@string/summary_checkbox_back_as_meta"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_right_alt_as_meta"
+            android:title="@string/title_checkbox_right_alt_as_meta"
+            android:dialogMessage="@string/summary_checkbox_right_alt_as_meta"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_pc_keyboard_layout"
+            android:title="@string/pc_keyboard_layout_title"
+            android:dialogMessage="@string/pc_keyboard_layout_summary"
+            android:entries="@array/pc_keyboard_layout_names"
+            android:entryValues="@array/pc_keyboard_layout_values"
+            android:defaultValue="auto" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_pc_keyboard_size"
+            android:title="@string/pc_keyboard_size_title"
+            android:dialogMessage="@string/hint_pc_keyboard_size"
+            android:defaultValue="50"
+            seekbar:min="30"
+            android:max="70"
+            seekbar:step="5"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_pc_keyboard_opacity"
+            android:title="@string/pc_keyboard_opacity_title"
+            android:dialogMessage="@string/hint_pc_keyboard_opacity"
+            android:defaultValue="90"
+            seekbar:min="30"
+            android:max="100"
+            seekbar:step="5"
+            android:text="%" />
+        <Preference android:key="keyboard_shortcuts_editor"
+            android:title="@string/keyboard_shortcuts_title"
+            android:summary="@string/keyboard_shortcuts_summary" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_onscreen_controls" android:title="@string/category_on_screen_controls_settings">
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_osc_stick_mode"
+            android:title="@string/title_list_osc_stick_mode"
+            android:dialogMessage="@string/summary_list_osc_stick_mode"
+            android:entries="@array/osc_stick_mode_names"
+            android:entryValues="@array/osc_stick_mode_values"
+            android:defaultValue="floating" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_osc_stick_deadzone"
+            android:title="@string/title_seekbar_osc_stick_deadzone"
+            android:dialogMessage="@string/summary_seekbar_osc_stick_deadzone"
+            seekbar:min="0"
+            seekbar:step="1"
+            android:max="30"
+            android:defaultValue="8"
+            android:text="%" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_vibrate_osc"
+            android:title="@string/title_checkbox_vibrate_osc"
+            android:dialogMessage="@string/hint_vibrate_osc"
+            android:defaultValue="true" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_osc_auto_hide"
+            android:title="@string/title_osc_auto_hide"
+            android:dialogMessage="@string/summary_osc_auto_hide"
+            android:defaultValue="true" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_only_show_L3R3"
+            android:title="@string/title_only_l3r3"
+            android:dialogMessage="@string/summary_only_l3r3"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_onscreen_own_player"
+            android:title="@string/title_onscreen_own_player"
+            android:dialogMessage="@string/summary_onscreen_own_player"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_show_guide_button"
+            android:title="@string/title_show_guide_button"
+            android:dialogMessage="@string/hint_show_guide_button"
+            android:defaultValue="true" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_show_touchpad_button"
+            android:title="@string/title_show_touchpad_button"
+            android:dialogMessage="@string/summary_show_touchpad_button"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_osc_steam_controls"
+            android:title="@string/title_osc_steam_controls"
+            android:dialogMessage="@string/summary_osc_steam_controls"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_osc_opacity"
+            android:dialogMessage="@string/summary_osc_opacity"
+            seekbar:min="0"
+            seekbar:step="1"
+            android:max="100"
+            android:defaultValue="90"
+            android:text="@string/suffix_osc_opacity"
+            android:title="@string/title_osc_opacity" />
+        <com.limelight.preferences.ConfirmDeleteOscPreference
+            android:key="reset_osc"
+            android:title="@string/title_reset_osc"
+            android:dialogTitle="@string/dialog_title_reset_osc"
+            android:dialogMessage="@string/dialog_text_reset_osc"
+            android:positiveButtonText="@string/dialog_reset_settings_confirm"
+            android:negativeButtonText="@android:string/cancel" />
+    </PreferenceCategory>
+    <!-- Controller: the controller editor, every controller setting in one place. -->
+    <PreferenceCategory android:key="category_controller_main">
+        <!-- Off, One player or A player each: writes checkbox_send_controllers and checkbox_multi_controller (ControllersChoice). -->
+        <Preference android:key="controllers" android:title="@string/title_controllers"
+            android:dialogMessage="@string/summary_controllers" android:persistent="false" />
         <Preference
             android:key="controller_button_mapping"
             android:title="@string/controller_mapping_title"
@@ -258,13 +580,151 @@
             android:key="controller_test"
             android:title="@string/controller_test_title"
             android:summary="@string/controller_test_summary" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_deadzone"
+            android:defaultValue="7"
+            android:max="20"
+            seekbar:min="-20"
+            android:dialogMessage="@string/summary_seekbar_deadzone"
+            android:text="@string/suffix_seekbar_deadzone"
+            android:title="@string/title_seekbar_deadzone"/>
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_trigger_deadzone"
+            android:defaultValue="2"
+            android:max="30"
+            seekbar:min="0"
+            android:dialogMessage="@string/summary_seekbar_trigger_deadzone"
+            android:text="@string/suffix_seekbar_deadzone"
+            android:title="@string/title_seekbar_trigger_deadzone"/>
         <com.limelight.preferences.MaterialListPreference
+            android:key="list_rumble_feel"
+            android:title="@string/title_list_rumble_feel"
+            android:dialogMessage="@string/summary_list_rumble_feel"
+            android:entries="@array/rumble_feel_names"
+            android:entryValues="@array/rumble_feel_values"
+            android:defaultValue="standard" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_controller">
+        <Preference android:key="more_controller" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_gamepad_settings" android:title="@string/category_gamepad_settings">
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_stick_outer_deadzone"
+            android:defaultValue="0"
+            android:max="50"
+            seekbar:min="0"
+            android:dialogMessage="@string/summary_seekbar_stick_outer_deadzone"
+            android:text="@string/suffix_seekbar_deadzone"
+            android:title="@string/title_seekbar_stick_outer_deadzone"/>
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_gamepad_motion_sensors"
+            android:title="@string/title_checkbox_gamepad_motion_sensors"
+            android:dialogMessage="@string/summary_checkbox_gamepad_motion_sensors"
+            android:defaultValue="true" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_flip_face_buttons"
+            android:title="@string/title_checkbox_flip_face_buttons"
+            android:dialogMessage="@string/summary_checkbox_flip_face_buttons"
+            android:defaultValue="false" />
+        <com.limelight.preferences.GamepadComboPreference
             android:key="list_gamepad_quit_combo"
             android:title="@string/title_list_gamepad_quit_combo"
             android:dialogMessage="@string/summary_list_gamepad_quit_combo"
             android:entries="@array/gamepad_quit_combo_names"
             android:entryValues="@array/gamepad_quit_combo_values"
             android:defaultValue="off" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_gamepad_motion_fallback"
+            android:title="@string/title_checkbox_gamepad_motion_fallback"
+            android:dialogMessage="@string/summary_checkbox_gamepad_motion_fallback"
+            android:defaultValue="false" />
+        <!-- Opens each connected controller's gyroscope mapping (GyroProfileEditor); stores nothing here. -->
+        <Preference
+            android:key="gyro_mapping_profiles"
+            android:title="@string/title_gyro_mapping"
+            android:summary="@string/summary_gyro_mapping"
+            android:persistent="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_vibrate_fallback"
+            android:title="@string/title_checkbox_vibrate_fallback"
+            android:dialogMessage="@string/summary_checkbox_vibrate_fallback"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_vibrate_fallback_strength"
+            android:defaultValue="100"
+            android:max="200"
+            android:dialogMessage="@string/summary_seekbar_vibrate_fallback_strength"
+            android:text="@string/suffix_seekbar_vibrate_fallback_strength"
+            android:title="@string/title_seekbar_vibrate_fallback_strength"/>
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_mouse_emulation"
+            android:title="@string/title_checkbox_mouse_emulation"
+            android:dialogMessage="@string/summary_checkbox_mouse_emulation"
+            android:defaultValue="true" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="analog_scrolling"
+            android:title="@string/title_analog_scrolling"
+            android:dialogMessage="@string/summary_analog_scrolling"
+            android:entries="@array/analog_scrolling_names"
+            android:entryValues="@array/analog_scrolling_values"
+            android:defaultValue="right" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_mouse_emulation_fixed_step"
+            android:title="@string/title_checkbox_mouse_emulation_fixed_step"
+            android:dialogMessage="@string/summary_checkbox_mouse_emulation_fixed_step"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_mouse_emulation_sensitivity"
+            android:title="@string/title_seekbar_mouse_emulation_sensitivity"
+            android:dialogMessage="@string/summary_seekbar_mouse_emulation_sensitivity"
+            seekbar:min="25"
+            seekbar:step="5"
+            seekbar:keyStep="5"
+            android:max="200"
+            android:defaultValue="100"
+            android:text="%" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_gamepad_touchpad_as_mouse"
+            android:title="@string/title_checkbox_gamepad_touchpad_as_mouse"
+            android:dialogMessage="@string/summary_checkbox_gamepad_touchpad_as_mouse"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_report_device_battery"
+            android:title="@string/title_checkbox_report_device_battery"
+            android:dialogMessage="@string/summary_checkbox_report_device_battery"
+            android:defaultValue="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_stream_menu" android:title="@string/stream_menu_settings">
+        <!-- Leaves out the stream exit shortcut's combination, and offers Reset (GamepadComboPreference). -->
+        <com.limelight.preferences.GamepadComboPreference
+            android:key="list_gamepad_menu_combo"
+            android:title="@string/title_list_gamepad_menu_combo"
+            android:dialogMessage="@string/summary_list_gamepad_menu_combo"
+            android:entries="@array/gamepad_menu_combo_names"
+            android:entryValues="@array/gamepad_menu_combo_values"
+            android:defaultValue="start_select_lb_rb" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_control_center_scale"
+            android:title="@string/title_control_center_scale"
+            android:dialogMessage="@string/summary_control_center_scale"
+            android:entries="@array/control_center_scale_names"
+            android:entryValues="@array/control_center_scale_values"
+            android:defaultValue="auto" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_guide_menu_hold"
+            android:title="@string/title_list_guide_menu_hold"
+            android:dialogMessage="@string/summary_list_guide_menu_hold"
+            android:entries="@array/guide_menu_hold_names"
+            android:entryValues="@array/guide_menu_hold_values"
+            android:defaultValue="1000" />
+        <!-- Back, Stream menu or Guide: writes checkbox_back_opens_menu and checkbox_back_as_guide (SwitchPairChoice). -->
+        <Preference android:key="back_button" android:title="@string/title_back_button"
+            android:dialogMessage="@string/summary_back_button" android:persistent="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_floating_menu_button"
+            android:title="@string/title_floating_menu_button"
+            android:dialogMessage="@string/summary_floating_menu_button"
+            android:defaultValue="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="list_stream_menu_button_y"
             android:title="@string/title_stream_menu_button_y"
@@ -293,107 +753,6 @@
             android:entries="@array/stream_menu_button_names"
             android:entryValues="@array/stream_menu_button_values"
             android:defaultValue="default" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_deadzone"
-            android:defaultValue="7"
-            android:max="20"
-            seekbar:min="-20"
-            android:dialogMessage="@string/summary_seekbar_deadzone"
-            android:text="@string/suffix_seekbar_deadzone"
-            android:title="@string/title_seekbar_deadzone"/>
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_trigger_deadzone"
-            android:defaultValue="2"
-            android:max="30"
-            seekbar:min="0"
-            android:dialogMessage="@string/summary_seekbar_trigger_deadzone"
-            android:text="@string/suffix_seekbar_deadzone"
-            android:title="@string/title_seekbar_trigger_deadzone"/>
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_flip_face_buttons"
-            android:title="@string/title_checkbox_flip_face_buttons"
-            android:dialogMessage="@string/summary_checkbox_flip_face_buttons"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_mouse_emulation"
-            android:title="@string/title_checkbox_mouse_emulation"
-            android:dialogMessage="@string/summary_checkbox_mouse_emulation"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="analog_scrolling"
-            android:dependency="checkbox_mouse_emulation"
-            android:title="@string/title_analog_scrolling"
-            android:dialogMessage="@string/summary_analog_scrolling"
-            android:entries="@array/analog_scrolling_names"
-            android:entryValues="@array/analog_scrolling_values"
-            android:defaultValue="right" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_mouse_emulation_fixed_step"
-            android:dependency="checkbox_mouse_emulation"
-            android:title="@string/title_checkbox_mouse_emulation_fixed_step"
-            android:dialogMessage="@string/summary_checkbox_mouse_emulation_fixed_step"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_gamepad_touchpad_as_mouse"
-            android:title="@string/title_checkbox_gamepad_touchpad_as_mouse"
-            android:dialogMessage="@string/summary_checkbox_gamepad_touchpad_as_mouse"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_gamepad_motion_sensors"
-            android:title="@string/title_checkbox_gamepad_motion_sensors"
-            android:dialogMessage="@string/summary_checkbox_gamepad_motion_sensors"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_gamepad_motion_fallback"
-            android:title="@string/title_checkbox_gamepad_motion_fallback"
-            android:dialogMessage="@string/summary_checkbox_gamepad_motion_fallback"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_disable_rumble"
-            android:title="@string/title_checkbox_disable_rumble"
-            android:dialogMessage="@string/summary_checkbox_disable_rumble"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_vibrate_fallback"
-            android:title="@string/title_checkbox_vibrate_fallback"
-            android:dialogMessage="@string/summary_checkbox_vibrate_fallback"
-            android:defaultValue="false" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_vibrate_fallback_strength"
-            android:dependency="checkbox_vibrate_fallback"
-            android:defaultValue="100"
-            android:max="200"
-            android:dialogMessage="@string/summary_seekbar_vibrate_fallback_strength"
-            android:text="@string/suffix_seekbar_vibrate_fallback_strength"
-            android:title="@string/title_seekbar_vibrate_fallback_strength"/>
-    </PreferenceCategory>
-    <!-- How the stream menu opens and what it holds; desktop Nightjar's Stream menu section matches it. -->
-    <PreferenceCategory android:key="category_stream_menu" android:title="@string/stream_menu_settings">
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_guide_menu_hold"
-            android:title="@string/title_list_guide_menu_hold"
-            android:dialogMessage="@string/summary_list_guide_menu_hold"
-            android:entries="@array/guide_menu_hold_names"
-            android:entryValues="@array/guide_menu_hold_values"
-            android:defaultValue="1000" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_back_opens_menu"
-            android:title="@string/title_checkbox_back_opens_menu"
-            android:dialogMessage="@string/summary_checkbox_back_opens_menu"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_back_as_guide"
-            android:title="@string/title_checkbox_back_as_guide"
-            android:dialogMessage="@string/summary_checkbox_back_as_guide"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_floating_menu_button"
-            android:title="@string/title_floating_menu_button"
-            android:dialogMessage="@string/summary_floating_menu_button"
-            android:defaultValue="false" />
-        <Preference android:key="keyboard_shortcuts_editor"
-            android:title="@string/keyboard_shortcuts_title"
-            android:summary="@string/keyboard_shortcuts_summary" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_usb_controllers" android:title="@string/settings_category_usb">
         <com.limelight.preferences.MaterialSwitchPreference
@@ -403,7 +762,6 @@
             android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_usb_bind_all"
-            android:dependency="checkbox_usb_driver"
             android:title="@string/title_checkbox_usb_bind_all"
             android:dialogMessage="@string/summary_checkbox_usb_bind_all"
             android:defaultValue="false" />
@@ -414,7 +772,6 @@
             android:defaultValue="false" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_usb_dualsense_haptics"
-            android:dependency="checkbox_usb_dualsense"
             android:title="@string/title_usb_dualsense_haptics"
             android:summary="@string/settings_needs_host_support"
             android:dialogMessage="@string/summary_usb_dualsense_haptics"
@@ -424,234 +781,16 @@
             android:title="@string/title_usb_switch_pro"
             android:dialogMessage="@string/summary_usb_switch_pro"
             android:defaultValue="false" />
-        <!-- Rust engine only (SettingRules.usbForwardingApplies); the stream menu offers it when the PC does. -->
+        <!-- The stream menu offers it when the PC does. -->
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_usb_forwarding"
             android:title="@string/title_usb_forwarding"
             android:dialogMessage="@string/summary_usb_forwarding"
             android:defaultValue="false" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_input_settings" android:title="@string/category_input_settings">
-        <Preference android:key="checkbox_touchscreen_trackpad"
-            android:title="@string/stream_touch_mode" android:persistent="false" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_trackpad_speed"
-            android:title="@string/title_trackpad_speed"
-            android:defaultValue="100"
-            seekbar:min="25"
-            android:max="400"
-            android:text="%" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_local_cursor_speed"
-            android:title="@string/title_local_cursor_speed"
-            android:defaultValue="100"
-            seekbar:min="25"
-            android:max="400"
-            android:text="%" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_trackpad_acceleration"
-            android:title="@string/title_trackpad_acceleration"
-            android:dialogMessage="@string/summary_trackpad_acceleration"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_trackpad_acceleration_curve"
-            android:dependency="checkbox_trackpad_acceleration"
-            android:title="@string/title_trackpad_acceleration_curve"
-            android:entries="@array/trackpad_acceleration_curve_names"
-            android:entryValues="@array/trackpad_acceleration_curve_values"
-            android:defaultValue="medium" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_trackpad_momentum"
-            android:title="@string/title_trackpad_momentum"
-            android:dialogMessage="@string/summary_trackpad_momentum"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_trackpad_momentum_glide"
-            android:dependency="checkbox_trackpad_momentum"
-            android:title="@string/title_trackpad_momentum_glide"
-            android:entries="@array/trackpad_momentum_glide_names"
-            android:entryValues="@array/trackpad_momentum_glide_values"
-            android:defaultValue="medium" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_trackpad_area"
-            android:title="@string/title_trackpad_area"
-            android:dialogMessage="@string/summary_trackpad_area"
-            android:entries="@array/trackpad_area_names"
-            android:entryValues="@array/trackpad_area_values"
-            android:defaultValue="full" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_three_finger_tap"
-            android:title="@string/title_three_finger_tap"
-            android:dialogMessage="@string/summary_three_finger_tap"
-            android:entries="@array/three_finger_tap_names"
-            android:entryValues="@array/three_finger_tap_values"
-            android:defaultValue="keyboard" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_four_finger_tap"
-            android:title="@string/title_four_finger_tap"
-            android:dialogMessage="@string/summary_four_finger_tap"
-            android:entries="@array/three_finger_tap_names"
-            android:entryValues="@array/three_finger_tap_values"
-            android:defaultValue="none" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_multi_touch_finger_taps"
-            android:title="@string/title_multi_touch_finger_taps"
-            android:dialogMessage="@string/summary_multi_touch_finger_taps"
-            android:defaultValue="false" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_mouse_speed"
-            android:title="@string/title_mouse_speed"
-            android:defaultValue="100"
-            seekbar:min="25"
-            android:max="400"
-            android:text="%" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_mouse_nav_buttons"
-            android:title="@string/title_checkbox_mouse_nav_buttons"
-            android:dialogMessage="@string/summary_checkbox_mouse_nav_buttons"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_absolute_mouse_mode"
-            android:title="@string/title_checkbox_absolute_mouse_mode"
-            android:dialogMessage="@string/summary_checkbox_absolute_mouse_mode"
-            android:defaultValue="false" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_onscreen_controls" android:title="@string/category_on_screen_controls_settings">
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_show_onscreen_controls"
-            android:title="@string/title_checkbox_show_onscreen_controls"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_osc_style"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_list_osc_style"
-            android:dialogMessage="@string/summary_list_osc_style"
-            android:entries="@array/osc_style_names"
-            android:entryValues="@array/osc_style_values"
-            android:defaultValue="classic" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_osc_stick_mode"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_list_osc_stick_mode"
-            android:dialogMessage="@string/summary_list_osc_stick_mode"
-            android:entries="@array/osc_stick_mode_names"
-            android:entryValues="@array/osc_stick_mode_values"
-            android:defaultValue="floating" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_osc_stick_deadzone"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_seekbar_osc_stick_deadzone"
-            android:dialogMessage="@string/summary_seekbar_osc_stick_deadzone"
-            seekbar:min="0"
-            seekbar:step="1"
-            android:max="30"
-            android:defaultValue="8"
-            android:text="%" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_vibrate_osc"
-            android:title="@string/title_checkbox_vibrate_osc"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_only_show_L3R3"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_only_l3r3"
-            android:dialogMessage="@string/summary_only_l3r3"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_onscreen_own_player"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_onscreen_own_player"
-            android:dialogMessage="@string/summary_onscreen_own_player"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_show_guide_button"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_show_guide_button"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_show_touchpad_button"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:title="@string/title_show_touchpad_button"
-            android:dialogMessage="@string/summary_show_touchpad_button"
-            android:defaultValue="false" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_osc_opacity"
-            android:dependency="checkbox_show_onscreen_controls"
-            android:dialogMessage="@string/summary_osc_opacity"
-            seekbar:min="0"
-            seekbar:step="1"
-            android:max="100"
-            android:defaultValue="90"
-            android:text="@string/suffix_osc_opacity"
-            android:title="@string/title_osc_opacity" />
-        <com.limelight.preferences.ConfirmDeleteOscPreference
-            android:key="reset_osc"
-            android:title="@string/title_reset_osc"
-            android:dialogTitle="@string/dialog_title_reset_osc"
-            android:dialogMessage="@string/dialog_text_reset_osc"
-            android:positiveButtonText="@string/dialog_reset_settings_confirm"
-            android:negativeButtonText="@android:string/cancel" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_keyboard_shortcuts" android:title="@string/settings_category_keyboard">
-        <Preference android:key="stream_hotkeys"
-            android:title="@string/stream_hotkeys_title"
-            android:summary="@string/stream_hotkeys_summary" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_capture_system_keys"
-            android:title="@string/title_checkbox_capture_system_keys"
-            android:dialogMessage="@string/summary_checkbox_capture_system_keys"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_back_as_meta"
-            android:title="@string/title_checkbox_back_as_meta"
-            android:dialogMessage="@string/summary_checkbox_back_as_meta"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_right_alt_as_meta"
-            android:title="@string/title_checkbox_right_alt_as_meta"
-            android:dialogMessage="@string/summary_checkbox_right_alt_as_meta"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_keyboard_follows_text_fields"
-            android:title="@string/title_checkbox_keyboard_follows_text_fields"
-            android:dialogMessage="@string/summary_checkbox_keyboard_follows_text_fields"
-            android:defaultValue="true" />
-        <!-- Rust engine only (SettingRules.clipboardSyncApplies); a Rubylight PC offers it to launches that ask. -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_clipboard_sync"
-            android:title="@string/title_clipboard_sync"
-            android:dialogMessage="@string/summary_clipboard_sync"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_pc_keyboard_layout"
-            android:title="@string/pc_keyboard_layout_title"
-            android:dialogMessage="@string/pc_keyboard_layout_summary"
-            android:entries="@array/pc_keyboard_layout_names"
-            android:entryValues="@array/pc_keyboard_layout_values"
-            android:defaultValue="auto" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_pc_keyboard_size"
-            android:title="@string/pc_keyboard_size_title"
-            android:defaultValue="50"
-            seekbar:min="30"
-            android:max="70"
-            seekbar:step="5"
-            android:text="%" />
-        <com.limelight.preferences.SeekBarPreference
-            android:key="seekbar_pc_keyboard_opacity"
-            android:title="@string/pc_keyboard_opacity_title"
-            android:defaultValue="90"
-            seekbar:min="30"
-            android:max="100"
-            seekbar:step="5"
-            android:text="%" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_input">
-        <Preference android:key="more_input" android:title="@string/settings_more" android:persistent="false" />
-    </PreferenceCategory>
 
     <!-- Audio -->
-    <PreferenceCategory android:key="category_audio_settings">
+    <PreferenceCategory android:key="category_audio_main">
         <com.limelight.preferences.MaterialListPreference
             android:key="list_audio_config"
             android:title="@string/title_audio_config_list"
@@ -662,11 +801,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_host_audio"
             android:title="@string/title_checkbox_host_audio"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_mute_audio"
-            android:title="@string/title_checkbox_mute_audio"
-            android:dialogMessage="@string/summary_checkbox_mute_audio"
+            android:dialogMessage="@string/hint_host_audio"
             android:defaultValue="false" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_enable_mic"
@@ -676,13 +811,16 @@
             android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_mic_button"
-            android:dependency="checkbox_enable_mic"
             android:title="@string/title_checkbox_mic_button"
             android:dialogMessage="@string/summary_checkbox_mic_button"
             android:defaultValue="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_audio">
+        <Preference android:key="more_audio" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_audio_settings">
         <com.limelight.preferences.MaterialListPreference
             android:key="list_mic_echo_cancel"
-            android:dependency="checkbox_enable_mic"
             android:title="@string/title_list_mic_echo_cancel"
             android:dialogMessage="@string/summary_list_mic_echo_cancel"
             android:entries="@array/mic_echo_names"
@@ -690,19 +828,16 @@
             android:defaultValue="auto" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_mic_noise_suppression"
-            android:dependency="checkbox_enable_mic"
             android:title="@string/title_checkbox_mic_noise_suppression"
             android:dialogMessage="@string/summary_checkbox_mic_noise_suppression"
             android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_mic_auto_gain"
-            android:dependency="checkbox_enable_mic"
             android:title="@string/title_checkbox_mic_auto_gain"
             android:dialogMessage="@string/summary_checkbox_mic_auto_gain"
             android:defaultValue="false" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_mic_gain"
-            android:dependency="checkbox_enable_mic"
             android:title="@string/title_seekbar_mic_gain"
             android:dialogMessage="@string/summary_seekbar_mic_gain"
             seekbar:min="25"
@@ -711,42 +846,62 @@
             android:defaultValue="100"
             android:text="%" />
         <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_mute_audio"
+            android:title="@string/title_checkbox_mute_audio"
+            android:dialogMessage="@string/summary_checkbox_mute_audio"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_enable_audiofx"
             android:title="@string/title_checkbox_enable_audiofx"
             android:dialogMessage="@string/summary_checkbox_enable_audiofx"
             android:defaultValue="false" />
-        <!-- Rust engine and Android 10 or later only (SettingRules.audioPassthroughApplies). -->
+        <!-- Android 10 or later only (SettingRules.audioPassthroughApplies). -->
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_audio_passthrough"
             android:title="@string/title_checkbox_audio_passthrough"
             android:dialogMessage="@string/summary_checkbox_audio_passthrough"
             android:defaultValue="false" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_audio">
-        <Preference android:key="more_audio" android:title="@string/settings_more" android:persistent="false" />
-    </PreferenceCategory>
 
     <!-- Streaming -->
-    <PreferenceCategory android:key="category_streaming">
+    <PreferenceCategory android:key="category_streaming_main">
         <!-- Off, Compact, Statistics or Debug: writes checkbox_enable_perf_overlay and performance_overlay_mode (OverlayChoice). -->
         <Preference android:key="checkbox_enable_perf_overlay"
             android:title="@string/title_performance_overlay" android:persistent="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="performance_overlay_position"
             android:title="@string/title_overlay_position"
+            android:dialogMessage="@string/hint_overlay_position"
             android:entries="@array/overlay_position_names"
             android:entryValues="@array/overlay_position_values"
             android:defaultValue="top_left" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_enable_pip"
-            android:title="@string/title_checkbox_enable_pip"
-            android:dialogMessage="@string/summary_checkbox_enable_pip"
-            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="performance_overlay_opacity"
+            android:defaultValue="100"
+            android:max="100"
+            seekbar:min="20"
+            seekbar:step="5"
+            android:dialogMessage="@string/hint_overlay_opacity"
+            android:text="@string/suffix_seekbar_deadzone"
+            android:title="@string/title_overlay_opacity"/>
+        <Preference
+            android:key="network_tests"
+            android:title="@string/network_tests_title"
+            android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_streaming">
+        <Preference android:key="more_streaming" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_streaming_connection" android:title="@string/settings_category_connection">
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_auto_reconnect"
             android:title="@string/title_auto_reconnect"
             android:dialogMessage="@string/summary_auto_reconnect"
             android:defaultValue="true" />
+        <!-- Off, Except mobile data or Any network: writes
+             checkbox_client_roaming and checkbox_roaming_metered (SwitchPairChoice). -->
+        <Preference android:key="checkbox_client_roaming" android:title="@string/title_client_roaming"
+            android:dialogMessage="@string/summary_roaming" android:persistent="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="list_network_grace"
             android:title="@string/title_network_grace"
@@ -754,36 +909,58 @@
             android:entries="@array/network_grace_names"
             android:entryValues="@array/network_grace_values"
             android:defaultValue="0" />
-        <!-- Rust engine only (SettingRules.clientRoamingApplies); mobile data only while roaming is on. -->
+        <!-- Only where a saved PC offers more than stock 1400-byte packets (StreamSettings hides it). -->
         <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_client_roaming"
-            android:title="@string/title_client_roaming"
-            android:dialogMessage="@string/summary_client_roaming"
+            android:key="jumbo_frames"
+            android:title="@string/title_jumbo_frames"
+            android:dialogMessage="@string/summary_jumbo_frames"
+            android:defaultValue="false" />
+        <!-- Last resort after the local network, IPv6 and a forwarded port (InternetPlay, nightjar-core internet.rs). -->
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_internet_play"
+            android:title="@string/title_internet_play"
+            android:dialogMessage="@string/summary_internet_play"
             android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_roaming_metered"
-            android:title="@string/title_roaming_metered"
-            android:dialogMessage="@string/summary_roaming_metered"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_input_only_any_host"
-            android:title="@string/title_checkbox_input_only_any_host"
-            android:dialogMessage="@string/summary_checkbox_input_only_any_host"
-            android:defaultValue="false" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_disable_warnings"
             android:title="@string/title_checkbox_disable_warnings"
             android:dialogMessage="@string/summary_checkbox_disable_warnings"
             android:defaultValue="false" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_streaming">
-        <Preference android:key="more_streaming" android:title="@string/settings_more" android:persistent="false" />
+    <PreferenceCategory android:key="category_streaming">
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_compact_overlay_device_info"
+            android:title="@string/title_compact_overlay_device_info"
+            android:dialogMessage="@string/summary_compact_overlay_device_info"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_dual_screen"
+            android:title="@string/title_checkbox_dual_screen"
+            android:dialogMessage="@string/summary_checkbox_dual_screen"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_resolution_screen2"
+            android:title="@string/title_resolution_screen2"
+            android:dialogMessage="@string/summary_resolution_screen2"
+            android:entries="@array/resolution_screen2_names"
+            android:entryValues="@array/resolution_screen2_values"
+            android:defaultValue="native" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_enable_pip"
+            android:title="@string/title_checkbox_enable_pip"
+            android:dialogMessage="@string/summary_checkbox_enable_pip"
+            android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_input_only_any_host"
+            android:title="@string/title_checkbox_input_only_any_host"
+            android:dialogMessage="@string/summary_checkbox_input_only_any_host"
+            android:defaultValue="false" />
     </PreferenceCategory>
 
     <!-- App -->
-    <PreferenceCategory android:key="category_ui_settings">
-        <!-- System, Dark or OLED black: writes checkbox_always_dark and checkbox_oled_black (ThemeChoice). -->
-        <Preference android:key="checkbox_always_dark"
+    <PreferenceCategory android:key="category_app_main">
+        <!-- System, Dark or OLED black, stored under theme (ThemeChoice). -->
+        <Preference android:key="theme"
             android:title="@string/title_theme" android:persistent="false" />
         <com.limelight.preferences.LanguagePreference
             android:key="list_languages"
@@ -792,45 +969,47 @@
             android:entries="@array/language_names"
             android:entryValues="@array/language_values"
             android:defaultValue="default" />
-        <com.limelight.preferences.SmallIconCheckboxPreference
-            android:key="checkbox_small_icon_mode"
-            android:title="@string/title_checkbox_small_icon_mode"
-            android:dialogMessage="@string/summary_checkbox_small_icon_mode" />
+        <!-- Home, Show my PCs, Continue my last game or A chosen game: writes list_open_on_start and
+             checkbox_console_home (StartScreenChoice, nightjar-policy's StartScreen). -->
+        <Preference android:key="list_open_on_start" android:title="@string/title_open_on_start"
+            android:dialogMessage="@string/summary_open_on_start" android:persistent="false" />
+        <Preference android:key="help" android:title="@string/help"
+            android:summary="@string/settings_help_summary" />
+        <Preference android:key="report_problem" android:title="@string/report_problem"
+            android:summary="@string/report_problem_summary" />
+        <Preference android:key="check_updates_now" android:title="@string/title_check_updates_now"
+            android:summary="@string/summary_check_updates_now" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_more_app">
+        <Preference android:key="more_app" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_ui_settings">
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_quick_resume"
             android:title="@string/title_quick_resume"
             android:dialogMessage="@string/summary_quick_resume"
             android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_console_home"
-            android:title="@string/console_home_setting_title"
-            android:dialogMessage="@string/console_home_setting_summary"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialListPreference
-            android:key="list_open_on_start"
-            android:title="@string/title_open_on_start"
-            android:dialogMessage="@string/summary_open_on_start"
-            android:entries="@array/open_on_start_names"
-            android:entryValues="@array/open_on_start_values"
-            android:defaultValue="pcs" />
         <Preference android:key="pin_lock" android:title="@string/pin_lock_title"
             android:summary="@string/pin_lock_summary" android:persistent="false" />
-        <Preference android:key="help" android:title="@string/help"
-            android:summary="@string/settings_help_summary" />
-        <Preference android:key="report_problem" android:title="@string/report_problem"
-            android:summary="@string/report_problem_summary" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_check_updates"
             android:title="@string/title_check_updates"
             android:dialogMessage="@string/summary_check_updates"
             android:defaultValue="true" />
-        <Preference android:key="check_updates_now" android:title="@string/title_check_updates_now"
-            android:summary="@string/summary_check_updates_now" android:persistent="false" />
+        <com.limelight.preferences.SmallIconCheckboxPreference
+            android:key="checkbox_small_icon_mode"
+            android:title="@string/title_checkbox_small_icon_mode"
+            android:dialogMessage="@string/summary_checkbox_small_icon_mode" />
+        <!-- Lists the Debug section (StreamSettings.debugListed); a changed Debug setting lists it anyway. -->
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_show_debug_settings"
+            android:title="@string/title_show_debug_settings"
+            android:dialogMessage="@string/summary_show_debug_settings"
+            android:defaultValue="false" />
         <Preference android:key="about_app" android:title="@string/title_about" android:persistent="false" />
-        <Preference android:key="reset_all" android:title="@string/title_reset_settings" />
+        <Preference android:key="reset_all" android:title="@string/title_reset_settings"
+            android:summary="@string/summary_reset_all" />
     </PreferenceCategory>
-
-    <!-- App: Accessibility (read by AppTheme and Motion, not by PreferenceConfiguration) -->
     <PreferenceCategory android:key="category_accessibility" android:title="@string/settings_category_accessibility">
         <com.limelight.preferences.MaterialListPreference
             android:key="list_ui_scale"
@@ -859,115 +1038,39 @@
             android:entryValues="@array/reduce_motion_values"
             android:defaultValue="system" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_app">
-        <Preference android:key="more_app" android:title="@string/settings_more" android:persistent="false" />
-    </PreferenceCategory>
 
     <!-- Advanced -->
     <PreferenceCategory android:key="category_advanced_settings">
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_rust_engine"
-            android:title="@string/title_rust_engine"
-            android:dialogMessage="@string/summary_rust_engine"
-            android:defaultValue="true" />
-        <!-- Sets the decoder, chipset and phone switches below together (StreamSettings). -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="low_latency_decoding"
-            android:title="@string/title_low_latency_decoding"
-            android:dialogMessage="@string/summary_low_latency_decoding"
-            android:persistent="false" />
-        <!-- Shows and hides the switches below (StreamSettings). -->
-        <Preference android:key="low_latency_customize"
-            android:title="@string/title_low_latency_customize" android:persistent="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_codec_low_latency"
-            android:title="@string/title_codec_low_latency"
-            android:dialogMessage="@string/summary_codec_low_latency"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_vendor_low_latency"
-            android:title="@string/title_vendor_low_latency"
-            android:dialogMessage="@string/summary_vendor_low_latency"
-            android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_phone_performance_hints"
             android:title="@string/title_phone_performance_hints"
             android:dialogMessage="@string/summary_phone_performance_hints"
             android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_codec_performance"
-            android:title="@string/title_codec_performance"
-            android:dialogMessage="@string/summary_codec_performance"
-            android:defaultValue="true" />
-        <!-- Off is still stored in checkbox_disable_hevc_low_latency; this key tells Auto from On
-             (HevcLowLatencyPreference). -->
-        <com.limelight.preferences.HevcLowLatencyPreference
-            android:key="list_hevc_low_latency_mode"
-            android:title="@string/title_disable_hevc_low_latency"
-            android:dialogMessage="@string/summary_disable_hevc_low_latency"
-            android:entries="@array/hevc_low_latency_mode_names"
-            android:entryValues="@array/hevc_low_latency_mode_values"
-            android:defaultValue="auto" />
         <!-- Shown on arm64 Adreno devices only, like the driver screen itself (GpuDriverStore.isSupported). -->
         <Preference android:key="gpu_driver" android:title="@string/gpu_driver_title" />
     </PreferenceCategory>
-
-    <PreferenceCategory android:key="category_advanced_decoder" android:title="@string/settings_category_decoder">
-        <!-- Opt-in: holding the GPU at full speed costs battery. Shown on Adreno devices only. -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_gpu_max_clocks"
-            android:title="@string/title_gpu_max_clocks"
-            android:summary="@string/summary_gpu_max_clocks"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_texture_view"
-            android:title="@string/title_texture_view"
-            android:dialogMessage="@string/summary_texture_view"
-            android:defaultValue="false" />
+    <PreferenceCategory android:key="category_more_advanced">
+        <Preference android:key="more_advanced" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_advanced_compatibility" android:title="@string/settings_category_compatibility">
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_vulkan_render"
             android:title="@string/title_vulkan_render"
             android:dialogMessage="@string/summary_vulkan_render"
             android:defaultValue="false" />
     </PreferenceCategory>
-    <PreferenceCategory android:key="category_advanced_compatibility" android:title="@string/settings_category_compatibility">
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_enable_sops"
-            android:title="@string/title_checkbox_enable_sops"
-            android:summary="@string/summary_sops_short"
-            android:dialogMessage="@string/summary_checkbox_enable_sops"
-            android:defaultValue="true" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_advanced_experimental" android:title="@string/settings_category_experimental">
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_experimental_chipset_tuning"
-            android:title="@string/title_experimental_chipset_tuning"
-            android:dialogMessage="@string/summary_experimental_chipset_tuning"
-            android:defaultValue="false" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_advanced_diagnostics" android:title="@string/settings_category_diagnostics">
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_link_probe"
-            android:title="@string/title_link_probe"
-            android:dialogMessage="@string/summary_link_probe"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_enable_post_stream_toast"
-            android:title="@string/title_enable_post_stream_toast"
-            android:dialogMessage="@string/summary_enable_post_stream_toast"
-            android:defaultValue="false"/>
-        <Preference android:key="latency_benchmark" android:title="@string/latency_benchmark_title"
-            android:summary="@string/settings_latency_benchmark_summary" />
-        <Preference
-            android:key="export_latency_csv"
-            android:title="@string/title_export_latency_csv"
-            android:summary="@string/settings_csv_summary" />
-    </PreferenceCategory>
-    <PreferenceCategory android:key="category_more_advanced">
-        <Preference android:key="more_advanced" android:title="@string/settings_more" android:persistent="false" />
-    </PreferenceCategory>
 
     <!-- Debug: settings whose default is right for nearly everyone, kept for troubleshooting. -->
+    <!-- Their own game_info_keys file, not the default preferences (GameInfo.keyPrefs): out of presets, profiles,
+         exports and backups. Empty keys mean no request and no new rows. -->
+    <PreferenceCategory android:key="category_game_info" android:title="@string/game_info_category">
+        <Preference android:key="game_info_steamgriddb" android:title="@string/game_info_sgdb_title"
+            android:summary="@string/game_info_sgdb_summary" android:persistent="false" />
+        <Preference android:key="game_info_igdb_client_id" android:title="@string/game_info_igdb_id_title"
+            android:summary="@string/game_info_igdb_id_summary" android:persistent="false" />
+        <Preference android:key="game_info_igdb_client_secret" android:title="@string/game_info_igdb_secret_title"
+            android:summary="@string/game_info_igdb_secret_summary" android:persistent="false" />
+    </PreferenceCategory>
     <PreferenceCategory android:key="category_debug">
         <com.limelight.preferences.MaterialListPreference
             android:key="list_fec_choice"
@@ -976,40 +1079,24 @@
             android:entries="@array/fec_choice_names"
             android:entryValues="@array/fec_choice_values"
             android:defaultValue="host" />
-        <!-- Client-hint bitrate over 0x553C (StreamRateChanges); a stream without it keeps Device controls bitrate (Video). -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_rate_change_bitrate"
-            android:title="@string/title_rate_change_bitrate"
-            android:summary="@string/summary_short_rate_change_bitrate"
-            android:dialogMessage="@string/summary_rate_change_bitrate"
-            android:defaultValue="false" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_tell_host_wireless"
-            android:title="@string/title_tell_host_wireless"
-            android:dialogMessage="@string/summary_tell_host_wireless"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_tell_host_link_speed"
-            android:title="@string/title_tell_host_link_speed"
-            android:dialogMessage="@string/summary_tell_host_link_speed"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_network_priority"
-            android:title="@string/title_network_priority"
-            android:dialogMessage="@string/summary_network_priority"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_unbatched_input"
-            android:title="@string/title_unbatched_input"
-            android:dialogMessage="@string/summary_unbatched_input"
-            android:defaultValue="true" />
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_full_range"
-            android:title="@string/title_full_range"
-            android:dialogMessage="@string/summary_full_range"
-            android:defaultValue="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_more_debug">
         <Preference android:key="more_debug" android:title="@string/settings_more" android:persistent="false" />
+    </PreferenceCategory>
+    <PreferenceCategory android:key="category_debug_diagnostics" android:title="@string/settings_category_diagnostics">
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_show_gyro_diagnostics"
+            android:title="@string/title_show_gyro_diagnostics"
+            android:dialogMessage="@string/summary_show_gyro_diagnostics"
+            android:defaultValue="false" />
+        <!-- A PC's PyroWave frame pace (its own settings page), shown where a paired PC can measure it or has one saved. -->
+        <Preference android:key="pace_calibration" android:title="@string/pace_calibration_title"
+            android:summary="@string/summary_pace_calibration_row" android:persistent="false" />
+        <Preference android:key="latency_benchmark" android:title="@string/latency_benchmark_title"
+            android:summary="@string/settings_latency_benchmark_summary" />
+        <Preference
+            android:key="export_latency_csv"
+            android:title="@string/title_export_latency_csv"
+            android:summary="@string/settings_csv_summary" />
     </PreferenceCategory>
 </PreferenceScreen>

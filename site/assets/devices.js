@@ -10,19 +10,27 @@ if (table) {
   let sortKey = 'soc';
   let ascending = true;
 
+  const OS_NAMES = { linux: 'Linux', windows: 'Windows', macos: 'macOS', android: 'Android', webos: 'webOS' };
   const joined = (...parts) => parts.filter(Boolean).join(' ');
   const deviceName = entry => {
     const device = entry.results.device || {};
     return entry.name || joined(device.manufacturer, device.model) || 'Unknown device';
   };
-  const socName = device => joined(device.socManufacturer, device.socModel) || device.hardware || '';
+  const socName = device => joined(device.socManufacturer, device.socModel) || device.hardware || device.gpu || '';
+  const platformName = device => {
+    if (device.android) return 'Android ' + device.android;
+    if (!device.os) return '';
+    const os = OS_NAMES[String(device.os).toLowerCase()] || device.os;
+    return device.arch ? os + ' (' + device.arch + ')' : os;
+  };
   const lowLatency = decoder => {
     const keys = Array.isArray(decoder.vendorLowLatencyKeys) ? decoder.vendorLowLatencyKeys.length : null;
     const parts = [];
     if (decoder.featureLowLatency === true) parts.push('Android');
     if (keys) parts.push(keys === 1 ? '1 vendor key' : keys + ' vendor keys');
     if (parts.length) return parts.join(', ');
-    return decoder.featureLowLatency === false && keys === 0 ? 'None' : '';
+    if (decoder.featureLowLatency === false && keys === 0) return 'None';
+    return decoder.backend || '';
   };
 
   const flatten = data => {
@@ -37,7 +45,8 @@ if (table) {
           device: deviceName(entry),
           model: joined(device.manufacturer, device.model),
           soc: socName(device),
-          android: device.android || '',
+          gpu: device.gpu || '',
+          android: platformName(device),
           codec: decoder.codec || '',
           decoder: decoder.decoder || '',
           ms: decoder.medianDecodeMs,
@@ -76,7 +85,8 @@ if (table) {
       const row = body.insertRow();
       const device = cell(row, item.device);
       if (item.model && item.model !== item.device) device.title = item.model;
-      cell(row, item.soc || '—');
+      const soc = cell(row, item.soc || '—');
+      if (item.gpu && item.gpu !== item.soc) soc.title = item.gpu;
       cell(row, item.android || '—');
       cell(row, item.codec);
       cell(row, item.decoder || '—', 'code');

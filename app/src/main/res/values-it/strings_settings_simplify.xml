@@ -1,13 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="fps_show_supported">Mostra solo i frame rate supportati</string>
-    <string name="title_adaptive_quality_setting">Riduci risoluzione o frame rate se necessario</string>
-    <string name="summary_adaptive_quality_setting">Quando la rete, una decodifica lenta o il calore impediscono allo stream di funzionare bene, abbassa la risoluzione o il frame rate e li rialza quando la situazione migliora. Non si applica a PyroWave.</string>
-    <string name="title_low_latency_customize">Personalizza</string>
-    <string name="low_latency_customize_closed">Scegli quali parti della bassa latenza sono attive</string>
-    <string name="low_latency_customize_open">Nascondi i singoli interruttori</string>
+    <string name="title_adaptive_quality_setting">Qualità adattiva</string>
+    <string name="summary_adaptive_quality_setting">Abbassa automaticamente risoluzione o FPS se la rete o il dispositivo faticano, poi li ripristina quando tutto è stabile. Richiede supporto sul PC.</string>
     <string name="settings_category_compatibility">Compatibilità</string>
-    <string name="summary_sops_short">Permette al PC di regolare le impostazioni del gioco</string>
     <string name="theme_high_contrast_note">Il contrasto elevato mantiene l’app nera</string>
     <string name="title_performance_overlay">Overlay prestazioni</string>
     <string name="overlay_off">Disattivato</string>
@@ -15,4 +11,6 @@
     <string name="theme_system">Sistema</string>
     <string name="theme_system_tv">Sistema (scuro su una TV)</string>
     <string name="theme_dark">Scuro</string>
+    <string name="theme_light">Chiaro</string>
+    <string name="theme_light_tv">Chiaro (scuro su una TV)</string>
 </resources>

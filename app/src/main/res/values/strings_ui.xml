@@ -1,8 +1,8 @@
 <resources>
     <string name="library_computers">PCs</string>
-    <string name="pc_needs_pairing">Ready to pair</string>
     <string name="pc_offline">Offline</string>
-    <string name="pc_checking">Checking connection…</string>
+    <string name="pc_another_answers">Another PC or program answers at this PC’s address. If this PC was set up again, remove it and add it again.</string>
+    <string name="pc_checking">Checking…</string>
     <string name="app_running">Running</string>
     <string name="app_hidden">Hidden</string>
     <string name="app_running_hidden">Running · Hidden</string>

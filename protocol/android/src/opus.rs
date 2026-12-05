@@ -35,7 +35,7 @@ mod ffi {
     pub const OPUS_RESET_STATE: c_int = 4028;
     pub const OPUS_SIGNAL_VOICE: i32 = 3001;
 
-    extern "C" {
+    unsafe extern "C" {
         pub fn opus_multistream_decoder_create(
             fs: i32,
             channels: c_int,
@@ -211,22 +211,10 @@ impl Drop for Encoder {
 mod tests {
     use super::*;
 
-    /// The value of `#define name value` in `source`.
-    fn define(source: &str, name: &str) -> Option<i32> {
-        source.lines().find_map(|line| {
-            let mut words = line.split_whitespace();
-            (words.next() == Some("#define") && words.next() == Some(name))
-                .then(|| words.next()?.parse().ok())
-                .flatten()
-        })
-    }
-
     #[test]
-    fn both_android_microphone_encoders_send_64_kbps_with_fec_for_10_percent_loss() {
+    fn the_microphone_encoder_sends_64_kbps_with_fec_for_10_percent_loss() {
         // Issue 56: 32 kb/s with the FEC sounded far worse than the microphone itself.
-        let c = include_str!("../../../app/src/main/jni/moonlight-core/android_microphone.c");
         assert_eq!(MIC_BITRATE, 64_000);
-        assert_eq!(define(c, "MIC_BITRATE"), Some(MIC_BITRATE));
-        assert_eq!(define(c, "MIC_PACKET_LOSS_PERCENT"), Some(MIC_PACKET_LOSS_PERCENT));
+        assert_eq!(MIC_PACKET_LOSS_PERCENT, 10);
     }
 }

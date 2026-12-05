@@ -1,0 +1,49 @@
+--- a/src/render/gpu/SDL_render_gpu.c
++++ b/src/render/gpu/SDL_render_gpu.c
+@@ -23,6 +23,7 @@
+ #ifdef SDL_VIDEO_RENDER_GPU
+ 
+ #include "../../events/SDL_windowevents_c.h"
++#include "../../video/SDL_sysvideo.h" // For SDL_ReconfigureWindow
+ #include "../../video/SDL_pixels_c.h"
+ #include "../SDL_d3dmath.h"
+ #include "../SDL_sysrender.h"
+@@ -2029,6 +2030,23 @@
+ {
+     GPU_RenderData *data = NULL;
+ 
++    /* Nightjar patch (KMSDRM Vulkan window): on KMSDRM a window made without
++       SDL_WINDOW_VULKAN is an OpenGL one, whose GBM device keeps SDL's DRM fd master.
++       VK_KHR_display then finds no displays ("Vulkan can't find any displays"): the
++       driver's own fd of the card has to be master, and it only becomes master when no
++       other fd is at the moment the driver opens it, as the device is created below.
++       So the window is made again as a Vulkan window first, which frees GBM and drops
++       master, as the OpenGL renderers make a window OpenGL. */
++    if (window && !(SDL_GetWindowFlags(window) & SDL_WINDOW_VULKAN)) {
++        const char *video_driver = SDL_GetCurrentVideoDriver();
++        if (video_driver && SDL_strcmp(video_driver, "kmsdrm") == 0) {
++            SDL_WindowFlags vulkan_flags = (SDL_GetWindowFlags(window) & ~(SDL_WINDOW_OPENGL | SDL_WINDOW_METAL)) | SDL_WINDOW_VULKAN;
++            if (!SDL_ReconfigureWindow(window, vulkan_flags)) {
++                return false;
++            }
++        }
++    }
++
+     SDL_SetupRendererColorspace(renderer, create_props);
+ 
+     if (renderer->output_colorspace != SDL_COLORSPACE_SRGB &&
+--- a/src/video/kmsdrm/SDL_kmsdrmmouse.c
++++ b/src/video/kmsdrm/SDL_kmsdrmmouse.c
+@@ -85,6 +85,12 @@
+                 // Free the cursor plane, on which the cursor was being shown.
+                 free_plane(&dispdata->cursor_plane);
+             }
++        } else {
++            /* Nightjar patch (KMSDRM Vulkan window): take the cursor off the CRTC too. The
++               kernel keeps showing a cursor BO destroyed here, and once the window is made
++               again as a Vulkan window the driver holds DRM master and SDL can no longer
++               hide it, so it would stay on the screen. */
++            KMSDRM_drmModeSetCursor(viddata->drm_fd, dispdata->crtc.crtc->crtc_id, 0, 0, 0);
+         }
+ 
+         KMSDRM_gbm_bo_destroy(dispdata->cursor_bo);

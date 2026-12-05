@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings shared with desktop Nightjar: Sharper colored text, Controllers, Mouse mode, When Nightjar
+     opens, group names, row hints and notices. -->
+<resources>
+    <string name="title_sharp_color">4:4:4 フルカラー</string>
+    <string name="summary_sharp_color">色付きテキストや細い UI の線をくっきり保つため、4:4:4 のフルカラー情報を使用します。高いデコード性能と PC の対応が必要です。</string>
+    <string-array name="sharp_color_names">
+        <item>オフ</item>
+        <item>オン</item>
+    </string-array>
+    <string name="title_controllers">コントローラ</string>
+    <string name="summary_controllers">プレイヤーを分けるは各コントローラーに個別のスロットを割り当てます。シングルプレイヤーはすべてをプレイヤー1に統合し、オフはコントローラー入力を無効にします。</string>
+    <string-array name="controllers_names">
+        <item>オフ</item>
+        <item>シングルプレイヤー</item>
+        <item>プレイヤーを分ける</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>キャプチャ</item>
+        <item>デスクトップポインタ</item>
+        <item>自動</item>
+    </string-array>
+    <string-array name="start_screen_names">
+        <item>ホーム</item>
+        <item>PCの一覧を表示</item>
+        <item>前回のゲームを続ける</item>
+        <item>選んだゲーム</item>
+    </string-array>
+    <string name="summary_pace_calibration_row">お使いのネットワークで安全に送れる最速の PyroWave パケット間隔を測定・保存します（USB 有線ドックに有効）。1〜3分かかります。</string>
+    <string name="summary_network_tests">PC までのネットワーク遅延、ジッター、パケット損失、ダウンロード速度を測定します。</string>
+    <string name="settings_category_touch_mouse">タッチとマウス</string>
+    <string name="settings_category_connection">接続</string>
+    <string name="sharp_color_unavailable_pc">この PC は 4:4:4 フルカラーに対応していません。</string>
+    <string name="sharp_color_unavailable_device">このデバイスは 4:4:4 フルカラーに対応していません。</string>
+    <string name="sharp_color_stopped">4:4:4 フルカラーが停止しました。標準カラーで再接続しています。</string>
+    <string name="sharp_color_hdr_dropped">この PC は 4:4:4 フルカラーでの HDR に対応していないため、SDR で配信しています。</string>
+    <string name="hint_show_onscreen_controls">物理コントローラーなしで遊べるタッチゲームパッドを表示します。ゲームを見やすくするには不透明度を下げてください。</string>
+    <string name="hint_mouse_speed">物理マウスのカーソル速度です。タッチモードには別の速度設定があります。</string>
+    <string name="hint_trackpad_speed">トラックパッドタッチモードと画面タッチパッドでのポインターおよびカメラ速度です。高いほど速く動きますが細かな精度は下がります。</string>
+    <string name="hint_local_cursor_speed">ローカルカーソルタッチモードでのポインター速度です。デフォルトは指の動きと 1:1 で一致します。</string>
+    <string name="hint_pc_keyboard_size">画面の PC キーボードの高さです。大きいとキーが押しやすく、小さいとゲーム画面が広く見えます。</string>
+    <string name="hint_pc_keyboard_opacity">画面の PC キーボードの透過度です。値が低いほど背後のゲームが見やすくなります。</string>
+    <string name="hint_vibrate_osc">タッチボタン押下時（システムのタッチフィードバックがオンの場合）や、物理コントローラー未接続時のゲーム振動でデバイスを振動させます。</string>
+    <string name="hint_show_guide_button">画面ゲームパッドに Guide (Home/PS) ボタンを追加します。</string>
+    <string name="hint_host_audio">このデバイスと同時に PC のスピーカーからもゲーム音声を再生し続けます。</string>
+    <string name="hint_overlay_position">パフォーマンスオーバーレイを表示する画面の角です。</string>
+    <string name="summary_reset_all">すべての設定を初期値に戻します。ペアリング済み PC、ゲーム、プロファイル、言語は保持されます。</string>
+    <string name="stream_controllers_off">設定で「コントローラ」がオフのため、コントローラーは PC に届きません。</string>
+    <string name="title_compact_overlay_device_info">コンパクトオーバーレイにバッテリーと時計を表示</string>
+    <string name="summary_compact_overlay_device_info">コンパクトなパフォーマンスオーバーレイ内にバッテリー残量と現在時刻を表示します。</string>
+</resources>

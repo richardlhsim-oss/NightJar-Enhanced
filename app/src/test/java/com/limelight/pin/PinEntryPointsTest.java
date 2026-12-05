@@ -76,8 +76,8 @@ public class PinEntryPointsTest {
         app = RuntimeEnvironment.getApplication();
         Settings.Global.putInt(app.getContentResolver(), "boot_count", 3);
         PinGate.resetForTests();
+        PinStore.clearForTests(app);
         PinLockActivity.executorForTests = Runnable::run;
-        app.getSharedPreferences(PinStore.FILE, Context.MODE_PRIVATE).edit().clear().commit();
         store = new PinStore(app);
         store.setPin(PIN.getBytes(StandardCharsets.US_ASCII));
     }
@@ -85,6 +85,8 @@ public class PinEntryPointsTest {
     @After
     public void tearDown() {
         PinLockActivity.executorForTests = null;
+        PinGate.resetForTests();
+        PinStore.clearForTests(app);
     }
 
     private static Intent nextStarted(Activity activity) {
@@ -219,7 +221,7 @@ public class PinEntryPointsTest {
     }
 
     private static java.util.List<com.limelight.nativeapi.RecentsStore.Recent> recents(Context context) {
-        return new com.limelight.nativeapi.PreferencesRecentsStore(context).load();
+        return com.limelight.nativeapi.ConsoleRepository.loadRecents(context);
     }
 
     @Test
@@ -240,6 +242,7 @@ public class PinEntryPointsTest {
         assertEquals(1, recents(app).size());
         assertEquals("Desktop", recents(app).get(0).title);
         assertEquals(PC, recents(app).get(0).hostUuid);
+        assertEquals("Desk", recents(app).get(0).hostName);
     }
 
     @Test

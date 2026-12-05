@@ -20,9 +20,9 @@ const block = (selector, prefix) => {
   return out + '}\n';
 };
 let css = block(':root', '') + block('[data-theme="day"]', 'day.') + block('[data-theme="oled"]', 'oled.') + block('[data-hc="1"]', 'hc.');
-const recipe = (selector, g) => `${selector}{--fill:${rgba(g('fill'))};--blur:${g('blur')}px;--sat:${g('saturate')};--bri:${g('brightness')};--sheen:${rgba(g('sheenTop'))};--sheen-end:${g('sheenEnd') * 100}%;--rim-t:${rgba(g('rimTop'))};--rim-m:${rgba(g('rimMid'))};--rim-b:${rgba(g('rimBottom'))};--rim-w:${g('rimWidth')}px;--sh:${g('hairline') ? `0 0 0 1px ${rgba(g('hairline'))},` : ''}0 ${g('shadowY')}px ${g('shadowBlur')}px ${rgba(g('shadowColor'))};--lens-w:${g('lensWidth')}px;--lens-blur:${g('lensBlur')}px;--lens-sat:${g('lensSaturate')};--lens-bri:${g('lensBrightness')};}\n`;
+const recipe = (selector, g) => `${selector}{--fill:${rgba(g('fill'))};--blur:${g('blur')}px;--sat:${g('saturate')};--bri:${g('brightness')};--sheen:${rgba(g('sheenTop'))};--sheen-end:${g('sheenEnd') * 100}%;--rim-t:${rgba(g('rimTop'))};--rim-m:${rgba(g('rimMid'))};--rim-b:${rgba(g('rimBottom'))};--rim-w:${g('rimWidth')}px;--sh:${g('hairline') ? `0 0 0 1px ${rgba(g('hairline'))},` : ''}0 ${g('shadowY')}px ${g('shadowBlur')}px ${rgba(g('shadowColor'))};}\n`;
 for (const name of ['chrome', 'panel', 'menu', 'chip']) {
-  for (const tier of ['lens', 'live', 'baked', 'solid']) {
+  for (const tier of ['live', 'baked', 'solid']) {
     css += recipe(`[data-tier="${tier}"] .g.${name}`, (k) => t[`glass.${name}.${tier}.${k}`]);
     if (t[`day.glass.${name}.${tier}.fill`]) css += recipe(`[data-theme="day"][data-tier="${tier}"] .g.${name}`, (k) => t[`day.glass.${name}.${tier}.${k}`]);
   }

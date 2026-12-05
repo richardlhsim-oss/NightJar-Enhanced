@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings shared with desktop Nightjar: Sharper colored text, Controllers, Mouse mode, When Nightjar
+     opens, group names, row hints and notices. -->
+<resources>
+    <string name="title_sharp_color">4:4:4 풀 컬러</string>
+    <string name="summary_sharp_color">4:4:4 풀 컬러 정보를 사용해 색상 글자와 가는 UI 선을 선명하게 유지합니다. 더 높은 디코딩 성능과 PC 지원이 필요합니다.</string>
+    <string-array name="sharp_color_names">
+        <item>사용 안함</item>
+        <item>사용</item>
+    </string-array>
+    <string name="title_controllers">컨트롤러</string>
+    <string name="summary_controllers">플레이어 분리는 각 컨트롤러에 별도 슬롯을 배정합니다. 단일 플레이어는 모든 컨트롤러를 플레이어 1로 합치고, 끄기는 컨트롤러 입력을 비활성화합니다.</string>
+    <string-array name="controllers_names">
+        <item>사용 안함</item>
+        <item>단일 플레이어</item>
+        <item>플레이어 분리</item>
+    </string-array>
+    <string-array name="mouse_mode_names">
+        <item>캡처</item>
+        <item>데스크톱 포인터</item>
+        <item>자동</item>
+    </string-array>
+    <string-array name="start_screen_names">
+        <item>홈</item>
+        <item>내 PC 표시</item>
+        <item>마지막 게임 계속하기</item>
+        <item>선택한 게임</item>
+    </string-array>
+    <string name="summary_pace_calibration_row">네트워크에 맞는 가장 빠르고 안전한 PyroWave 패킷 전송 속도를 측정해 저장합니다(USB 이더넷 독에 유용). 1~3분 걸립니다.</string>
+    <string name="summary_network_tests">PC와의 네트워크 지연 시간, 지터, 패킷 손실, 다운로드 속도를 측정합니다.</string>
+    <string name="settings_category_touch_mouse">터치 및 마우스</string>
+    <string name="settings_category_connection">연결</string>
+    <string name="sharp_color_unavailable_pc">이 PC는 4:4:4 풀 컬러를 지원하지 않습니다.</string>
+    <string name="sharp_color_unavailable_device">이 기기는 4:4:4 풀 컬러를 지원하지 않습니다.</string>
+    <string name="sharp_color_stopped">4:4:4 풀 컬러가 중단되었습니다. 일반 색상으로 다시 연결합니다.</string>
+    <string name="sharp_color_hdr_dropped">이 PC가 4:4:4 풀 컬러와 HDR을 함께 지원하지 않아 SDR로 스트리밍합니다.</string>
+    <string name="hint_show_onscreen_controls">물리 컨트롤러 없이 플레이할 수 있도록 터치 게임패드 오버레이를 표시합니다. 게임을 더 잘 보려면 불투명도를 낮추세요.</string>
+    <string name="hint_mouse_speed">물리 마우스의 커서 속도입니다. 터치 모드에는 별도의 속도 설정이 있습니다.</string>
+    <string name="hint_trackpad_speed">트랙패드 터치 모드와 화면 터치패드의 포인터 및 카메라 속도입니다. 높을수록 빠르게 움직이지만 세밀한 조작이 어려워집니다.</string>
+    <string name="hint_local_cursor_speed">로컬 커서 터치 모드의 포인터 속도입니다. 기본값은 손가락 움직임과 1:1로 일치합니다.</string>
+    <string name="hint_pc_keyboard_size">화면 PC 키보드의 높이입니다. 크게 하면 키가 커지고, 작게 하면 게임 화면이 더 많이 보입니다.</string>
+    <string name="hint_pc_keyboard_opacity">화면 PC 키보드의 투명도입니다. 낮출수록 뒤의 게임 화면이 더 잘 비칩니다.</string>
+    <string name="hint_vibrate_osc">터치 버튼을 누를 때(시스템 터치 피드백 켜짐 시)와 물리 컨트롤러가 없을 때 게임 진동에 맞춰 기기를 진동합니다.</string>
+    <string name="hint_show_guide_button">화면 게임패드에 Guide (Home/PS) 버튼을 추가합니다.</string>
+    <string name="hint_host_audio">이 기기뿐만 아니라 PC 스피커에서도 게임 오디오를 계속 재생합니다.</string>
+    <string name="hint_overlay_position">성능 오버레이를 표시할 화면 모서리입니다.</string>
+    <string name="summary_reset_all">모든 설정을 기본값으로 초기화합니다. 페어링된 PC, 게임, 프로필, 언어는 유지됩니다.</string>
+    <string name="stream_controllers_off">설정에서 \'컨트롤러\'가 사용 안함이므로 PC에 컨트롤러가 전달되지 않습니다.</string>
+    <string name="title_compact_overlay_device_info">간단한 오버레이에 배터리와 시계 표시</string>
+    <string name="summary_compact_overlay_device_info">간단한 성능 오버레이 안에 배터리 잔량과 현재 시각을 표시합니다.</string>
+</resources>

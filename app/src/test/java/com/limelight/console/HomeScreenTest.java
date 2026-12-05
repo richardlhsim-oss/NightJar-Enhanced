@@ -101,6 +101,17 @@ public class HomeScreenTest {
         assertTrue("fading", ConsoleHomeListAdapter.headerAlpha(-15, 45) > 0f && ConsoleHomeListAdapter.headerAlpha(-15, 45) < 1f);
     }
 
+
+    @Test
+    public void anEmptyHomeHasNoSectionToShow() {
+        ConsoleHomeListAdapter adapter = new ConsoleHomeListAdapter(context, null, uuid -> null, null);
+        assertEquals(-1, adapter.firstCard());
+        assertEquals(-1, adapter.sectionStart(-1));
+        ConsoleHomeListAdapter.Reveal reveal = adapter.reveal(-1, 0, 60, 60, 1000, true);
+        assertEquals(-1, reveal.position);
+        assertEquals(0, reveal.offset);
+    }
+
     @Test
     public void columnsFollowTheWidthAndStayEvenFromFour() {
         assertEquals(2, ConsoleHomeActivity.columnsFor(320));

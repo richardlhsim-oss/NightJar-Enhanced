@@ -2,6 +2,7 @@ package com.limelight.nvstream;
 
 import android.app.Application;
 
+import com.limelight.R;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostHttpResponseException;
@@ -260,6 +261,28 @@ public class NvConnectionRecoveryTest {
         assertTrue(FakeHost.requests.isEmpty());
     }
 
+    @Test public void aRejoinAfterASettingsChangeAsksForTheNewMode() throws Exception {
+        // Nightjar issue #85: the game started at 1080p60 keeps running and the settings change to
+        // 1600p144; the rejoin asks for the new mode, as Moonlight's /resume does.
+        String[] queries = new String[2];
+        int[][] modes = {{1920, 1080, 60}, {2560, 1600, 144}};
+        for (int i = 0; i < modes.length; i++) {
+            NvApp app = new NvApp("Game", 73, false);
+            app.setAppUuid("game-a");
+            start(new NvConnection(RuntimeEnvironment.getApplication(),
+                    new ComputerDetails.AddressTuple("192.0.2.1", 47989), 47984, "device",
+                    new StreamConfiguration.Builder().setApp(app)
+                            // As GameConnection builds it: the launch rate is the chosen frame rate too.
+                            .setResolution(modes[i][0], modes[i][1]).setRefreshRate(modes[i][2])
+                            .setLaunchRefreshRate(modes[i][2])
+                            .setSupportedVideoFormats(MoonBridge.VIDEO_FORMAT_H264).build(), crypto(), null));
+            queries[i] = FakeHost.lastQuery;
+        }
+        assertEquals(List.of("resume", "resume"), FakeHost.requests);
+        assertTrue(queries[0], queries[0].contains("&mode=1920x1080x60&"));
+        assertTrue(queries[1], queries[1].contains("&mode=2560x1600x144&"));
+    }
+
     @Test public void firstLaunchStillLaunchesAndIts503RemainsAnError() throws Exception {
         FakeHost.initial = FakeHost.probed;
         FakeHost.resumeFailure = new HostHttpResponseException(503, "Encoder failure");
@@ -268,6 +291,39 @@ public class NvConnectionRecoveryTest {
         assertEquals(List.of(503), result.failures);
         assertTrue(result.terminations.isEmpty());
         assertEquals(0, FakeHost.probes);
+    }
+
+    // Nightjar #88: a PC that took the launch and never answered held the start for good.
+    @Test public void aLaunchThePcNeverAnswersEndsWithItsOwnMessageAndNoPortTest() throws Exception {
+        FakeHost.initial = FakeHost.probed;
+        FakeHost.resumeFailure = new NvHTTP.LaunchTimeoutException(NvHTTP.LAUNCH_READ_TIMEOUT_SECONDS);
+        Result result = start(false);
+        assertEquals(List.of("launch"), FakeHost.requests);
+        assertEquals(List.of(0), result.failures);
+        assertEquals("not a blocked port", List.of(0), result.failurePorts);
+        assertEquals(List.of(RuntimeEnvironment.getApplication().getString(R.string.startup_launch_timeout,
+                NvHTTP.LAUNCH_READ_TIMEOUT_SECONDS)), result.messages);
+    }
+
+    // Nightjar #88: a start behind a previous connection whose stop never ends waited for it without a limit.
+    @Test public void aStartBehindAConnectionThatNeverEndsSaysSoInsteadOfWaiting() throws Exception {
+        java.lang.reflect.Field field = NvConnection.class.getDeclaredField("connectionAllowed");
+        field.setAccessible(true);
+        java.util.concurrent.Semaphore semaphore = (java.util.concurrent.Semaphore) field.get(null);
+        long wait = NvConnection.connectionWaitMs;
+        assertTrue(semaphore.tryAcquire());
+        NvConnection.connectionWaitMs = 50;
+        try {
+            Result result = start(false);
+            assertTrue("nothing reached the PC", FakeHost.requests.isEmpty());
+            assertEquals(List.of(0), result.failures);
+            assertEquals(List.of(RuntimeEnvironment.getApplication().getString(R.string.stream_stop_timeout)),
+                    result.messages);
+            assertEquals("the permit is not this start's to release", 0, semaphore.availablePermits());
+        } finally {
+            NvConnection.connectionWaitMs = wait;
+            semaphore.release();
+        }
     }
 
     @Test public void aRecoveryProbeCancelledDuringTeardownCannotFinishTheSession() throws Exception {

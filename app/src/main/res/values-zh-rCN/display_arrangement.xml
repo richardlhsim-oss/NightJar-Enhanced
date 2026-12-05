@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="summary_display_arrangement">选择串流时电脑使用物理显示器还是虚拟显示器，以及显示器的行为方式。需要电脑支持。</string>
+</resources>

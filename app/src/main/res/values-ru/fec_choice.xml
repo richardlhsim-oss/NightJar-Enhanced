@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_fec_choice">Коррекция ошибок</string>
-    <string name="summary_fec_choice">Сколько данных для восстановления ПК добавляет к видео. «Автоматически» подстраивается под потери этого устройства. ПК, которые не поддерживают этот выбор, используют свою настройку.</string>
+    <string name="title_fec_choice">Коррекция ошибок (FEC)</string>
+    <string name="summary_fec_choice">Дополнительные данные для восстановления потерянных пакетов (делят битрейт видео). Попробуйте Автоматически, если картинка часто рассыпается.</string>
     <string name="fec_choice_host">Настройка ПК</string>
     <string name="fec_choice_auto">Автоматически</string>
-    <string name="title_link_probe">Проверка канала перед первым битрейтом</string>
-    <string name="summary_link_probe">Новый поток с автоматическим битрейтом сначала проверяет канал до ПК с Rubylight и начинает не выше того, что он выдерживает.</string>
 </resources>

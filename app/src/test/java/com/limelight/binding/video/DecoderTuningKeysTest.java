@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.MediaCodecInfoBuilder.CodecCapabilitiesBuilder;
+import org.robolectric.shadows.ShadowSystemProperties;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.util.Arrays;
@@ -41,8 +42,14 @@ public class DecoderTuningKeysTest {
             "vendor.mtk.vdec.low-latency.mode", "vendor.mtk.vdec.cpu.boost.mode", "vendor.mtk.vdec.cpu.boost.mode.value",
             "vendor.mtk.vdec.dvfs.mode", "vendor.mtk.vdec.dvfs.level", "vendor.mtk.vdec.disable-idle",
             "vendor.mtk.vdec.vsync.adjust.enable", "vendor.mtk.vdec.preload.frame.count", "vendor.mtk.vdec.input.max.queue.depth",
-            "vendor.mtk.vdec.output.max.queue.depth", "vendor.mtk.vdec.bq.guard.interval.time", "vendor.mtk.vdec.pq",
-            "vendor.mtk.vdec.skip.mode", "vendor.mtk.vdec.drop.nonref.frame"};
+            "vendor.mtk.vdec.output.max.queue.depth", "vendor.mtk.vdec.bq.guard.interval.time",
+            "vendor.mtk.vdec.buffer.fetch.timeout.ms", "vendor.mtk.vdec.buffer.fetch.timeout.ms.value",
+            "vendor.mtk.vdec.bq.guard.interval.time.value"};
+    // Not sent: the derflacco fork's Artemide_Experimental_Async branch removed the skip and drop keys (its 359f83c3),
+    // and pq never existed on that branch.
+    private static final String[] MTK_DROPPED_KEYS = {
+            "vendor.mtk.vdec.pq", "vendor.mtk.vdec.nvop.skip", "vendor.mtk.vdec.skip.mode",
+            "vendor.mtk.vdec.drop.nonref.frame", "vendor.mtk.vdec.frame-drop.policy"};
 
     @Before
     public void setUp() {
@@ -90,22 +97,55 @@ public class DecoderTuningKeysTest {
     }
 
     @Test
+    public void noMediaTekPresetCarriesTheDroppedKeysAndEveryLevelIsOne() {
+        for (Map<String, Integer> preset : Arrays.asList(VendorLowLatencyKeys.MEDIATEK,
+                VendorLowLatencyKeys.MEDIATEK_SHORT, VendorLowLatencyKeys.MEDIATEK_AV1)) {
+            for (String key : MTK_DROPPED_KEYS) {
+                assertFalse(key, preset.containsKey(key));
+                assertFalse(key, VendorLowLatencyKeys.KNOWN.containsKey(key));
+            }
+            for (String level : new String[] {"vendor.mtk.vdec.cpu.boost.mode", "vendor.mtk.vdec.cpu.boost.mode.value",
+                    "vendor.mtk.vdec.dvfs.mode", "vendor.mtk.vdec.dvfs.level"}) {
+                assertEquals(level, Integer.valueOf(1), preset.get(level));
+            }
+        }
+        // Some MediaTek builds read only the ".value" names of the wait keys: each twin carries the value of
+        // its plain name in the same map, so the shorter first try sends 2 and the full preset 4.
+        for (Map<String, Integer> preset : Arrays.asList(VendorLowLatencyKeys.MEDIATEK, VendorLowLatencyKeys.MEDIATEK_SHORT)) {
+            for (String twin : new String[] {"vendor.mtk.vdec.buffer.fetch.timeout.ms", "vendor.mtk.vdec.bq.guard.interval.time"}) {
+                assertNotNull(twin + ".value", preset.get(twin + ".value"));
+                assertEquals(twin + ".value", preset.get(twin), preset.get(twin + ".value"));
+            }
+        }
+        assertEquals(Integer.valueOf(4), VendorLowLatencyKeys.MEDIATEK.get("vendor.mtk.vdec.buffer.fetch.timeout.ms.value"));
+        assertEquals(Integer.valueOf(2), VendorLowLatencyKeys.MEDIATEK_SHORT.get("vendor.mtk.vdec.bq.guard.interval.time.value"));
+        assertFalse(VendorLowLatencyKeys.MEDIATEK_AV1.containsKey("vendor.mtk.vdec.buffer.fetch.timeout.ms.value"));
+        assertFalse(VendorLowLatencyKeys.MEDIATEK.containsKey("vendor.mtk.vdec.ultra-low-latency"));
+        assertEquals(15, VendorLowLatencyKeys.MEDIATEK.size());
+        assertEquals(8, VendorLowLatencyKeys.MEDIATEK_AV1.size());
+    }
+
+    @Test
     public void mediaTekDecodersGetTheWholePresetByName() {
         for (String name : new String[] {"c2.mtk.hevc.decoder", "OMX.MTK.VIDEO.DECODER.HEVC"}) {
             MediaFormat format = tune(name, 0, false);
             assertKeys(name, format, MTK_KEYS);
             assertEquals(name, 0, format.getInteger("vendor.mtk.vdec.vsync.adjust.enable"));
-            assertEquals(name, 2, format.getInteger("vendor.mtk.vdec.dvfs.level"));
+            // Boost and clock levels are 1, the mild value.
+            for (String level : new String[] {"vendor.mtk.vdec.cpu.boost.mode", "vendor.mtk.vdec.cpu.boost.mode.value",
+                    "vendor.mtk.vdec.dvfs.mode", "vendor.mtk.vdec.dvfs.level"}) {
+                assertEquals(name + " " + level, 1, format.getInteger(level));
+            }
             // Try 0 asks for the shorter queues (Moonlight V+).
             assertEquals(name, 2, format.getInteger("vendor.mtk.vdec.buffer.fetch.timeout.ms"));
-            assertEquals(name, 0, format.getInteger("vendor.mtk.vdec.pq"));
+            assertAbsent(name, format, MTK_DROPPED_KEYS);
             // The rate and priority pair sits behind the performance hints.
             assertAbsent(name, format, MediaFormat.KEY_OPERATING_RATE, MediaFormat.KEY_PRIORITY);
             MediaFormat hinted = tune(name, 0, true);
             assertEquals(name, Short.MAX_VALUE, hinted.getInteger(MediaFormat.KEY_OPERATING_RATE));
             // The real-time priority next to the top rate is what crashes decoders after start().
             assertFalse(name, hinted.containsKey(MediaFormat.KEY_PRIORITY));
-            assertEquals(name, name.startsWith("OMX"), format.containsKey("vdec-lowlatency"));
+            assertTrue(name, format.containsKey("vdec-lowlatency"));
             assertAbsent(name, format, QTI_KEYS);
             assertAbsent(name, format, TEGRA_KEYS);
             assertAbsent(name, format, "vendor.mtk.vdec.ultra-low-latency");
@@ -138,31 +178,28 @@ public class DecoderTuningKeysTest {
         candidates.add(MediaFormat.KEY_OPERATING_RATE);
         candidates.add("vdec-lowlatency");
         for (String name : new String[] {"c2.mtk.hevc.decoder", "OMX.MTK.VIDEO.DECODER.HEVC"}) {
-            for (boolean chipset : new boolean[] {false, true}) {
-                String label = name + (chipset ? " chipset" : "");
-                for (int attempt = 0; attempt < 2; attempt++) {
-                    MediaFormat format = chipset ? tuneChipset(name, attempt, true) : tune(name, attempt, true);
-                    for (int i = 0; i < queues.length; i++) {
-                        assertEquals(label + " try " + attempt + " " + queues[i], expected[attempt][i], format.getInteger(queues[i]));
-                    }
-                    assertEquals(label + " try " + attempt, attempt == 0, format.containsKey(MediaFormat.KEY_LOW_LATENCY));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                MediaFormat format = tune(name, attempt, true);
+                for (int i = 0; i < queues.length; i++) {
+                    assertEquals(name + " try " + attempt + " " + queues[i], expected[attempt][i], format.getInteger(queues[i]));
                 }
-                // Every try sends the keys of the try before or fewer, and a value changes only
-                // toward the full preset: a fallback is never stricter.
-                MediaFormat previous = chipset ? tuneChipset(name, 0, true) : tune(name, 0, true);
-                for (int attempt = 1; attempt <= 5; attempt++) {
-                    MediaFormat format = chipset ? tuneChipset(name, attempt, true) : tune(name, attempt, true);
-                    for (String key : candidates) {
-                        if (!format.containsKey(key)) continue;
-                        String what = label + " try " + attempt + " " + key;
-                        assertTrue(what + " added", previous.containsKey(key));
-                        int value = format.getInteger(key);
-                        assertTrue(what + " = " + value + " after " + previous.getInteger(key),
-                                value == previous.getInteger(key) ||
-                                        Integer.valueOf(value).equals(VendorLowLatencyKeys.MEDIATEK.get(key)));
-                    }
-                    previous = format;
+                assertEquals(name + " try " + attempt, attempt == 0, format.containsKey(MediaFormat.KEY_LOW_LATENCY));
+            }
+            // Every try sends the keys of the try before or fewer, and a value changes only
+            // toward the full preset: a fallback is never stricter.
+            MediaFormat previous = tune(name, 0, true);
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                MediaFormat format = tune(name, attempt, true);
+                for (String key : candidates) {
+                    if (!format.containsKey(key)) continue;
+                    String what = name + " try " + attempt + " " + key;
+                    assertTrue(what + " added", previous.containsKey(key));
+                    int value = format.getInteger(key);
+                    assertTrue(what + " = " + value + " after " + previous.getInteger(key),
+                            value == previous.getInteger(key) ||
+                                    Integer.valueOf(value).equals(VendorLowLatencyKeys.MEDIATEK.get(key)));
                 }
+                previous = format;
             }
         }
     }
@@ -185,7 +222,8 @@ public class DecoderTuningKeysTest {
         }
         assertEquals(new java.util.TreeSet<>(Arrays.asList("vendor.mtk.vdec.input.max.queue.depth",
                 "vendor.mtk.vdec.output.max.queue.depth", "vendor.mtk.vdec.buffer.fetch.timeout.ms",
-                "vendor.mtk.vdec.bq.guard.interval.time", "vendor.mtk.vdec.preload.frame.count")), differing);
+                "vendor.mtk.vdec.bq.guard.interval.time", "vendor.mtk.vdec.buffer.fetch.timeout.ms.value",
+                "vendor.mtk.vdec.bq.guard.interval.time.value", "vendor.mtk.vdec.preload.frame.count")), differing);
 
         // A MediaTek decoder whose try 0 failed gets the whole full preset on try 1.
         for (String name : new String[] {"c2.mtk.hevc.decoder", "OMX.MTK.VIDEO.DECODER.HEVC"}) {
@@ -220,18 +258,19 @@ public class DecoderTuningKeysTest {
             }
             assertAbsent(name, format, "vendor.mtk.vdec.preload.frame.count", "vendor.mtk.vdec.buffer.fetch.timeout.ms",
                     "vendor.mtk.vdec.bq.guard.interval.time", "vendor.mtk.vdec.input.max.queue.depth",
-                    "vendor.mtk.vdec.output.max.queue.depth", "vendor.mtk.vdec.nvop.skip", "vendor.mtk.vdec.pq",
-                    "vendor.mtk.vdec.skip.mode", "vendor.mtk.vdec.drop.nonref.frame", "vendor.mtk.vdec.frame-drop.policy");
+                    "vendor.mtk.vdec.output.max.queue.depth", "vendor.mtk.vdec.buffer.fetch.timeout.ms.value",
+                    "vendor.mtk.vdec.bq.guard.interval.time.value");
+            assertAbsent(name, format, MTK_DROPPED_KEYS);
         }
         // H.264 and HEVC keep the queue keys.
         assertSame(VendorLowLatencyKeys.MEDIATEK, VendorLowLatencyKeys.mediaTekKeys(1, "video/hevc"));
     }
 
     @Test
-    @Config(sdk = 24)
+    @Config(sdk = 25)
     public void mediaTekPresetNeedsVendorKeySupport() {
-        // Fire OS 5 OMX.MTK builds on Android 5.1 and 7 have no vendor format keys.
-        assertAbsent("Android 7", tune("OMX.MTK.VIDEO.DECODER.HEVC", 0, false), MTK_KEYS);
+        // Fire OS 6 OMX.MTK builds on Android 7.1 have no vendor format keys.
+        assertAbsent("Android 7.1", tune("OMX.MTK.VIDEO.DECODER.HEVC", 0, false), MTK_KEYS);
     }
 
     @Test
@@ -241,7 +280,7 @@ public class DecoderTuningKeysTest {
         MediaFormat format = MediaFormat.createVideoFormat(HEVC, 1920, 1080);
         assertTrue(MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder, 0, true, true, false, false));
         assertKeys("preset", format, MTK_KEYS);
-        assertKeys("preset", format, "vendor.mtk.vdec.nvop.skip", "vendor.mtk.vdec.frame-drop.policy");
+        assertAbsent("preset", format, MTK_DROPPED_KEYS);
     }
 
     @Test
@@ -250,7 +289,8 @@ public class DecoderTuningKeysTest {
             MediaFormat first = tune(name, 0, false);
             // The fork's picture-order 0 left the Snapdragon 8 Gen 2 decoder without output.
             assertEquals(name, 1, first.getInteger("vendor.qti-ext-dec-picture-order.enable"));
-            assertEquals(name, 1, first.getInteger("vendor.qti-ext-dec-frame-drop.enable"));
+            // Its frame drop is off by default: the decoder may drop a picture the screen never sees.
+            assertAbsent(name, first, "vendor.qti-ext-dec-frame-drop.enable");
             assertEquals(name, name.startsWith("OMX"), first.containsKey("vendor.qti-ext-dec-dpb-output-delay.enable"));
             assertEquals(name, name.startsWith("OMX"), first.containsKey("vendor.qti-ext-dec-picture-type.enable"));
             MediaFormat third = tune(name, 3, false);
@@ -259,6 +299,23 @@ public class DecoderTuningKeysTest {
         }
         assertAbsent("mtk", tune("c2.mtk.hevc.decoder", 0, false), "vendor.qti-ext-dec-frame-drop.enable");
         assertAbsent("exynos", tune("c2.exynos.hevc.decoder", 0, false), "vendor.qti-ext-dec-frame-drop.enable");
+    }
+
+    @Test
+    public void theQtiFrameDropSwitchAddsTheKeyForAnAbRun() {
+        try {
+            ShadowSystemProperties.override("debug.nightjar.qti_frame_drop", "1");
+            for (String name : new String[] {"c2.qti.hevc.decoder.low_latency", "OMX.qcom.video.decoder.hevc"}) {
+                assertEquals(name, 1, tune(name, 0, false).getInteger("vendor.qti-ext-dec-frame-drop.enable"));
+            }
+            ShadowSystemProperties.override("debug.nightjar.qti_frame_drop", "0");
+            assertAbsent("off again", tune("c2.qti.hevc.decoder.low_latency", 0, false),
+                    "vendor.qti-ext-dec-frame-drop.enable");
+        } finally {
+            ShadowSystemProperties.reset();
+        }
+        assertAbsent("unset", tune("c2.qti.hevc.decoder.low_latency", 0, false),
+                "vendor.qti-ext-dec-frame-drop.enable");
     }
 
     @Test
@@ -319,7 +376,7 @@ public class DecoderTuningKeysTest {
         assertTrue(MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder, 0, true, true, true, false));
         java.util.Set<String> expected = new java.util.HashSet<>(Arrays.asList(QTI_KEYS));
         expected.addAll(Arrays.asList(MediaFormat.KEY_MIME, MediaFormat.KEY_WIDTH, MediaFormat.KEY_HEIGHT,
-                MediaFormat.KEY_LOW_LATENCY, MediaFormat.KEY_OPERATING_RATE, "vendor.qti-ext-dec-frame-drop.enable"));
+                MediaFormat.KEY_LOW_LATENCY, MediaFormat.KEY_OPERATING_RATE));
         assertEquals(expected, format.getKeys());
     }
 
@@ -371,6 +428,23 @@ public class DecoderTuningKeysTest {
         MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder("c2.qti.hevc.decoder.low_latency", QTI_KEYS),
                 0, true, true, true, false);
         assertAbsent("undeclared", format, QTI_EXTRAS);
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void dolbyVisionDecodersNeverGetTheSnapdragonExtras() {
+        String[] declared = Arrays.copyOf(QTI_KEYS, QTI_KEYS.length + QTI_EXTRAS.length);
+        System.arraycopy(QTI_EXTRAS, 0, declared, QTI_KEYS.length, QTI_EXTRAS.length);
+        for (String name : new String[] {"c2.dolby.decoder.hevc", "c2.dolby.decoder.dvhe"}) {
+            MediaFormat format = MediaFormat.createVideoFormat("video/dolby-vision", 1920, 1200);
+            MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder(name, declared), 0, true, true, true, false);
+            // Dolby's decoder declares the Snapdragon extension keys on the Lenovo Legion Tab Y700
+            // but does not implement them; setting them broke the picture (issue 129).
+            assertAbsent(name, format, QTI_KEYS);
+            assertAbsent(name, format, QTI_EXTRAS);
+            assertAbsent(name, format, "vendor.qti-ext-dec-frame-drop.enable");
+            assertEquals(name, 1, format.getInteger(MediaFormat.KEY_LOW_LATENCY));
+        }
     }
 
     @Test
@@ -553,37 +627,32 @@ public class DecoderTuningKeysTest {
     }
 
     @Test
-    public void chipsetTuningIsOptInAndLimitedToItsDecodersAndTheFirstTry() {
-        // Off (the default): Codec2 MediaTek gets no vdec-lowlatency, Exynos only priority 0.
-        assertFalse(tune("c2.mtk.hevc.decoder", 0, true).containsKey("vdec-lowlatency"));
-        MediaFormat exynosDefault = tune("c2.exynos.hevc.decoder", 0, true);
-        assertFalse(exynosDefault.containsKey(MediaFormat.KEY_OPERATING_RATE));
-        assertEquals(0, exynosDefault.getInteger(MediaFormat.KEY_PRIORITY));
-
-        assertEquals(1, tuneChipset("c2.mtk.hevc.decoder", 0, true).getInteger("vdec-lowlatency"));
-        assertFalse(tuneChipset("c2.mtk.hevc.decoder", 1, true).containsKey("vdec-lowlatency"));
-        MediaFormat exynos = tuneChipset("c2.exynos.hevc.decoder", 0, true);
+    public void chipsetTuningIsAutomaticOnTryZeroAndLimitedToItsDecoders() {
+        // Automatic try-0 probing under vendorLowLatency (guarded by VendorKeyHangs auto-quarantine).
+        assertEquals(1, tune("c2.mtk.hevc.decoder", 0, true).getInteger("vdec-lowlatency"));
+        assertFalse(tune("c2.mtk.hevc.decoder", 1, true).containsKey("vdec-lowlatency"));
+        MediaFormat exynos = tune("c2.exynos.hevc.decoder", 0, true);
         assertEquals(120, exynos.getInteger(MediaFormat.KEY_OPERATING_RATE));
         assertEquals(0, exynos.getInteger(MediaFormat.KEY_PRIORITY));
         // Later tries fall back to the default ladder.
-        MediaFormat exynosRetry = tuneChipset("c2.exynos.hevc.decoder", 1, true);
+        MediaFormat exynosRetry = tune("c2.exynos.hevc.decoder", 1, true);
         assertFalse(exynosRetry.containsKey(MediaFormat.KEY_OPERATING_RATE));
         assertEquals(0, exynosRetry.getInteger(MediaFormat.KEY_PRIORITY));
         // The Exynos rate needs the performance hints, like Tensor's.
-        assertFalse(tuneChipset("c2.exynos.hevc.decoder", 0, false).containsKey(MediaFormat.KEY_OPERATING_RATE));
+        assertFalse(tune("c2.exynos.hevc.decoder", 0, false).containsKey(MediaFormat.KEY_OPERATING_RATE));
 
         for (String name : new String[] {"c2.qti.hevc.decoder", "c2.google.hevc.decoder", "c2.android.hevc.decoder",
                 "c2.acme.hevc.decoder"}) {
-            assertFalse(name, tuneChipset(name, 0, true).containsKey("vdec-lowlatency"));
+            assertFalse(name, tune(name, 0, true).containsKey("vdec-lowlatency"));
         }
-        assertFalse(tuneChipset("c2.qti.hevc.decoder", 0, true).containsKey(MediaFormat.KEY_PRIORITY));
+        assertFalse(tune("c2.qti.hevc.decoder", 0, true).containsKey(MediaFormat.KEY_PRIORITY));
 
         // The vendor switch and the HEVC override still win.
         MediaFormat vendorOff = MediaFormat.createVideoFormat(HEVC, 1920, 1080);
-        MediaCodecHelper.setDecoderLowLatencyOptions(vendorOff, decoder("c2.mtk.hevc.decoder"), 0, true, false, true, false, true);
+        MediaCodecHelper.setDecoderLowLatencyOptions(vendorOff, decoder("c2.mtk.hevc.decoder"), 0, true, false, true, false);
         assertFalse(vendorOff.containsKey("vdec-lowlatency"));
         MediaFormat hevcOff = MediaFormat.createVideoFormat(HEVC, 1920, 1080);
-        MediaCodecHelper.setDecoderLowLatencyOptions(hevcOff, decoder("c2.exynos.hevc.decoder"), 0, true, true, true, true, true);
+        MediaCodecHelper.setDecoderLowLatencyOptions(hevcOff, decoder("c2.exynos.hevc.decoder"), 0, true, true, true, true);
         assertFalse(hevcOff.containsKey(MediaFormat.KEY_OPERATING_RATE));
     }
 
@@ -610,12 +679,12 @@ public class DecoderTuningKeysTest {
         MediaFormat last = tune("c2.mtk.hevc.decoder", 4, false);
         List<String> firstKeys = MediaCodecHelper.requestedTuningKeys(first, null);
         List<String> lastKeys = MediaCodecHelper.requestedTuningKeys(last, null);
-        assertTrue(firstKeys.contains("vendor.mtk.vdec.dvfs.mode=2"));
+        assertTrue(firstKeys.contains("vendor.mtk.vdec.dvfs.mode=1"));
         assertTrue(firstKeys.contains("vendor.mtk.vdec.vsync.adjust.enable=0"));
         assertTrue(firstKeys.contains("low-latency=1"));
         assertTrue(lastKeys.isEmpty());
         List<String> dropped = MediaCodecHelper.droppedTuningKeys(firstKeys, lastKeys);
-        assertTrue(dropped.contains("vendor.mtk.vdec.dvfs.mode=2"));
+        assertTrue(dropped.contains("vendor.mtk.vdec.dvfs.mode=1"));
         assertTrue(MediaCodecHelper.droppedTuningKeys(firstKeys, firstKeys).isEmpty());
     }
 
@@ -639,12 +708,6 @@ public class DecoderTuningKeysTest {
     private static MediaFormat tune(String name, int attempt, boolean performanceHints) {
         MediaFormat format = MediaFormat.createVideoFormat(HEVC, 1920, 1080);
         MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder(name), attempt, true, true, performanceHints, false);
-        return format;
-    }
-
-    private static MediaFormat tuneChipset(String name, int attempt, boolean performanceHints) {
-        MediaFormat format = MediaFormat.createVideoFormat(HEVC, 1920, 1080);
-        MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder(name), attempt, true, true, performanceHints, false, true);
         return format;
     }
 

@@ -44,7 +44,7 @@ import static org.junit.Assert.assertTrue;
 @Config(sdk = 29, application = Application.class, instrumentedPackages = "com.limelight.nvstream.jni",
         shadows = {DecoderFailureTest.FailingCodec.class, PcViewLifecycleTest.NoNativeMoonBridge.class})
 public class DecoderFailureTest {
-    private static final String RELEASED = "Invalid to call at Released state; only valid in executing state";
+    static final String RELEASED = "Invalid to call at Released state; only valid in executing state";
 
     private final List<Integer> terminated = new CopyOnWriteArrayList<>();
     private final List<Throwable> uncaught = new CopyOnWriteArrayList<>();
@@ -71,6 +71,8 @@ public class DecoderFailureTest {
         renderer = new MediaCodecDecoderRenderer(activity.get(), new PreferenceConfiguration(), crashes::add, 0,
                 false, false, "", null);
         FailingCodec.released = true;
+        FailingCodec.refuseName = null;
+        FailingCodec.duringDequeue = null;
         codec = MediaCodec.createDecoderByType("video/hevc");
         ReflectionHelpers.setField(renderer, "videoDecoder", codec);
         ReflectionHelpers.setField(renderer, "activeDecoderName", "c2.mtk.hevc.decoder");
@@ -79,6 +81,7 @@ public class DecoderFailureTest {
         // Each reset "works" and the codec fails again at once, as the TV's out of memory did.
         ReflectionHelpers.setField(renderer, "recoveryCodec", new NoOpRecovery());
         ReflectionHelpers.setField(renderer, "recoveryBackoff", new DecoderRecoveryBackoff(new long[] {0, 0, 0, 0, 0}));
+        ReflectionHelpers.setField(renderer, "hangResetTimeoutMs", 10 * 60_000L);
     }
 
     @After
@@ -89,6 +92,10 @@ public class DecoderFailureTest {
         ReflectionHelpers.setStaticField(MoonBridge.class, "connectionListener", null);
         Thread.setDefaultUncaughtExceptionHandler(previousHandler);
         FailingCodec.released = true;
+        FailingCodec.refuseName = null;
+        FailingCodec.duringDequeue = null;
+        MediaCodec own = ReflectionHelpers.getField(renderer, "videoDecoder");
+        if (own != null && own != codec) own.release();
         codec.release();
         activity.close();
     }
@@ -301,18 +308,26 @@ public class DecoderFailureTest {
                 renderer.getDecoderFailure().startsWith("c2.mtk.hevc.decoder took no input for 5000 ms"));
     }
 
-    private void failOnce() {
+    static void failOnce(MediaCodecDecoderRenderer renderer) {
         ReflectionHelpers.callInstanceMethod(renderer, "handleDecoderException",
                 ReflectionHelpers.ClassParameter.from(IllegalStateException.class, new IllegalStateException(RELEASED)));
     }
 
+    private void failOnce() {
+        failOnce(renderer);
+    }
+
     // The renderer thread has quiesced; the input thread is the last and runs the recovery.
-    private void recoverOnTheInputThread() {
+    static void recoverOnTheInputThread(MediaCodecDecoderRenderer renderer) {
         int renderThread = ReflectionHelpers.getStaticField(MediaCodecDecoderRenderer.class, "CR_FLAG_RENDER_THREAD");
         int inputThread = ReflectionHelpers.getStaticField(MediaCodecDecoderRenderer.class, "CR_FLAG_INPUT_THREAD");
         ReflectionHelpers.setField(renderer, "codecRecoveryThreadQuiescedFlags", renderThread);
         assertTrue((boolean) ReflectionHelpers.callInstanceMethod(renderer, "doCodecRecoveryIfRequired",
                 ReflectionHelpers.ClassParameter.from(int.class, inputThread)));
+    }
+
+    private void recoverOnTheInputThread() {
+        recoverOnTheInputThread(renderer);
     }
 
     @Test
@@ -473,7 +488,8 @@ public class DecoderFailureTest {
         ReflectionHelpers.setField(renderer, "numFramesOut", 900 + 600);
         ShadowSystemClock.advanceBy(Duration.ofMillis(9_999));
         failOnce();
-        assertEquals(0, ((AtomicInteger) ReflectionHelpers.getField(renderer, "codecRecoveryType")).get());
+        assertEquals(0, ((AtomicInteger)
+                ReflectionHelpers.getField(renderer, "codecRecoveryType")).get());
 
         // 600 good frames and 10 s since the last recovery: hours later, it is recovered again.
         ShadowSystemClock.advanceBy(Duration.ofMillis(1));
@@ -504,14 +520,27 @@ public class DecoderFailureTest {
         @Override public void rebuild(boolean codecFailed) { throw new IllegalArgumentException("configure refused"); }
     }
 
-    /** Released: every call throws, like a codec the platform let go. Otherwise it never has input. */
+    /**
+     * Released: every call throws, like a codec the platform let go. Otherwise it never has input;
+     * duringDequeue runs inside each wait for it, a second into it. A codec named refuseName cannot be
+     * created, as when no decoder of that name is free.
+     */
     @Implements(MediaCodec.class)
     public static class FailingCodec extends ShadowMediaCodec {
         static volatile boolean released;
+        static volatile String refuseName;
+        static volatile Runnable duringDequeue;
+
+        @Implementation protected void __constructor__(String name, boolean nameIsType, boolean encoder) {
+            if (name.equals(refuseName)) throw new IllegalStateException("no free decoder");
+            super.__constructor__(name, nameIsType, encoder);
+        }
 
         @Implementation public int dequeueInputBuffer(long timeoutUs) {
             if (released) throw new IllegalStateException(RELEASED);
             ShadowSystemClock.advanceBy(Duration.ofMillis(1000));
+            Runnable hook = duringDequeue;
+            if (hook != null) hook.run();
             return MediaCodec.INFO_TRY_AGAIN_LATER;
         }
 

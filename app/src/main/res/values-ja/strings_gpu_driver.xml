@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="gpu_driver_title">Snapdragon GPU ドライバ</string>
+    <string name="gpu_driver_title">カスタム GPU ドライバ</string>
     <string name="gpu_driver_system">システムの GPU ドライバ</string>
-    <string name="gpu_driver_explanation">PyroWave では、meta.json と arm64 ライブラリを含む Adreno ドライバの ZIP を使用できます。お使いの GPU と Android バージョンに対応した、信頼できるパッケージを選んでください。変更は次回のストリームから適用され、このアプリにのみ影響します。読み込みに失敗した場合はシステムのドライバを使用します。カスタムドライバでクラッシュした場合、次回の起動時にシステムのドライバに戻ります。互換性とパフォーマンスはお使いのスマートフォンとドライバによって異なります。</string>
-    <string name="gpu_driver_unsupported">カスタムドライバには Android 10 以降、64 ビット arm64 アプリ、Adreno GPU が必要です。このデバイスではシステムの GPU ドライバを使用します。</string>
+    <string name="gpu_driver_explanation">PyroWave および Vulkan レンダリング用に、カスタムの Adreno または Mali (MediaTek) Vulkan ドライバー ZIP（meta.json と arm64 ライブラリを含む）を読み込みます。お使いの GPU と Android バージョンに一致する信頼できるパッケージのみ使用してください。次のストリームから Nightjar のみに適用され、読み込みエラーやクラッシュ時はシステムドライバーに戻ります。</string>
+    <string name="gpu_driver_unsupported">カスタムドライバには Android 10 以降、64 ビット arm64 アプリ、および Adreno または Mali (MediaTek) GPU が必要です。この端末ではシステム GPU ドライバを使用します。</string>
     <string name="gpu_driver_system_fallback">カスタムドライバでエラーが発生したため、システムの GPU ドライバを使用しています。</string>
     <string name="gpu_driver_import">ドライバの ZIP をインポート</string>
     <string name="gpu_driver_no_picker">ドライバの ZIP をインポートするには、ファイル選択アプリをインストールしてください。</string>
@@ -12,4 +12,12 @@
     <string name="gpu_driver_imported">インポートして選択しました: %1$s</string>
     <string name="gpu_driver_working">ドライバを確認しています…</string>
     <string name="gpu_driver_error">ドライバの操作に失敗しました: %1$s</string>
+    <string name="gpu_driver_failed_open">カスタムドライバを使用できません: Android が Nightjar による読み込みを許可しませんでした。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_load">カスタムドライバを使用できません: この端末でライブラリを読み込めませんでした。多くの場合、この Android バージョンにないライブラリが必要なためです。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_start">カスタムドライバを使用できません: 読み込みはできましたが、この端末で Vulkan を開始できませんでした。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_no_gpu">カスタムドライバを使用できません: 読み込みはできましたが、この端末で対応する GPU が見つかりませんでした。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_not_vulkan">カスタムドライバを使用できません: ライブラリが Android 用の Vulkan ドライバではありません。別のシステム向けにビルドされている可能性があります。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_features">カスタムドライバを使用できません: この GPU で動作しますが、 PyroWave に必要な機能がありません。システムの GPU ドライバを使用しています。</string>
+    <string name="gpu_driver_failed_hdr">カスタムドライバを使用できません: PyroWave 用の HDR 出力がありません。システムの GPU ドライバを使用しています。SDR のストリームではカスタムドライバを引き続き使用できます。</string>
+    <string name="gpu_driver_failed_stream">カスタムドライバを使用できません: チェックは通過しましたが、ストリームを開始できませんでした。システムの GPU ドライバを使用しています。</string>
 </resources>

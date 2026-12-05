@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_open_on_start">При запуске Nightjar</string>
-    <string name="summary_open_on_start">Ваши ПК или 3-секундный отсчёт до игры.</string>
+    <string name="title_open_on_start">Начальный экран</string>
+    <string name="summary_open_on_start">Выберите, что открывать при запуске: Главную, список ПК или отменяемый 3-секундный отсчёт до последней или любимой игры.</string>
     <string name="open_play_menu">Открывать при запуске Nightjar</string>
     <string name="open_play_menu_stop">Не открывать при запуске Nightjar</string>
     <string name="open_play_countdown">Запуск на %1$s через %2$d</string>
@@ -15,9 +15,4 @@
     <string name="open_play_no_network">Нет сети, поэтому Nightjar открылся как обычно.</string>
     <string name="open_play_waiting_network">Ожидание сети…</string>
     <string name="open_play_no_answer">%1$s не ответил вовремя.</string>
-    <string-array name="open_on_start_names">
-        <item>Показать мои ПК</item>
-        <item>Продолжить последнюю игру</item>
-        <item>Выбранная игра</item>
-    </string-array>
 </resources>

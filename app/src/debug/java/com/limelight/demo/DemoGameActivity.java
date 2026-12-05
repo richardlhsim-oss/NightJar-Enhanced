@@ -24,7 +24,6 @@ import android.widget.TextView;
 
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.R;
-import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.PerformanceOverlay;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -46,7 +45,7 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     private final Handler handler = new Handler(Looper.getMainLooper());
     private StreamView stream;
     private TextView overlay, label;
-    private VirtualController controls;
+    private com.limelight.binding.input.pad.ModernController controls;
     private com.limelight.ui.GameTouchControls gameControls;
     private DemoSamplePlayer player;
     private String mode;
@@ -60,7 +59,6 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     private java.util.concurrent.ScheduledExecutorService radeonThread;
     private DemoTouchpad touchpad;
     private PcKeyboardOverlay pcKeyboard;
-    private com.limelight.binding.input.pad.ModernController modern;
     private String fit;
     private int alignment;
     // The bundled samples are 1920x1080.
@@ -90,7 +88,9 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
         mode = PerformanceOverlay.normalizeMode(state == null ? getIntent().getStringExtra("state") : state.getString("mode"));
         corner = com.limelight.ui.OverlayPlacement.Corner.parse(
                 state == null ? getIntent().getStringExtra("position") : state.getString("position"));
-        showControls = state == null ? "touch".equals(getIntent().getStringExtra("state")) : state.getBoolean("controls");
+        // "--es state touch" or "--ez modern true" starts with the on-screen controls shown.
+        showControls = state == null ? "touch".equals(getIntent().getStringExtra("state")) ||
+                getIntent().getBooleanExtra("modern", false) : state.getBoolean("controls");
         positionUs = state == null ? 0 : state.getLong("positionUs");
         stream = findViewById(R.id.surfaceView);
         // "--es fit stretch", "fill" or "native" pick that video scaling, "--es fit safe" keeps the
@@ -155,7 +155,20 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
             container.addView(pcKeyboard, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         }
-        controls = new VirtualController(null, container, this);
+        // The on-screen controller with the saved settings and layout; what it sends goes to logcat (tag
+        // NightjarDemoInput): gamepad reports and the WASD stick's virtual-key codes. "--ez edit true" opens its editor.
+        controls = new com.limelight.binding.input.pad.ModernController(this, container,
+                new com.limelight.binding.input.HeldInputState.Sink() {
+                    @Override public void key(int key, boolean down) {
+                        Log.i("NightjarDemoInput", "key " + Integer.toHexString(0x8000 | key) + (down ? " down" : " up"));
+                    }
+                    @Override public void mouse(int button, boolean down) { }
+                    @Override public void gamepad(int buttons, short leftX, short leftY, short rightX, short rightY,
+                                                  byte leftTrigger, byte rightTrigger) {
+                        Log.i("NightjarDemoInput", "gamepad " + Integer.toHexString(buttons) + " " + leftX + "," + leftY
+                                + " " + rightX + "," + rightY);
+                    }
+                }, com.limelight.preferences.PreferenceConfiguration.readPreferences(this), "demo");
         com.limelight.ui.OverlayPlacement.attach(findViewById(R.id.performanceOverlayScroll), container,
                 out -> controls.collectVisibleBounds(out), () -> corner, this::alignOverlay);
         // The per-game layout editor with a demo profile; what the controls send goes to the log.
@@ -178,36 +191,29 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
         container.addView(gameControls, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         controls.refreshLayout();
-        controls.setOpacity(65);
         if (showControls) controls.show(); else controls.hide();
-        if (getIntent().getBooleanExtra("modern", false)) {
-            // The modern controller with the saved settings and layout; what it sends goes to logcat (tag
-            // NightjarDemoInput): gamepad reports and the WASD stick's virtual-key codes. "--ez edit true" opens its editor.
-            com.limelight.preferences.PreferenceConfiguration prefs =
-                    com.limelight.preferences.PreferenceConfiguration.readPreferences(this);
-            prefs.oscStyle = com.limelight.preferences.PreferenceConfiguration.OSC_STYLE_MODERN;
-            modern = new com.limelight.binding.input.pad.ModernController(this, container,
-                    new com.limelight.binding.input.HeldInputState.Sink() {
-                        @Override public void key(int key, boolean down) {
-                            Log.i("NightjarDemoInput", "key " + Integer.toHexString(0x8000 | key) + (down ? " down" : " up"));
-                        }
-                        @Override public void mouse(int button, boolean down) { }
-                        @Override public void gamepad(int buttons, short leftX, short leftY, short rightX, short rightY,
-                                                      byte leftTrigger, byte rightTrigger) {
-                            Log.i("NightjarDemoInput", "gamepad " + Integer.toHexString(buttons) + " " + leftX + "," + leftY
-                                    + " " + rightX + "," + rightY);
-                        }
-                    }, prefs, "demo");
-            modern.refreshLayout();
-            modern.show();
-            if (getIntent().getBooleanExtra("edit", false)) container.post(modern::startEditing);
-        }
+        if (getIntent().getBooleanExtra("edit", false)) container.post(controls::startEditing);
+        float density = getResources().getDisplayMetrics().density;
         label = new TextView(this);
         label.setText(R.string.demo_sample);
-        label.setTextColor(0xffbcc8ce);
+        label.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.nj_surface_hud_label));
         label.setTextSize(11);
-        label.setPadding(8, 8, 8, 12);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        label.setSingleLine(true);
+        int padH = Math.round(10 * density);
+        int padV = Math.round(5 * density);
+        label.setPadding(padH, padV, padH, padV);
+        android.graphics.drawable.GradientDrawable hudPill = new android.graphics.drawable.GradientDrawable();
+        hudPill.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        hudPill.setCornerRadius(999 * density);
+        hudPill.setColor(androidx.core.content.ContextCompat.getColor(this, R.color.nj_surface_hud_fill));
+        hudPill.setStroke(Math.max(1, Math.round(density)),
+                androidx.core.content.ContextCompat.getColor(this, R.color.nj_surface_hud_rim));
+        label.setBackground(hudPill);
+        label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2,
+                showControls ? (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL) : (Gravity.TOP | Gravity.END));
+        int margin = Math.round(12 * density);
+        params.setMargins(margin, margin, margin, margin);
         container.addView(label, params);
         sample();
         DemoMetrics.update(this, this, 0);
@@ -218,14 +224,21 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
             StreamMenuHint.markSeen(this);
         });
         hint.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
-            if (hint.getVisibility() == View.VISIBLE) StreamMenuHint.place(hint, findViewById(R.id.performanceOverlayScroll));
+            if (hint.getVisibility() == View.VISIBLE) {
+                StreamMenuHint.place(hint, findViewById(R.id.performanceOverlayScroll), out -> {
+                    if (showControls) controls.collectVisibleBounds(out);
+                    if (gameControls != null) gameControls.collectVisibleBounds(container, out);
+                    com.limelight.ui.OverlayPlacement.addVisible(findViewById(R.id.notificationOverlay), container, out);
+                });
+            }
         });
         // "--es page main|native" opens the stream menu (and its native page) without a tap.
         if (getIntent().getStringExtra("page") != null) handler.postDelayed(this::showMenu, 1500);
         boolean forced = getIntent().getBooleanExtra("hint", false);
         if (state == null && (forced || !StreamMenuHint.seen(this))) {
             handler.postDelayed(() -> {
-                String text = StreamMenuHint.text(this, StreamMenuHint.hasGamepad());
+                String text = StreamMenuHint.text(this, StreamMenuHint.hasGamepad(),
+                        com.limelight.preferences.PreferenceConfiguration.DEFAULT_GAMEPAD_MENU_COMBO, "off");
                 hint.setText(text);
                 hint.setContentDescription(text + " " + getString(R.string.stream_menu_hint_close));
                 hint.setVisibility(View.VISIBLE);
@@ -263,8 +276,10 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     }
 
     @Override public void onPerfUpdate(String video, String network, String decode, CharSequence statisticsText,
-                                       CharSequence compactText) {
-        boolean compact = PerformanceOverlay.MODE_COMPACT.equals(mode);
+                                       CharSequence compactText, CharSequence microText) {
+        boolean micro = PerformanceOverlay.MODE_MICRO.equals(mode);
+        if (micro) compactText = microText;
+        boolean compact = micro || PerformanceOverlay.MODE_COMPACT.equals(mode);
         CharSequence text = PerformanceOverlay.MODE_DEBUG.equals(mode) ? PerformanceOverlay.withHardwareMetrics(this,
                 PerformanceOverlay.debugText(this, video, network, decode), DemoMetrics.hardware(tick), true) :
                 PerformanceOverlay.MODE_STATISTICS.equals(mode) ? statisticsText : compactText;
@@ -272,8 +287,8 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
         boolean canScroll = getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
                 && !getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK);
         com.limelight.ui.OverlayFit.show(overlay, findViewById(R.id.performanceOverlayColumn2), findViewById(R.id.performanceOverlayScroll),
-                text, compact ? 13 : PerformanceOverlay.MODE_DEBUG.equals(mode) ? 11 : 12, !compact, canScroll);
-        overlay.setContentDescription(PerformanceOverlay.MODE_COMPACT.equals(mode) ?
+                text, micro ? PerformanceOverlay.MICRO_TEXT_SP : compact ? 13 : PerformanceOverlay.MODE_DEBUG.equals(mode) ? 11 : 12, !compact, canScroll);
+        overlay.setContentDescription(compact ?
                 PerformanceOverlay.describeCompact(this, compactText) : null);
     }
 
@@ -371,6 +386,7 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
             case OVERLAY_TOP_RIGHT: setCorner(com.limelight.ui.OverlayPlacement.Corner.TOP_RIGHT); break;
             case OVERLAY_BOTTOM_LEFT: setCorner(com.limelight.ui.OverlayPlacement.Corner.BOTTOM_LEFT); break;
             case OVERLAY_BOTTOM_RIGHT: setCorner(com.limelight.ui.OverlayPlacement.Corner.BOTTOM_RIGHT); break;
+            case OVERLAY_MICRO: setMode(PerformanceOverlay.MODE_MICRO); overlayScroll.setVisibility(View.VISIBLE); break;
             case OVERLAY_COMPACT: setMode(PerformanceOverlay.MODE_COMPACT); overlayScroll.setVisibility(View.VISIBLE); break;
             case OVERLAY_STATISTICS: setMode(PerformanceOverlay.MODE_STATISTICS); overlayScroll.setVisibility(View.VISIBLE); break;
             case OVERLAY_DEBUG: setMode(PerformanceOverlay.MODE_DEBUG); overlayScroll.setVisibility(View.VISIBLE); break;
@@ -422,11 +438,6 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void play(SurfaceHolder holder) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            // The paced player needs MediaCodec callbacks (Android 6).
-            label.setText(R.string.demo_playback_error);
-            return;
-        }
         String codec = sample();
         player = new DemoSamplePlayer(getWindowManager().getDefaultDisplay().getRefreshRate(),
                 () -> playbackFailed(holder, codec));
@@ -476,13 +487,13 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     @Override protected void onPause() {
         super.onPause();
         gameControls.releaseInput();
-        if (modern != null) modern.releaseInput();
+        controls.releaseInput();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) gameControls.releaseInput();
-        if (!hasFocus && modern != null) modern.releaseInput();
+        if (!hasFocus) controls.releaseInput();
     }
 
     @Override protected void onStart() {
@@ -531,8 +542,7 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         if (radeonThread != null) radeonThread.shutdownNow();
-        controls.hide();
-        if (modern != null) modern.destroy();
+        controls.destroy();
         releasePlayer();
         super.onDestroy();
     }
@@ -576,7 +586,7 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
 
     @Override public boolean isWindowedStream() {
         androidx.window.layout.WindowMetricsCalculator metrics = androidx.window.layout.WindowMetricsCalculator.getOrCreate();
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode() &&
+        return isInMultiWindowMode() &&
                 !metrics.computeCurrentWindowMetrics(this).getBounds()
                 .equals(metrics.computeMaximumWindowMetrics(this).getBounds());
     }
@@ -585,8 +595,9 @@ public final class DemoGameActivity extends Activity implements SurfaceHolder.Ca
         super.onConfigurationChanged(configuration);
         androidx.core.view.ViewCompat.requestApplyInsets(findViewById(android.R.id.content));
         placeOverlay();
-        controls.refreshLayout();
-        if (showControls && (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode())) controls.show();
+        // Portrait and landscape have their own layouts.
+        controls.onOrientationChanged();
+        if (showControls && (!isInPictureInPictureMode())) controls.show();
         else controls.hide();
     }
 }

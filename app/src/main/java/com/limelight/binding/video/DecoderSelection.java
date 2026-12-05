@@ -48,20 +48,18 @@ final class DecoderSelection {
             // Fall-through to try the Android M API if there's no performance point data
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                // We'll ask the decoder what it can do for us at this resolution and see if our
-                // requested frame rate falls below or inside the range of achievable frame rates.
-                Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
-                if (fpsRange != null) {
-                    return prefs.fps <= fpsRange.getUpper();
-                }
-
-                // Fall-through to try the Android L API if there's no performance point data
-            } catch (IllegalArgumentException e) {
-                // Video size not supported at any frame rate
-                return false;
+        try {
+            // We'll ask the decoder what it can do for us at this resolution and see if our
+            // requested frame rate falls below or inside the range of achievable frame rates.
+            Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
+            if (fpsRange != null) {
+                return prefs.fps <= fpsRange.getUpper();
             }
+
+            // Fall-through to try the Android L API if there's no performance point data
+        } catch (IllegalArgumentException e) {
+            // Video size not supported at any frame rate
+            return false;
         }
 
         // As a last resort, we will use areSizeAndRateSupported() which is explicitly NOT a
@@ -82,6 +80,11 @@ final class DecoderSelection {
 
     static MediaCodecInfo findHevcDecoder(PreferenceConfiguration prefs, boolean requestedHdr, boolean wantsSdr10,
                                           MediaCodecInfo avcDecoder) {
+        return findHevcDecoder(prefs, requestedHdr, wantsSdr10, avcDecoder, false);
+    }
+
+    static MediaCodecInfo findHevcDecoder(PreferenceConfiguration prefs, boolean requestedHdr, boolean wantsSdr10,
+                                          MediaCodecInfo avcDecoder, boolean preferHdr10Plus) {
         // Don't return anything if H.264 is forced
         if (prefs.videoFormat == PreferenceConfiguration.FormatOption.FORCE_H264) {
             return null;
@@ -92,10 +95,16 @@ final class DecoderSelection {
         // We need HEVC Main profile, so we could pass that constant to findProbableSafeDecoder, however
         // some decoders (at least Qualcomm's Snapdragon 805) don't properly report support
         // for even required levels of HEVC.
+        int firstHdrProfile = preferHdr10Plus ?
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus :
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10;
+        int secondHdrProfile = preferHdr10Plus ?
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 :
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus;
         MediaCodecInfo hevcDecoderInfo = requestedHdr ?
-                MediaCodecHelper.findProbableSafeDecoder("video/hevc", MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) : null;
+                MediaCodecHelper.findProbableSafeDecoder("video/hevc", firstHdrProfile) : null;
         if (hevcDecoderInfo == null && requestedHdr) {
-            hevcDecoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/hevc", MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus);
+            hevcDecoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/hevc", secondHdrProfile);
         }
         if (hevcDecoderInfo == null && wantsSdr10) {
             hevcDecoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/hevc", MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
@@ -142,16 +151,27 @@ final class DecoderSelection {
 
     static MediaCodecInfo findAv1Decoder(PreferenceConfiguration prefs, boolean requestedHdr, boolean wantsSdr10,
                                          MediaCodecInfo avcDecoder, MediaCodecInfo hevcDecoder) {
+        return findAv1Decoder(prefs, requestedHdr, wantsSdr10, avcDecoder, hevcDecoder, false);
+    }
+
+    static MediaCodecInfo findAv1Decoder(PreferenceConfiguration prefs, boolean requestedHdr, boolean wantsSdr10,
+                                         MediaCodecInfo avcDecoder, MediaCodecInfo hevcDecoder, boolean preferHdr10Plus) {
         if (prefs.videoFormat != PreferenceConfiguration.FormatOption.FORCE_AV1 &&
                 prefs.videoFormat != PreferenceConfiguration.FormatOption.AUTO &&
                 !(requestedHdr && prefs.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE)) {
             return null;
         }
 
+        int firstHdrProfile = preferHdr10Plus ?
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus :
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10;
+        int secondHdrProfile = preferHdr10Plus ?
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10 :
+                MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus;
         MediaCodecInfo decoderInfo = requestedHdr ?
-                MediaCodecHelper.findProbableSafeDecoder("video/av01", MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10) : null;
+                MediaCodecHelper.findProbableSafeDecoder("video/av01", firstHdrProfile) : null;
         if (decoderInfo == null && requestedHdr) {
-            decoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/av01", MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus);
+            decoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/av01", secondHdrProfile);
         }
         if (decoderInfo == null && wantsSdr10) {
             decoderInfo = MediaCodecHelper.findProbableSafeDecoder("video/av01", MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10);
@@ -192,6 +212,27 @@ final class DecoderSelection {
         return (decoderVideoFormats(decoder, mime, false, true, false, prefs) & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
     }
 
+    /** Whether {@code decoder} advertises {@code requiredProfile} for {@code mime}. */
+    static boolean supportsProfile(MediaCodecInfo decoder, String mime, int requiredProfile) {
+        if (decoder == null || mime == null) {
+            return false;
+        }
+        try {
+            MediaCodecInfo.CodecCapabilities caps = decoder.getCapabilitiesForType(mime);
+            if (caps == null || caps.profileLevels == null) {
+                return false;
+            }
+            for (MediaCodecInfo.CodecProfileLevel level : caps.profileLevels) {
+                if (level.profile == requiredProfile) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            return false;
+        }
+        return false;
+    }
+
     static int videoFormatsForProfiles(String mime, int[] profiles, boolean hdr, boolean yuv444) {
         return videoFormatsForProfiles(mime, profiles, hdr, false, yuv444);
     }
@@ -218,6 +259,8 @@ final class DecoderSelection {
                 if (yuv444 && profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain444) {
                     formats |= MoonBridge.VIDEO_FORMAT_H265_REXT8_444;
                 }
+                // VIDEO_FORMAT_H265_REXT10_444 is never offered: MediaCodecInfo (API 37) has no
+                // HEVC Main 4:4:4 10 profile a decoder could list, so no device says it decodes it.
             } else if ((hdr || sdr10) && (profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10 ||
                     profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus) ||
                     sdr10 && profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10) {
@@ -250,8 +293,17 @@ final class DecoderSelection {
             for (int i = 0; i < profiles.length; i++) {
                 profiles[i] = caps.profileLevels[i].profile;
             }
-            return videoFormatsForProfiles(mime, profiles, hdr, sdr10, yuv444 &&
-                    caps.getVideoCapabilities().areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps));
+            boolean sizeAndRate = !yuv444 ||
+                    caps.getVideoCapabilities().areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps);
+            int formats = videoFormatsForProfiles(mime, profiles, hdr, sdr10, yuv444 && sizeAndRate);
+            if (yuv444 && "video/hevc".equals(mime) && (formats & MoonBridge.VIDEO_FORMAT_H265_REXT8_444) == 0) {
+                boolean hasProfile = (videoFormatsForProfiles(mime, profiles, false, false, true) &
+                        MoonBridge.VIDEO_FORMAT_H265_REXT8_444) != 0;
+                LimeLog.info("HEVC decoder " + decoder.getName() + " cannot offer native HEVC 4:4:4: " +
+                        (hasProfile ? prefs.width + "x" + prefs.height + "@" + prefs.fps + " exceeds declared size/rate"
+                                : "does not advertise HEVCProfileMain444"));
+            }
+            return formats;
         } catch (RuntimeException e) {
             LimeLog.warning("Cannot query decoder profiles; using SDR 4:2:0: " + e);
             return baseFormat;

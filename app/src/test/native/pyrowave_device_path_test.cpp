@@ -22,8 +22,7 @@ static void vulkan13DevicesKeepTheirPath() {
         assert(!pyroSyncUsable(core, false, true));
         assert(!pyroSyncUsable(core, true, false));
         assert(pyroSyncUsable(core, true, true));
-        assert(!pyroPayloadReadable(core, false, PYRO_TEXEL_BUFFER_ELEMENTS));
-        assert(pyroPayloadReadable(core, true, 0));
+        assert(pyroPayloadReadable(true, 0));
         assert(!pyroNeedsRenderPass2(core));
     }
 }
@@ -51,9 +50,18 @@ static void olderDevicesShareOneQueueAndMayLackStorage8() {
     assert(pyroQueueCount(1, false) == 1);
     assert(pyroSyncUsable(PYRO_VULKAN_1_1, false, false));
     assert(pyroSyncUsable(PYRO_VULKAN_1_2, false, false));
-    assert(pyroPayloadReadable(PYRO_VULKAN_1_1, false, PYRO_TEXEL_BUFFER_ELEMENTS));
-    assert(!pyroPayloadReadable(PYRO_VULKAN_1_1, false, PYRO_TEXEL_BUFFER_ELEMENTS - 1));
-    assert(pyroPayloadReadable(PYRO_VULKAN_1_2, true, 0));
+    assert(pyroPayloadReadable(false, PYRO_TEXEL_BUFFER_ELEMENTS));
+    assert(!pyroPayloadReadable(false, PYRO_TEXEL_BUFFER_ELEMENTS - 1));
+}
+
+static void turnipOnAdreno6xxReadsThePayloadThroughTexelBuffers() {
+    // Turnip on Adreno 6xx: Vulkan 1.3, timeline and synchronization2, no 8-bit storage.
+    const uint32_t core = pyroCoreVersion(PYRO_VULKAN_1_3, pyroInstanceApiVersion(PYRO_VULKAN_1_3, false));
+    assert(core == PYRO_VULKAN_1_3 && !pyroLegacySync(core));
+    assert(pyroSyncUsable(core, true, true));
+    assert(pyroPayloadReadable(false, PYRO_TEXEL_BUFFER_ELEMENTS));
+    assert(!pyroPayloadReadable(false, PYRO_TEXEL_BUFFER_ELEMENTS - 1));
+    assert(pyroPathExtensions(core, false, true, true).empty());
 }
 
 static void pathExtensions() {
@@ -84,11 +92,31 @@ static void adrenoAndMaliNeedTheirDriverIdBelowVulkan12() {
     assert(pyroDriverIdKnown(PYRO_VULKAN_1_1, 0x1010, false));
 }
 
+// A custom driver's failure names the stage it stopped at (nightjar#116: a Turnip build that
+// imported and then fell back with no reason), and a device check it reached keeps its own reason.
+static void customDriverFailuresNameTheirStage() {
+    for (PyroProbeStage stage : {PYRO_STAGE_LOADER, PYRO_STAGE_DEVICES, PYRO_STAGE_CHECKED}) {
+        assert(pyroCustomDriverReadiness(false, false, false, stage, 0) == PYRO_DRIVER_NOT_OPENED);
+        // The hook fell back to the system driver: even a passing probe ran on the wrong driver.
+        assert(pyroCustomDriverReadiness(true, false, false, stage, 0) == PYRO_DRIVER_NOT_LOADED);
+        // A library without the HAL module symbol, which the loader would swap for a GPU-less stub.
+        assert(pyroCustomDriverReadiness(true, false, true, stage, 0) == PYRO_DRIVER_NOT_VULKAN);
+    }
+    assert(pyroCustomDriverReadiness(true, true, false, PYRO_STAGE_LOADER, 9) == PYRO_DRIVER_NOT_STARTED);
+    assert(pyroCustomDriverReadiness(true, true, false, PYRO_STAGE_LOADER, 1) == PYRO_DRIVER_NOT_STARTED);
+    assert(pyroCustomDriverReadiness(true, true, false, PYRO_STAGE_DEVICES, 9) == PYRO_DRIVER_NO_GPU);
+    for (int reason = 0; reason <= 9; ++reason) {
+        assert(pyroCustomDriverReadiness(true, true, false, PYRO_STAGE_CHECKED, reason) == reason);
+    }
+}
+
 int main() {
+    customDriverFailuresNameTheirStage();
     adrenoAndMaliNeedTheirDriverIdBelowVulkan12();
     vulkan13DevicesKeepTheirPath();
     theLowerOfLoaderAndDeviceDecides();
     theTestSwitchTakesTheVulkan11Path();
     olderDevicesShareOneQueueAndMayLackStorage8();
+    turnipOnAdreno6xxReadsThePayloadThroughTexelBuffers();
     pathExtensions();
 }

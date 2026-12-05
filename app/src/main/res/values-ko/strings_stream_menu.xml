@@ -5,8 +5,16 @@
     <string name="overlay_compact_screen_hz">%1$s Hz 화면</string>
     <string name="overlay_compact_rtt">RTT %1$s ms</string>
     <string name="overlay_compact_loss">손실 %1$s%%</string>
+    <string name="overlay_micro">마이크로</string>
+    <string name="overlay_micro_rtt">%1$sms</string>
+    <string name="overlay_micro_loss">%1$s%%</string>
+    <string name="overlay_opacity_section">불투명도</string>
     <string name="overlay_compact_waiting">영상 대기 중</string>
-    <string name="link_notice_lowered">호스트가 비트레이트를 %1$s Mbps로 낮췄습니다: 네트워크</string>
+    <string name="link_notice_lowered">PC가 비트레이트를 %1$s Mbps로 낮췄습니다: 네트워크</string>
+    <string name="link_notice_keep">PC가 비트레이트를 %1$s Mbps로 낮췄습니다. 비트레이트를 유지하려면 제어 센터를 열고 “내 비트레이트 유지”를 켜세요.</string>
+    <string name="link_notice_lowered_only">PC가 네트워크 때문에 비트레이트를 %1$s Mbps로 낮췄습니다.</string>
+    <string name="stream_keep_bitrate">내 비트레이트 유지</string>
+    <string name="stream_keep_bitrate_off">다음 스트림부터 PC가 결정합니다. 이 스트림은 비트레이트를 유지합니다.</string>
     <string name="overlay_health_good">스트림 양호</string>
     <string name="overlay_health_fair">스트림 불안정</string>
     <string name="overlay_health_poor">스트림 나쁨</string>
@@ -14,29 +22,26 @@
     <string name="stream_section_input">입력</string>
     <string name="stream_section_display">디스플레이</string>
     <string name="stream_section_quality">품질</string>
-    <string name="stream_section_host">호스트</string>
+    <string name="stream_section_host">PC</string>
     <string name="stream_microphone">마이크</string>
     <string name="stream_cursor_show">마우스 커서 표시</string>
     <string name="stream_cursor_hide">마우스 커서 숨기기</string>
-    <string name="stream_keyboard_keys_hide">추가 키보드 키 숨기기</string>
     <string name="stream_overlay_page">오버레이 및 진단</string>
     <string name="stream_picture_in_picture">PIP 모드</string>
     <string name="stream_quit_game">게임 종료</string>
     <string name="stream_quit_game_confirm">PC에서 게임을 종료할까요?\n저장하지 않은 진행 상황은 사라집니다.</string>
     <string name="stream_end_session">세션 종료</string>
-    <string name="stream_end_session_confirm">PC의 스트리밍 세션을 종료할까요?
-게임은 계속 실행됩니다.</string>
+    <string name="stream_end_session_confirm">PC의 세션을 종료할까요?\nPC의 화면과 소리가 원래대로 돌아옵니다. 게임은 PC에서 계속 실행됩니다.</string>
     <string name="stream_close_game">게임 종료</string>
-    <string name="stream_close_game_confirm">PC의 게임을 닫을까요?
-저장되지 않은 진행 상황은 사라집니다.</string>
+    <string name="stream_close_game_confirm">PC에서 게임을 종료할까요?\n저장하지 않은 진행 상황은 사라집니다.</string>
     <string name="stream_choice_selected">선택됨</string>
     <string name="stream_choice_not_selected">선택 안 됨</string>
     <string name="stream_web_ui_leaves">브라우저를 열면 스트림에서 나가며, 게임은 PC에서 계속 실행됩니다.</string>
-    <string name="stream_menu_hint">스트림 메뉴 열기: %1$s</string>
+    <string name="stream_menu_hint">제어 센터 열기: %1$s</string>
     <string name="stream_menu_hint_swipe">화면 가장자리에서 뒤로 스와이프</string>
     <string name="stream_menu_hint_buttons">하단에서 위로 스와이프한 후 뒤로 탭</string>
     <string name="stream_menu_hint_back">뒤로 누르기</string>
-    <string name="stream_menu_hint_controller">컨트롤러에서 Start + Back + LB + RB 누르기</string>
+    <string name="stream_menu_hint_controller">컨트롤러에서 %1$s 누르기</string>
     <string name="stream_menu_hint_keyboard">%1$s 누르기</string>
     <string name="stream_menu_hint_or">%1$s 또는 %2$s</string>
     <string name="stream_menu_hint_list">%1$s, %2$s</string>
@@ -50,12 +55,12 @@
     <string name="stream_menu_shortcuts">단축키</string>
     <string name="stream_menu_start_menu">시작 메뉴</string>
     <string name="stream_shortcut_pick_keys">키를 1~8개 선택하세요.</string>
-    <string name="stream_menu_model_failed">스트림 메뉴를 표시할 수 없습니다: %1$s</string>
+    <string name="stream_menu_model_failed">제어 센터를 표시할 수 없습니다: %1$s</string>
     <string name="stream_menu_button_show">메뉴 버튼 표시</string>
     <string name="stream_menu_button_hide">메뉴 버튼 숨기기</string>
-    <string name="stream_menu_settings">스트림 메뉴</string>
+    <string name="stream_menu_settings">제어 센터</string>
     <string name="title_floating_menu_button">플로팅 메뉴 버튼</string>
-    <string name="summary_floating_menu_button">스트림 위에 떠 있는 메뉴 열기용 둥근 버튼</string>
+    <string name="summary_floating_menu_button">한 번 탭해 제어 센터를 여는 드래그 가능한 화면 버튼을 표시합니다.</string>
     <string name="stream_tile_keyboard">키보드</string>
     <string name="stream_tile_pc_keyboard">PC 키보드</string>
     <string name="stream_tile_mouse">마우스</string>
@@ -72,6 +77,8 @@
     <string name="stream_tile_pc_commands">PC 명령</string>
     <string name="stream_tile_diagnostics">진단</string>
     <string name="stream_tile_session_graphics">세션 및 그래픽</string>
+    <string name="stream_tile_suspend_game">게임 일시 중지</string>
+    <string name="stream_tile_resume_game">게임 재개</string>
     <string name="stream_tile_more">더보기</string>
     <string name="stream_tile_return">스트림으로 돌아가기</string>
     <string name="stream_tile_add_shortcut">단축키 추가</string>
@@ -82,4 +89,7 @@
     <string name="stream_shortcut_key_unsupported">%1$s 키는 단축키에 쓸 수 없습니다. 눌러서 빼세요.</string>
     <string name="stream_shortcut_no_keyboard">단축키를 보내지 못했습니다: 이 기기는 PC에 키보드 입력을 보낼 권한이 없습니다.</string>
     <string name="stream_shortcut_not_sent">단축키를 보내지 못했습니다: 지금은 스트림이 입력을 받지 않습니다.</string>
+    <string name="stream_diagnostics">스트림 및 기기 진단</string>
+    <string name="diagnostics_copy">진단 복사</string>
+    <string name="diagnostics_copied">진단을 복사했습니다</string>
 </resources>

@@ -12,7 +12,9 @@
     {"call": "default_kbps", "args": [3840, 2160, 60, 1000], "expect": 900000},
     {"call": "default_kbps", "args": [1920, 1080, 60, 300], "expect": 270000},
     {"call": "default_kbps", "args": [1920, 1080, 60, 100], "expect": 186624},
-    {"call": "default_kbps", "args": [3840, 2160, 120, 10000], "expect": 2000000},
+    {"call": "default_kbps", "args": [3840, 2160, 120, 10000], "expect": 3185050},
+    {"call": "default_kbps", "args": [2560, 1440, 240, 10000], "expect": 2831156},
+    {"call": "default_kbps", "args": [3840, 2160, 240, 10000], "expect": 6370100},
     {"call": "default_kbps", "args": [3840, 2160, 60, 10000], "expect": 1592525},
     {"call": "default_kbps", "args": [2560, 1440, 120, 1000], "expect": 900000}
   ]

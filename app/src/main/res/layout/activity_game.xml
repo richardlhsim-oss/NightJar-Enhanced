@@ -8,7 +8,7 @@
         android:id="@+id/backgroundTouchView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_gravity="center" />
+        android:layout_gravity="top|left" />
 
     <com.limelight.ui.StreamView
         android:id="@+id/surfaceView"
@@ -29,6 +29,8 @@
         android:layout_gravity="top|start"
         android:visibility="gone" />
 
+    <include layout="@layout/view_performance_overlay" />
+
     <TextView
         android:id="@+id/inputOnlyStatus"
         android:layout_width="match_parent"
@@ -40,55 +42,6 @@
         android:textAppearance="@style/TextAppearance.Material3.BodyLarge"
         android:textColor="@android:color/white"
         android:visibility="gone" />
-
-    <ScrollView
-        android:id="@+id/performanceOverlayScroll"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_margin="8dp"
-        android:layout_gravity="top|start"
-        android:background="@drawable/bg_stream_overlay"
-        android:focusable="false"
-        android:descendantFocusability="blocksDescendants"
-        android:preferKeepClear="true"
-        android:visibility="gone">
-
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/performanceOverlay"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="start"
-                android:textAppearance="@style/TextAppearance.Nightjar.Mono"
-                android:textColor="@android:color/white"
-                android:shadowColor="#FF000000"
-                android:shadowRadius="2"
-                android:lineSpacingExtra="1dp"
-                android:maxWidth="@dimen/stream_overlay_column"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp" />
-
-            <!-- Where nothing can scroll the overlay (a TV's remote goes to the PC), the rest of its text. -->
-            <TextView
-                android:id="@+id/performanceOverlayColumn2"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="start"
-                android:textAppearance="@style/TextAppearance.Nightjar.Mono"
-                android:textColor="@android:color/white"
-                android:shadowColor="#FF000000"
-                android:shadowRadius="2"
-                android:lineSpacingExtra="1dp"
-                android:maxWidth="@dimen/stream_overlay_column"
-                android:paddingHorizontal="8dp"
-                android:paddingVertical="4dp"
-                android:visibility="gone" />
-        </LinearLayout>
-    </ScrollView>
 
     <!-- Shown once, on the first stream: how to open the stream menu with this device's inputs. -->
     <TextView

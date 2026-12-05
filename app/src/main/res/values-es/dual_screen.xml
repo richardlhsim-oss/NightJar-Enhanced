@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_dual_screen">Modo de doble pantalla</string>
+    <string name="summary_checkbox_dual_screen">Duplica la transmisión en una segunda pantalla conectada (audio y mandos siguen en la pantalla principal). Requiere soporte en el PC.</string>
+    <string name="title_resolution_screen2">Resolución de la segunda pantalla</string>
+    <string name="summary_resolution_screen2">Resolución de vídeo enviada a la segunda pantalla.</string>
+    <string name="resolution_screen2_native">Tamaño propio de la segunda pantalla</string>
+    <string name="dual_screen_unavailable">No se pudo abrir la segunda pantalla.</string>
+</resources>

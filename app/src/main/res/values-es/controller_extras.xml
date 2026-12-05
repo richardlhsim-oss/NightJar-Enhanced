@@ -1,23 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Controller and keyboard options -->
-    <string name="title_checkbox_disable_rumble">Desactivar vibración</string>
-    <string name="summary_checkbox_disable_rumble">Detiene toda la vibración que pide un juego: vibración del mando y de los gatillos, respuesta háptica del DualSense por USB y la vibración de este dispositivo en lugar del mando.</string>
-    <string name="title_checkbox_mouse_emulation_fixed_step">Movimiento del ratón por pasos fijos</string>
-    <string name="summary_checkbox_mouse_emulation_fixed_step">En el modo ratón del mando, mantén pulsado X mientras mueves el joystick para desplazar el puntero un número fijo de píxeles cada vez. Pulsa Y para duplicar el paso, de 1 hasta 128 píxeles y luego de vuelta a 1.</string>
+    <string name="title_checkbox_mouse_emulation_fixed_step">Ratón de mando por pasos</string>
+    <string name="summary_checkbox_mouse_emulation_fixed_step">En el modo ratón del mando, mantén X para mover el cursor en pasos fijos de píxeles en elementos pequeños. Pulsa Y para cambiar el paso (1-128 px).</string>
     <string name="stream_mouse_step">Paso del ratón: %1$d px</string>
     <string name="title_checkbox_capture_system_keys">Enviar teclas del sistema</string>
-    <string name="summary_checkbox_capture_system_keys">Esc, Alt+Tab, la tecla Windows y similares van al PC mientras la entrada está capturada, igual que la tecla Atrás que muchos teclados para Android tienen en lugar de Esc. Android solo cede Alt+Tab y la tecla Windows desde Android 16 QPR2 (diciembre de 2025) y en muchos dispositivos Samsung; en los demás se las queda. Inicio, encendido y volumen siempre se quedan en Android. Abre el menú del stream con su atajo o el gesto o botón Atrás de Android. Se aplica al próximo stream.</string>
     <string name="title_checkbox_back_as_meta">Atrás del teclado envía la tecla Windows</string>
-    <string name="summary_checkbox_back_as_meta">La tecla Atrás de un teclado físico envía la tecla Windows (Comando en un Mac). Abre el menú de transmisión con su atajo, el gesto o botón Atrás de Android o la combinación de botones del mando.</string>
-    <string name="title_checkbox_right_alt_as_meta">Alt derecha como Comando</string>
-    <string name="summary_checkbox_right_alt_as_meta">Alt derecha envía la tecla Windows, que un Mac usa como Comando, así que Alt derecha+C copia. Alt izquierda no cambia. Déjalo desactivado si escribes caracteres con AltGr.</string>
-    <string name="title_checkbox_keyboard_follows_text_fields">El teclado sigue a los campos de texto</string>
-    <string name="summary_checkbox_keyboard_follows_text_fields">El teclado en pantalla se abre cuando un campo de texto del stream recibe el foco, adaptado a él: números para un campo numérico, sin sugerencias para una contraseña. Se cierra de nuevo cuando el campo pierde el foco. Con un teclado físico conectado, se sigue escribiendo con él.</string>
+    <string name="summary_checkbox_back_as_meta">Asigna la tecla Atrás de un teclado físico a la tecla Windows en lugar de Esc. El gesto Atrás de Android y el atajo del Centro de control siguen funcionando.</string>
+    <string name="title_checkbox_right_alt_as_meta">Alt derecha como tecla Windows</string>
+    <string name="summary_checkbox_right_alt_as_meta">Asigna Alt derecho a la tecla Windows/Command. Déjalo desactivado si necesitas AltGr para escribir caracteres especiales.</string>
+    <string name="title_checkbox_keyboard_follows_text_fields">Abrir teclado automáticamente en campos de texto</string>
+    <string name="summary_checkbox_keyboard_follows_text_fields">Abre automáticamente el teclado en pantalla al enfocar un campo de texto en el PC y lo cierra después. Requiere soporte en el PC.</string>
 
     <!-- Controller test page -->
     <string name="controller_test_title">Prueba del mando</string>
-    <string name="controller_test_summary">Comprueba botones, joysticks, gatillos, vibración, luces y movimiento</string>
+    <string name="controller_test_summary">Prueba en tiempo real botones, sticks, gatillos, vibración, luces y sensores de movimiento.</string>
     <string name="controller_test_open">Probar mando</string>
     <string name="controller_test_hint">Pulsa botones y mueve los joysticks. La cruceta y A también sirven para moverte por esta página; mantén pulsado B o Back un segundo para salir.</string>
     <string name="controller_test_waiting">Conecta un mando y pulsa cualquier botón.</string>
@@ -55,6 +52,8 @@
 
     <!-- USB Switch Pro driver -->
     <string name="title_usb_switch_pro">Controlador USB de Switch Pro</string>
-    <string name="summary_usb_switch_pro">Lee directamente un Nintendo Switch Pro Controller conectado por cable, con sensores de movimiento, vibración, Home y Capture.</string>
+    <string name="summary_usb_switch_pro">Usa el controlador USB de Nightjar para giroscopio, vibración, Home y Captura en Switch Pro por cable. Bluetooth usa entrada estándar de Android.</string>
     <string name="usb_switch_pro_denied">Sin acceso USB; el Switch Pro Controller sigue usando la entrada de Android.\nVuelve a conectar el cable para reintentarlo.</string>
+    <string name="title_seekbar_mouse_emulation_sensitivity">Sensibilidad del ratón con mando</string>
+    <string name="summary_seekbar_mouse_emulation_sensitivity">Velocidad del cursor en el modo ratón del mando. Valores bajos facilitan apuntar con precisión.</string>
 </resources>

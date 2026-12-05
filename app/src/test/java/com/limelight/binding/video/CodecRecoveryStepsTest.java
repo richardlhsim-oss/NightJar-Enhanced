@@ -9,7 +9,10 @@ import java.util.Arrays;
 import java.util.List;
 
 public class CodecRecoveryStepsTest {
-    /** Records the steps; the named ones throw, and recreate() fails when created is false. */
+    /**
+     * Records the steps, and each escalation reported (escalated); the named ones throw, and
+     * recreate() fails when created is false.
+     */
     private static final class FakeCodec implements CodecRecoverySteps.Codec {
         final List<String> steps = new ArrayList<>();
         boolean created = true;
@@ -43,6 +46,10 @@ public class CodecRecoveryStepsTest {
             steps.add("rebuild" + (codecFailed ? "" : " (released)"));
             if (rebuildFails != null) throw rebuildFails;
         }
+
+        @Override public void escalated() {
+            steps.add("escalated");
+        }
     }
 
     @Test
@@ -50,6 +57,15 @@ public class CodecRecoveryStepsTest {
         FakeCodec codec = new FakeCodec();
         assertTrue(CodecRecoverySteps.run(true, false, "size change", codec));
         assertEquals(Arrays.asList("stop", "configure"), codec.steps);
+    }
+
+    // A planned restart that fails partway escalates, reported before the reset.
+    @Test
+    public void aPlannedRestartWhoseConfigureFailsIsReportedBeforeItsReset() {
+        FakeCodec codec = new FakeCodec();
+        codec.configureFails.add(new IllegalStateException("configure"));
+        assertTrue(CodecRecoverySteps.run(true, false, "size change", codec));
+        assertEquals(Arrays.asList("stop", "configure", "escalated", "reset", "configure"), codec.steps);
     }
 
     @Test
@@ -65,7 +81,7 @@ public class CodecRecoveryStepsTest {
         FakeCodec codec = new FakeCodec();
         codec.created = false;
         assertTrue(CodecRecoverySteps.run(true, true, "HDR on", codec));
-        assertEquals(Arrays.asList("recreate", "rebuild (released)"), codec.steps);
+        assertEquals(Arrays.asList("recreate", "escalated", "rebuild (released)"), codec.steps);
     }
 
     @Test
@@ -73,13 +89,14 @@ public class CodecRecoveryStepsTest {
         FakeCodec codec = new FakeCodec();
         codec.configureFails.add(new IllegalStateException("configure"));
         assertTrue(CodecRecoverySteps.run(true, true, "HDR on", codec));
-        assertEquals(Arrays.asList("recreate", "configure", "reset", "configure"), codec.steps);
+        assertEquals(Arrays.asList("recreate", "configure", "escalated", "reset", "configure"), codec.steps);
 
         codec = new FakeCodec();
         codec.configureFails.add(new IllegalStateException("configure"));
         codec.resetFails = new IllegalStateException("reset");
         assertTrue(CodecRecoverySteps.run(true, true, "HDR on", codec));
-        assertEquals(Arrays.asList("recreate", "configure", "reset", "rebuild"), codec.steps);
+        assertEquals(Arrays.asList("recreate", "configure", "escalated", "reset", "escalated", "rebuild"),
+                codec.steps);
     }
 
     @Test
@@ -97,13 +114,13 @@ public class CodecRecoveryStepsTest {
         FakeCodec codec = new FakeCodec();
         codec.stopFails = new IllegalStateException("stop");
         assertTrue(CodecRecoverySteps.run(true, false, "CodecException", codec));
-        assertEquals(Arrays.asList("stop", "reset", "configure"), codec.steps);
+        assertEquals(Arrays.asList("stop", "escalated", "reset", "configure"), codec.steps);
 
         codec = new FakeCodec();
         codec.stopFails = new IllegalStateException("stop");
         codec.resetFails = new IllegalStateException("reset");
         assertTrue(CodecRecoverySteps.run(true, false, "CodecException", codec));
-        assertEquals(Arrays.asList("stop", "reset", "rebuild"), codec.steps);
+        assertEquals(Arrays.asList("stop", "escalated", "reset", "escalated", "rebuild"), codec.steps);
     }
 
     @Test
@@ -122,7 +139,7 @@ public class CodecRecoveryStepsTest {
         rebuild.created = false;
         rebuild.rebuildFails = new IllegalArgumentException("surface");
         assertFalse(CodecRecoverySteps.run(true, true, "HDR on", rebuild));
-        assertEquals(Arrays.asList("recreate", "rebuild (released)"), rebuild.steps);
+        assertEquals(Arrays.asList("recreate", "escalated", "rebuild (released)"), rebuild.steps);
     }
 
     @Test
@@ -136,6 +153,27 @@ public class CodecRecoveryStepsTest {
         } catch (IllegalStateException e) {
             assertSame(codec.rebuildFails, e);
         }
-        assertEquals(Arrays.asList("reset", "rebuild"), codec.steps);
+        assertEquals(Arrays.asList("reset", "escalated", "rebuild"), codec.steps);
+    }
+
+    // A decoder that took no input with its vendor keys: its restart and reset would keep its format.
+    @Test
+    public void aSetupWithoutTheVendorKeysReleasesTheCodecAndRebuildsAtOnce() {
+        FakeCodec codec = new FakeCodec();
+        assertTrue(CodecRecoverySteps.rebuild("it took no input with its vendor low-latency keys", codec));
+        assertEquals(Arrays.asList("rebuild"), codec.steps);
+
+        FakeCodec gone = new FakeCodec();
+        gone.rebuildFails = new IllegalArgumentException("surface");
+        assertFalse(CodecRecoverySteps.rebuild("it took no input with its vendor low-latency keys", gone));
+
+        FakeCodec failed = new FakeCodec();
+        failed.rebuildFails = new IllegalStateException("Decoder reset failed: -5");
+        try {
+            CodecRecoverySteps.rebuild("it took no input with its vendor low-latency keys", failed);
+            fail("expected the rebuild's failure");
+        } catch (IllegalStateException e) {
+            assertSame(failed.rebuildFails, e);
+        }
     }
 }

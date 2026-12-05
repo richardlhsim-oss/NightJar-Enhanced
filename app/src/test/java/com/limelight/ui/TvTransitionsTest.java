@@ -161,7 +161,7 @@ public class TvTransitionsTest {
     @Config(qualifiers = "television")
     public void withOledBlackTheStreamStillHasNoWindowAnimationAndTheScreensKeepTheirs() {
         PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication()).edit()
-                .putBoolean(AppTheme.OLED_BLACK, true).commit();
+                .putString(AppTheme.THEME, AppTheme.THEME_OLED_BLACK).commit();
         try (var controller = Robolectric.buildActivity(UiNavigationTest.Screen.class).setup()) {
             assertEquals(R.style.NightjarWindowAnimation, windowAnimationStyle(controller.get()));
         }
@@ -241,5 +241,31 @@ public class TvTransitionsTest {
         assertEquals(1, results.getLength());
         assertEquals("false", ((Element) results.item(0)).getAttribute("android:clipChildren"));
         assertEquals("false", ((Element) list.getParentNode()).getAttribute("android:clipChildren"));
+    }
+
+    /** TV UI #1-#3 (#7): TV Home preserves 176dp top margin and vertical fading edge, and Retry containers don't clip. */
+    @Test
+    public void tvHomeHeadroomNoFadingEdgeAndRetryContainersDoNotClip() throws Exception {
+        Element tvHome = parse("src/main/res/layout-television/activity_console_home.xml");
+        Element tvList = (Element) tvHome.getElementsByTagName("com.limelight.console.HomeList").item(0);
+        assertEquals("176dp", tvList.getAttribute("android:layout_marginTop"));
+        assertEquals("", tvList.getAttribute("android:paddingTop"));
+        assertEquals("vertical", tvList.getAttribute("android:requiresFadingEdge"));
+        Element tvSearch = (Element) tvHome.getElementsByTagName("com.limelight.console.SearchResultsView").item(0);
+        assertEquals("vertical", tvSearch.getAttribute("android:requiresFadingEdge"));
+
+        Element appView = parse("src/main/res/layout/activity_app_view.xml");
+        NodeList layouts = appView.getElementsByTagName("LinearLayout");
+        int checked = 0;
+        for (int i = 0; i < layouts.getLength(); i++) {
+            Element el = (Element) layouts.item(i);
+            String id = el.getAttribute("android:id");
+            if ("@+id/library_status_panel".equals(id) || "@+id/library_status_banner".equals(id)) {
+                assertEquals(id + " clipChildren", "false", el.getAttribute("android:clipChildren"));
+                assertEquals(id + " clipToPadding", "false", el.getAttribute("android:clipToPadding"));
+                checked++;
+            }
+        }
+        assertEquals(2, checked);
     }
 }

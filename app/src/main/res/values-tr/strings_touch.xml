@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_touch_off_help">Dokunma kapalı. Yayın menüsü için geri kaydırın veya Geri’ye basın.</string>
+    <string name="stream_touch_off_help">Dokunma kapalı. Kontrol Merkezi için geri kaydırın veya Geri’ye basın.</string>
     <string name="title_local_cursor_speed">Yerel imleç hızı</string>
-    <string name="title_trackpad_acceleration">İşaretçi ivmesi</string>
-    <string name="summary_trackpad_acceleration">Hızlı kaydırmalar işaretçiyi yavaş olanlardan daha uzağa taşır, böylece küçük hareketler hassas kalır. Trackpad ve Yerel imleç için.</string>
-    <string name="title_trackpad_acceleration_curve">İvme gücü</string>
+    <string name="title_trackpad_acceleration">Trackpad ivmesi</string>
+    <string name="summary_trackpad_acceleration">Yavaş kaydırmalar hassas nişan alır, hızlı kaydırmalar daha uzağa gider. 1:1 hareket için kapatın; sonraki akışta uygulanır.</string>
     <string-array name="trackpad_acceleration_curve_names">
+        <item>@string/settings_choice_off</item>
         <item>Hafif</item>
         <item>Orta</item>
         <item>Güçlü</item>
     </string-array>
-    <string name="title_trackpad_momentum">Hızlı kaydırmadan sonra kayma</string>
-    <string name="summary_trackpad_momentum">Hızlı bir kaydırmadan sonra işaretçi hareket etmeye devam eder ve yavaşlar. Durdurmak için ekrana dokunun. Trackpad ve Yerel imleç için.</string>
-    <string name="title_trackpad_momentum_glide">Kayma mesafesi</string>
+    <string name="title_trackpad_momentum">Trackpad hızlı kaydırma ivmesi</string>
+    <string name="summary_trackpad_momentum">Hızlı bir kaydırmadan sonra imlecin kısaca süzülmesini sağlar; anında durdurmak için yeniden dokunun. Trackpad ve Yerel imleç modlarında geçerlidir.</string>
     <string-array name="trackpad_momentum_glide_names">
+        <item>@string/settings_choice_off</item>
         <item>Kısa</item>
         <item>Orta</item>
         <item>Uzun</item>
     </string-array>
     <string name="title_trackpad_area">Trackpad alanı</string>
-    <string name="summary_trackpad_area">Trackpad ve Yerel imleç hareketleri yalnızca ekranın bu bölümünde başlar. Başka yerde başlayan dokunmalar yok sayılır.</string>
+    <string name="summary_trackpad_area">Trackpad ve Yerel imleç hareketlerine yanıt veren ekran bölgesi. Diğer başparmağınızı rahatça dinlendirmek için tek bir yarıyı seçin.</string>
     <string-array name="trackpad_area_names">
         <item>Tam ekran</item>
         <item>Sağ yarı</item>
@@ -28,7 +28,7 @@
         <item>Üst yarı</item>
     </string-array>
     <string name="title_three_finger_tap">Üç parmakla dokunma</string>
-    <string name="summary_three_finger_tap">Trackpad, Doğrudan fare ve Yerel imleç modlarında üç parmakla hızlı dokunmanın yaptığı iş.</string>
+    <string name="summary_three_finger_tap">Hızlı üç parmak dokunuşu eylemi: Android klavyesi, PC klavyesi (F tuşları/Ctrl/Win ile), Klavye ve fare paneli, Orta tıklama veya Kapalı.</string>
     <string-array name="three_finger_tap_names">
         <item>@string/desktop_controls_system_keyboard</item>
         <item>Orta tıklama</item>
@@ -38,7 +38,11 @@
     </string-array>
     <string name="stream_cursor_shape_rejected">Nightjar bilgisayarın imleç şeklini çizemiyor, bu yüzden varsayılan oku gösteriyor.</string>
     <string name="title_four_finger_tap">Dört parmakla dokunma</string>
-    <string name="summary_four_finger_tap">İzleme Dörtgeni, Doğrudan Fare ve Yerel İmleç modlarında dört parmakla hızlı dokunmanın eylemi.</string>
-    <string name="title_multi_touch_finger_taps">Çoklu dokunmada parmak dokunuşları</string>
-    <string name="summary_multi_touch_finger_taps">Üç ve dört parmakla dokunuşlar Çoklu dokunma modunda da eylemlerini çalıştırır ve bu dokunuşlar PC’ye gitmez. Üç veya dört parmak kullanan oyunlarda kapalı bırakın.</string>
+    <string name="summary_four_finger_tap">Hızlı dört parmak dokunuşu eylemi: Android klavyesi, PC klavyesi (F tuşları/Ctrl/Win ile), Klavye ve fare paneli, Orta tıklama veya Kapalı.</string>
+    <string name="title_multi_touch_finger_taps">Çoklu dokunma modunda parmak dokunuşları</string>
+    <string name="title_finger_tap_on_cancel">İptal edilen çok parmaklı dokunuşları kurtar</string>
+    <string name="summary_finger_tap_on_cancel">Android hareketi erken iptal etse bile üç ve dört parmak dokunuş eylemlerini tetikler. Yalnızca çok parmaklı dokunuşlar algılanmıyorsa açın.</string>
+    <string name="summary_multi_touch_finger_taps">Çoklu dokunma modunda üç ve dört parmak dokunuşlarını bilgisayara göndermek yerine kısayol olarak tetikler.</string>
+    <string name="title_pinch_to_zoom">Sıkıştırarak yakınlaştır</string>
+    <string name="summary_pinch_to_zoom">Dokunma modunda istediğiniz zaman iki parmakla yakınlaştırma ve kaydırma yapın. İki parmak hareketlerini kaydırmaya ayırmak için kapalı bırakın.</string>
 </resources>

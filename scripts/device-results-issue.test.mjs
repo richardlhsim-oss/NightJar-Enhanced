@@ -156,3 +156,32 @@ test('mentions and backticks in a problem are defused', () => {
   assert.doesNotMatch(outcome.problems.join('\n'), /@maintainer/);
   assert.doesNotMatch(outcome.problems.join('\n'), /`/);
 });
+
+test('a Linux desktop device results issue passes with no dropped fields', () => {
+  const desktop = {
+    format: 'nightjar-device-results',
+    version: 1,
+    app: { name: 'Nightjar', version: '7.1.2', build: null },
+    device: {
+      manufacturer: null, model: null, codename: null, socManufacturer: null, socModel: null,
+      hardware: null, board: null, android: null, sdk: null, gpu: null, os: 'linux', arch: 'x86_64'
+    },
+    decoderBenchmark: {
+      measured: true,
+      clip: '1920x1080@60',
+      results: [
+        { codec: 'H.264', mime: 'video/avc', decoder: 'h264 vaapi', backend: 'VAAPI', medianDecodeMs: 1.888, featureLowLatency: null, vendorLowLatencyKeys: null },
+        { codec: 'HEVC', mime: 'video/hevc', decoder: 'hevc vaapi', backend: 'VAAPI', medianDecodeMs: 1.573, featureLowLatency: null, vendorLowLatencyKeys: null },
+        { codec: 'AV1', mime: 'video/av01', decoder: 'av1 vaapi', backend: 'VAAPI', medianDecodeMs: 1.912, featureLowLatency: null, vendorLowLatencyKeys: null }
+      ]
+    },
+    latencyTest: { panelHz: 60, audioSampleRate: null, audioFramesPerBuffer: null }
+  };
+  const outcome = run(form({ device: 'Beelink Mini S13 (Intel N150, Linux)', text: '```JSON\n' + JSON.stringify(desktop, null, 2) + '\n```' }), emptyTable(), 205);
+  assert.equal(outcome.status, 'ok');
+  assert.equal(outcome.action, 'added');
+  assert.deepEqual(outcome.dropped, []);
+  assert.equal(outcome.table.entries[0].results.device.os, 'linux');
+  assert.equal(outcome.table.entries[0].results.decoderBenchmark.results[0].decoder, 'h264_vaapi');
+  assert.equal(outcome.table.entries[0].results.decoderBenchmark.results[0].backend, 'VAAPI');
+});

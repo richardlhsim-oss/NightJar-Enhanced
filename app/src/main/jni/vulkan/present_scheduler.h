@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 
 namespace vkr {
@@ -34,19 +35,74 @@ public:
 
     int delayVsyncs() const { return delay_; }
 
+    // The longest delay the swapchain can hold (maxDelayFor()): past it, vkAcquireNextImageKHR
+    // waits for the compositor to give an image back. Clamps the current delay too.
+    void setMaxDelay(int maxDelay);
+    int maxDelay() const { return maxDelay_; }
+
+    // The longest delay a swapchain holds without acquiring an image having to wait. Besides the
+    // buffers the compositor keeps (its minimum undequeued buffers), a delay of d leaves d - 1
+    // presented images waiting for their vsync while the next is drawn into one more, and a frame
+    // presented ahead first waits for its own vsync, which holds one more. Android's loader (AOSP
+    // vulkan/libvulkan/swapchain.cpp) returns, through release 14 (API 34), the count asked for
+    // less one plus what the compositor keeps, so the count asked for less one is free for the
+    // delay. Release 12 (API 31-32) returns at least what the compositor keeps plus two, which
+    // leaves what it keeps unknown: taken as at most two. From release 15 it returns the count
+    // asked for, at least minImageCount, which it reports as what the compositor keeps plus two.
+    // Either way the 3 images asked for outside presenting ahead hold the delay of 2 frames start at.
+    static int maxDelayFor(uint32_t requested, uint32_t images, uint32_t minImageCount, int apiLevel,
+                           bool presentAhead) {
+        int64_t delay = static_cast<int64_t>(requested) - 1;
+        if (apiLevel == 31 || apiLevel == 32) {
+            delay = std::min(delay, std::max<int64_t>(2, static_cast<int64_t>(images) - 2));
+        }
+        else if (apiLevel >= 35) {
+            const int64_t kept = static_cast<int64_t>(minImageCount) - 2;
+            delay = std::min(delay, static_cast<int64_t>(images) - std::max<int64_t>(kept, 0));
+        }
+        if (presentAhead) {
+            delay--;
+        }
+        return static_cast<int>(std::clamp<int64_t>(delay, kMinDelay, kMaxDelay));
+    }
+
     // Holds the delay (in vsyncs) or the guard (in ns) at a value rather than learning it, for
     // trying a setting on a device. Either can be left out (0, or below 0 for the guard).
     void fix(int delayVsyncs, int64_t guardNs);
 
+    // How long after the display's hardware vsync Choreographer's frame times are
+    // (Display.getAppVsyncOffsetNanos()), used until live actualPresentTime feedback locks the phase.
+    void setAppVsyncOffsetNs(int64_t appVsyncOffsetNs) { appVsyncOffsetNs_ = appVsyncOffsetNs; }
+
+    // Locks and tracks the offset from Choreographer's frame time (`vsyncNs`) to the display's
+    // hardware scanout grid (`actualNs`, from VK_GOOGLE_display_timing). Choreographer's frame time
+    // carries SurfaceFlinger's dynamic app phase offset, which on 120 Hz displays can sit near half
+    // a refresh; without aligning to actual scanouts, desiredPresentNs() lands right on a hardware
+    // vsync boundary and minor jitter causes two frames to target the same scanout (dropping one).
+    void observeHardwareVsync(int64_t vsyncNs, int64_t actualNs, int64_t periodNs);
+
+    // Maps a Choreographer frame time (`vsyncNs`) onto the hardware scanout grid.
+    int64_t hardwareVsyncNs(int64_t vsyncNs, int64_t periodNs) const;
+
+    struct PlannedPresent {
+        int64_t hwVsyncNs;
+        int64_t desiredNs;
+    };
+
+    // Updates the fallback app vsync offset and computes both the hardware-aligned vsync and the
+    // centered desiredPresentTime for one present.
+    PlannedPresent planPresent(int64_t rawVsyncNs, int64_t periodNs, int64_t appVsyncOffsetNs);
+
     // When to ask for an image presented at `vsyncNs` to reach the screen: halfway through the
-    // vsync interval before the one we want, so the compositor takes it for that vsync.
+    // hardware vsync interval before the one we want, so the compositor takes it for that vsync
+    // without straddling a hardware scanout boundary.
     int64_t desiredPresentNs(int64_t vsyncNs, int64_t periodNs) const {
-        return vsyncNs + delay_ * periodNs - periodNs / 2;
+        return hardwareVsyncNs(vsyncNs, periodNs) + delay_ * periodNs - periodNs / 2;
     }
 
-    // Feedback for one present: the vsync it was made at, the delay it asked for, and when the
-    // device reports it reached the screen and could have at the earliest. slackNs is how long
-    // before its vsync a frame presented ahead was presented (-1 for others).
+    // Feedback for one present: the hardware-aligned vsync it was made at, the delay it asked for,
+    // and when the device reports it reached the screen and could have at the earliest. slackNs is
+    // how long before its vsync a frame presented ahead was presented (-1 for others).
     //
     // Two kinds of miss don't count toward raising the delay, since more delay wouldn't have
     // shown the frame on time:
@@ -58,6 +114,11 @@ public:
     // - frames presented ahead with more than a vsync beyond the guard to spare
     void onPresented(int64_t vsyncNs, int delayUsed, int64_t periodNs, int64_t actualNs, int64_t earliestNs,
                      int64_t marginNs, int64_t slackNs = -1);
+    // A non-ahead, non-replaced present that the compositor dropped before it reached the screen:
+    // counts as a miss against the current delay, respecting settling and stream pauses.
+    void onDropped(int64_t vsyncNs, int delayUsed, int64_t periodNs);
+    // Dispatches a compositor-dropped present (not replaced, not on-arrival) to onAheadOutcome or onDropped.
+    void onMissed(bool ahead, int64_t slackNs, int64_t vsyncNs, int delayUsed, int64_t periodNs, bool presentsAhead);
     static constexpr int64_t kResumeGapNs = 50'000'000;
     static constexpr uint32_t kResumePresents = 3;  // Presents after a pause its misses are excused for
 
@@ -71,7 +132,10 @@ public:
     uint64_t missedTotal() const { return missedTotal_; }
 
     // A new swapchain: its first presents miss for reasons of their own, so they're not counted
-    void onSwapchainCreated() { settling_ = kSettlingPresents; }
+    void onSwapchainCreated() {
+        settling_ = kSettlingPresents;
+        hwPhaseLocked_ = false;
+    }
 
     // How long before its vsync a frame presented ahead must be presented. With less time than
     // that, the compositor may not have it in time even for the vsyncs the delay allows: on a
@@ -159,6 +223,7 @@ private:
     void considerLowering(int64_t vsyncNs, int64_t periodNs);
 
     int delay_ = 2;
+    int maxDelay_ = kMaxDelay;
     bool delayFixed_ = false;
     bool guardFixed_ = false;
     bool aheadSeen_ = false;  // Frames are presented ahead, so considerLowering() decides
@@ -201,6 +266,12 @@ private:
     int64_t aheadWindowNs_ = 0;  // 0 until set: one vsync
     int64_t lastReportVsyncNs_ = 0;   // The vsync of the last present reported to onPresented()
     uint32_t resumingPresents_ = 0;   // Presents left whose misses a pause before them excuses
+
+    // Hardware scanout phase relative to Choreographer's frameTimeNanos (hwVsyncNs = vsyncNs + hwOffsetNs_)
+    int64_t appVsyncOffsetNs_ = 0;
+    int64_t hwOffsetNs_ = 0;
+    int64_t hwPhasePeriodNs_ = 0;
+    bool hwPhaseLocked_ = false;
 };
 
 }  // namespace vkr

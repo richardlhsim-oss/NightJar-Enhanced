@@ -1,25 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_touch_off_help">Le tactile est désactivé. Balayez vers l’arrière ou appuyez sur Retour pour ouvrir le menu du stream.</string>
+    <string name="stream_touch_off_help">Le tactile est désactivé. Balayez vers l’arrière ou appuyez sur Retour pour ouvrir le Centre de contrôle.</string>
     <string name="title_local_cursor_speed">Vitesse du curseur local</string>
-    <string name="title_trackpad_acceleration">Accélération du pointeur</string>
-    <string name="summary_trackpad_acceleration">Les balayages rapides déplacent le pointeur plus loin que les lents, pour garder des petits mouvements précis. Pour Pavé tactile et Curseur local.</string>
-    <string name="title_trackpad_acceleration_curve">Intensité de l’accélération</string>
+    <string name="title_trackpad_acceleration">Accélération du pavé tactile</string>
+    <string name="summary_trackpad_acceleration">Les glissements lents visent avec précision tandis que les glissements rapides vont plus loin. Désactivez pour un mouvement 1:1 ; appliqué au prochain flux.</string>
     <string-array name="trackpad_acceleration_curve_names">
+        <item>@string/settings_choice_off</item>
         <item>Douce</item>
         <item>Moyenne</item>
         <item>Forte</item>
     </string-array>
-    <string name="title_trackpad_momentum">Glisser après un mouvement rapide</string>
-    <string name="summary_trackpad_momentum">Après un balayage rapide, le pointeur continue de bouger puis ralentit. Touchez l’écran pour l’arrêter. Pour Pavé tactile et Curseur local.</string>
-    <string name="title_trackpad_momentum_glide">Distance de glisse</string>
+    <string name="title_trackpad_momentum">Inertie de glissement du pavé tactile</string>
+    <string name="summary_trackpad_momentum">Laisse le curseur glisser brièvement après un geste rapide ; retouchez l’écran pour l’arrêter net. S’applique à Pavé tactile et Curseur local.</string>
     <string-array name="trackpad_momentum_glide_names">
+        <item>@string/settings_choice_off</item>
         <item>Courte</item>
         <item>Moyenne</item>
         <item>Longue</item>
     </string-array>
     <string name="title_trackpad_area">Zone du pavé tactile</string>
-    <string name="summary_trackpad_area">Les gestes Pavé tactile et Curseur local ne commencent que dans cette partie de l’écran. Les contacts qui commencent ailleurs sont ignorés.</string>
+    <string name="summary_trackpad_area">Zone de l’écran réagissant aux gestes Pavé tactile et Curseur local. Choisissez une moitié pour poser librement l’autre pouce.</string>
     <string-array name="trackpad_area_names">
         <item>Plein écran</item>
         <item>Moitié droite</item>
@@ -28,7 +28,7 @@
         <item>Moitié supérieure</item>
     </string-array>
     <string name="title_three_finger_tap">Appui à trois doigts</string>
-    <string name="summary_three_finger_tap">Action d’un appui rapide à trois doigts dans les modes Pavé tactile, Souris directe et Curseur local.</string>
+    <string name="summary_three_finger_tap">Action d’un appui rapide à trois doigts : Clavier Android, Clavier PC (avec touches F/Ctrl/Win), Panneau clavier et souris, Clic central ou Désactivé.</string>
     <string-array name="three_finger_tap_names">
         <item>@string/desktop_controls_system_keyboard</item>
         <item>Clic du milieu</item>
@@ -38,7 +38,11 @@
     </string-array>
     <string name="stream_cursor_shape_rejected">Nightjar ne peut pas dessiner la forme du curseur du PC et affiche la flèche par défaut.</string>
     <string name="title_four_finger_tap">Appui à quatre doigts</string>
-    <string name="summary_four_finger_tap">Action lors d’un appui bref à quatre doigts en mode Pavé tactile, Souris directe ou Curseur local.</string>
-    <string name="title_multi_touch_finger_taps">Appuis à plusieurs doigts en Multitouch</string>
-    <string name="summary_multi_touch_finger_taps">Les appuis à trois et quatre doigts lancent aussi leur action en Multitouch, et le PC ne reçoit pas ces touchers. Laissez désactivé pour les jeux qui utilisent trois ou quatre doigts.</string>
+    <string name="summary_four_finger_tap">Action d’un appui rapide à quatre doigts : Clavier Android, Clavier PC (avec touches F/Ctrl/Win), Panneau clavier et souris, Clic central ou Désactivé.</string>
+    <string name="title_multi_touch_finger_taps">Appuis multi-doigts en mode Multi-touch</string>
+    <string name="title_finger_tap_on_cancel">Récupérer les appuis multi-doigts annulés</string>
+    <string name="summary_finger_tap_on_cancel">Déclenche les actions à trois et quatre doigts même si Android annule le geste trop tôt. Activez uniquement si ces appuis ne répondent pas.</string>
+    <string name="summary_multi_touch_finger_taps">Déclenche les raccourcis à trois et quatre doigts en mode Multi-touch au lieu d’envoyer ces appuis au PC.</string>
+    <string name="title_pinch_to_zoom">Pincer pour zoomer</string>
+    <string name="summary_pinch_to_zoom">Pincez à deux doigts pour zoomer et déplacer le flux à tout moment en mode Tactile. Laissez désactivé pour réserver les gestes à deux doigts au défilement.</string>
 </resources>

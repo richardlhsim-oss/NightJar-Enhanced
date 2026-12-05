@@ -78,6 +78,32 @@ public class GpuDriverSettingsTest {
         }
     }
 
+    @Test
+    @Config(shadows = {com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
+            com.limelight.binding.video.GpuDriverStoreTest.MaliOnlyGpu.class},
+            instrumentedPackages = {"com.limelight.nvstream.jni", "com.limelight.binding.video"})
+    public void maliDeviceEnablesDriverImportAndShowsExplanation() {
+        org.robolectric.shadows.ShadowBuild.setSupportedAbis(new String[] {"arm64-v8a"});
+        var controller = Robolectric.buildActivity(GpuDriverSettings.class).setup();
+        try {
+            GpuDriverSettings screen = controller.get();
+            assertTrue("Import button must be enabled on arm64 Mali devices", importButton(screen).isEnabled());
+            LinearLayout content = screen.findViewById(R.id.gpu_driver_content);
+            boolean foundExplanation = false;
+            for (int i = 0; i < content.getChildCount(); i++) {
+                View child = content.getChildAt(i);
+                if (child instanceof android.widget.TextView
+                        && screen.getString(R.string.gpu_driver_explanation).contentEquals(((android.widget.TextView) child).getText())) {
+                    foundExplanation = true;
+                    break;
+                }
+            }
+            assertTrue("Mali devices must show the supported driver explanation", foundExplanation);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
     private static MaterialButton importButton(GpuDriverSettings screen) {
         LinearLayout content = screen.findViewById(R.id.gpu_driver_content);
         for (int i = 0; i < content.getChildCount(); i++) {

@@ -11,10 +11,10 @@
     <string name="stats_host">Procesamiento del servidor: %1$s ms</string>
     <string name="stats_host_network">Servidor con envío: %1$s ms</string>
     <string name="stats_client">Decodificación: %1$s ms · Espera de pantalla: %2$s ms</string>
-    <string name="hardware_title">Hardware del servidor (todas las GPUs)</string>
-    <string name="hardware_cpu">CPU del servidor: %1$s %%</string>
-    <string name="hardware_gpu_summary">GPU %1$d del servidor: %2$s %% · %3$s °C · %4$s W</string>
-    <string name="hardware_sample">Muestra del servidor: %1$d ms desde la época Unix · Intervalo: %2$d ms</string>
+    <string name="hardware_title">Hardware del PC (todas las GPUs)</string>
+    <string name="hardware_cpu">CPU del PC: %1$s %%</string>
+    <string name="hardware_gpu_summary">GPU %1$d del PC: %2$s %% · %3$s °C · %4$s W</string>
+    <string name="hardware_sample">Muestra del PC: %1$d ms desde la época Unix · Intervalo: %2$d ms</string>
     <string name="hardware_gpu_name">GPU %1$d · %2$s</string>
     <string name="hardware_gpu_unnamed">GPU sin nombre</string>
     <string name="hardware_gpu_clocks">Uso: %1$s %% · Reloj de GPU: %2$s MHz · Reloj de memoria: %3$s MHz</string>
@@ -22,4 +22,6 @@
     <string name="hardware_gpu_fan_voltage">Voltaje: %1$s mV · Ventilador: %2$s RPM (%3$s %%)</string>
     <string name="hardware_gpu_power">Consumo de GPU: %1$s W · Consumo de placa: %2$s W</string>
     <string name="hardware_gpu_memory">VRAM: %1$s MB (%2$s %%)</string>
+    <string name="hardware_gpu_encoder_summary">Codificador %1$s%%</string>
+    <string name="hardware_gpu_encoder">Codificador de vídeo: %1$s%%</string>
 </resources>

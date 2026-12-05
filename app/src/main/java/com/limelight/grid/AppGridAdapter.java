@@ -2,6 +2,8 @@ package com.limelight.grid;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
@@ -10,6 +12,8 @@ import android.widget.TextView;
 import com.limelight.AppView;
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.console.HomeView;
+import com.limelight.console.LibraryOrder;
 import com.limelight.grid.assets.CachedAppAssetLoader;
 import com.limelight.grid.assets.DiskAssetLoader;
 import com.limelight.grid.assets.MemoryAssetLoader;
@@ -35,16 +39,26 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     private static final float HIDDEN_ALPHA = 0.45f;
     /** The covers that step back while one has the selection. */
     private final com.limelight.ui.CoverCard.Group coverGroup = new com.limelight.ui.CoverCard.Group();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
-    private final ComputerDetails computer;
+    private ComputerDetails computer;
     private final String uniqueId;
     private boolean showHiddenApps;
+    private boolean smallCards;
     private String searchQuery = "";
+    private double scalingDivisor = 1.0;
 
     private CachedAppAssetLoader loader;
     private java.util.function.Consumer<NvApp> artListener;
     private Set<Integer> hiddenAppIds = new HashSet<>();
     private ArrayList<AppView.AppObject> allApps = new ArrayList<>();
+    private final java.util.Map<String, String> normalizedTitles = new java.util.HashMap<>();
+    /** The sort chosen for Home, which this PC's list follows; by title A to Z the list stays in the PC's order. */
+    private HomeView.Sort sort = HomeView.Sort.TITLE;
+    private HomeView.Order order = HomeView.Order.ASCENDING;
+    /** When and how long this PC says each app was played, by app id; an app it says nothing about is absent. */
+    private java.util.Map<Integer, Long> lastPlayed = Collections.emptyMap();
+    private java.util.Map<Integer, Long> playtimeMinutes = Collections.emptyMap();
 
     public AppGridAdapter(Context context, PreferenceConfiguration prefs, ComputerDetails computer, String uniqueId, boolean showHiddenApps) {
         super(context, getLayoutIdForPreferences(prefs));
@@ -67,13 +81,16 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     }
 
     public void setSearchQuery(String query) {
-        searchQuery = normalizeSearch(query);
-        notifyDataSetChanged();
+        String normalized = normalizeSearch(query);
+        if (normalized.equals(searchQuery)) return;
+        searchQuery = normalized;
+        rebuildVisibleItems();
     }
 
     public void setShowHiddenApps(boolean show) {
+        if (showHiddenApps == show) return;
         showHiddenApps = show;
-        notifyDataSetChanged();
+        rebuildVisibleItems();
     }
 
     public int getLibraryCount() {
@@ -89,9 +106,18 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
                 .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).trim();
     }
 
+    private String normalizedTitle(String name) {
+        String cached = normalizedTitles.get(name);
+        if (cached == null) {
+            cached = normalizeSearch(name);
+            normalizedTitles.put(name, cached);
+        }
+        return cached;
+    }
+
     private boolean isVisible(AppView.AppObject app) {
         return (showHiddenApps || !app.isHidden) &&
-                (searchQuery.isEmpty() || normalizeSearch(app.app.getAppName()).contains(searchQuery));
+                (searchQuery.isEmpty() || normalizedTitle(app.app.getAppName()).contains(searchQuery));
     }
 
     private static int getLayoutIdForPreferences(PreferenceConfiguration prefs) {
@@ -113,14 +139,39 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         else {
             dp = LARGE_WIDTH_DP;
         }
+        smallCards = prefs.smallIconMode;
 
         double scalingDivisor = ART_WIDTH_PX / (dp * (dpi / 160.0));
         if (scalingDivisor < 1.0) {
             // We don't want to make them bigger before draw-time
             scalingDivisor = 1.0;
         }
+        this.scalingDivisor = scalingDivisor;
         LimeLog.info("Art scaling divisor: " + scalingDivisor);
 
+        rebuildLoader();
+
+        // This will trigger the view to reload with the new layout
+        setLayoutId(getLayoutIdForPreferences(prefs));
+    }
+
+    /** Refreshes the bound PC details and recreates the asset loader when its reachability endpoint changes. */
+    public void updateComputer(ComputerDetails updated) {
+        if (updated == null) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> updateComputer(updated));
+            return;
+        }
+        ComputerDetails previous = this.computer;
+        boolean endpointChanged = com.limelight.nativeapi.HostEndpoint.endpointChanged(previous, updated);
+        this.computer = updated;
+        if (endpointChanged && loader != null) {
+            rebuildLoader();
+        }
+        notifyDataSetChanged();
+    }
+
+    private void rebuildLoader() {
         if (loader != null) {
             // Cancel operations on the old loader
             cancelQueuedOperations();
@@ -134,9 +185,6 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
                 Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888));
 
         loader.setArtListener(artListener);
-
-        // This will trigger the view to reload with the new layout
-        setLayoutId(getLayoutIdForPreferences(prefs));
     }
 
     /** Told on the main thread when a game's cover has just been loaded, or found to be missing, so a backdrop built without it can be built again. */
@@ -161,10 +209,59 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         loader.freeCacheMemory();
     }
 
+    /** The sort chosen for Home ({@link HomeView}); the list is put in it at once. */
+    public void setSort(HomeView.Sort sort, HomeView.Order order) {
+        if (this.sort == sort && this.order == order) return;
+        this.sort = sort;
+        this.order = order;
+        notifyDataSetChanged();
+    }
+
+    /** When (seconds since the epoch) and how long (minutes) this PC says its apps were played, each by app id. */
+    public void setPlayed(java.util.Map<Integer, Long> lastPlayed, java.util.Map<Integer, Long> playtimeMinutes) {
+        if (this.lastPlayed.equals(lastPlayed) && this.playtimeMinutes.equals(playtimeMinutes)) return;
+        this.lastPlayed = lastPlayed;
+        this.playtimeMinutes = playtimeMinutes;
+        if (sort != HomeView.Sort.TITLE && sort != HomeView.Sort.HOST_ORDER) notifyDataSetChanged();
+    }
+
+    /** Whether this PC says how long any app of its list was played: the list can be sorted by play time. */
+    public boolean hasPlaytime() {
+        for (AppView.AppObject app : allApps) {
+            if (playtimeMinutes.containsKey(app.app.getAppId())) return true;
+        }
+        return false;
+    }
+
     /** The running game first, then the host's order. */
-    private static void sortList(List<AppView.AppObject> list) {
+    private static void sortByHost(List<AppView.AppObject> list) {
         Collections.sort(list, Comparator.comparing((AppView.AppObject app) -> !app.isRunning)
                 .thenComparing((lhs, rhs) -> lhs.app.compareForDisplay(rhs.app)));
+    }
+
+    /**
+     * The running game first, then the order the sort chosen for Home gives this PC's list ({@link LibraryOrder#ofPc}):
+     * the host's order by title A to Z, or when the shared code cannot answer.
+     */
+    private void sortList(List<AppView.AppObject> list) {
+        sortByHost(list);
+        if ((sort == HomeView.Sort.TITLE || sort == HomeView.Sort.HOST_ORDER) && order == HomeView.Order.ASCENDING) return;
+        List<LibraryOrder.Facts> facts = new ArrayList<>(list.size());
+        for (AppView.AppObject app : list) {
+            int id = app.app.getAppId();
+            facts.add(new LibraryOrder.Facts(app.app.getAppName(), lastPlayed.get(id), playtimeMinutes.get(id)));
+        }
+        int[] places = LibraryOrder.ofPc(facts, sort, order);
+        if (places == null) return;
+        List<AppView.AppObject> sorted = new ArrayList<>(list.size());
+        for (int at : places) {
+            if (list.get(at).isRunning) sorted.add(list.get(at));
+        }
+        for (int at : places) {
+            if (!list.get(at).isRunning) sorted.add(list.get(at));
+        }
+        list.clear();
+        list.addAll(sorted);
     }
 
     public void addApp(AppView.AppObject app) {
@@ -172,8 +269,9 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         app.isHidden = hiddenAppIds.contains(app.app.getAppId());
 
         // Always add the app to the all apps list
+        // The host's order while apps arrive one by one; the chosen sort follows in notifyDataSetChanged.
         allApps.add(app);
-        sortList(allApps);
+        sortByHost(allApps);
 
         // Add the app to the adapter data if it's not hidden
         if (isVisible(app)) {
@@ -182,7 +280,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
 
             // Add the app to our sorted list
             itemList.add(app);
-            sortList(itemList);
+            sortByHost(itemList);
         }
     }
 
@@ -199,6 +297,10 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     @Override
     public void notifyDataSetChanged() {
         sortList(allApps);
+        rebuildVisibleItems();
+    }
+
+    private void rebuildVisibleItems() {
         itemList.clear();
         for (AppView.AppObject app : allApps) {
             if (isVisible(app)) itemList.add(app);
@@ -210,6 +312,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
     public void clear() {
         super.clear();
         allApps.clear();
+        normalizedTitles.clear();
     }
 
     @Override
@@ -233,8 +336,14 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         roleView.setVisibility(roleLabel == 0 ? View.GONE : View.VISIBLE);
         if (roleLabel != 0) {
             roleView.setText(roleLabel);
-            roleView.setCompoundDrawablesRelativeWithIntrinsicBounds(
-                    role == NvApp.Role.REMOTE_MONITOR ? R.drawable.ic_remote_monitor : R.drawable.ic_input_only, 0, 0, 0);
+            android.graphics.drawable.Drawable roleIcon = androidx.core.content.ContextCompat.getDrawable(
+                    context, role == NvApp.Role.REMOTE_MONITOR ? R.drawable.ic_remote_monitor : R.drawable.ic_input_only);
+            if (roleIcon != null) {
+                int size = Math.round((smallCards ? 10 : 12) * context.getResources().getDisplayMetrics().density);
+                roleIcon = roleIcon.mutate();
+                roleIcon.setBounds(0, 0, size, size);
+            }
+            roleView.setCompoundDrawablesRelative(roleIcon, null, null, null);
         }
 
         parentView.setActivated(obj.isRunning);

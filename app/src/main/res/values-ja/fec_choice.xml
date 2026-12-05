@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_fec_choice">エラー訂正</string>
-    <string name="summary_fec_choice">PC が映像に加える復元用データの量です。自動ではこのデバイスの損失に合わせます。この選択に対応していない PC は独自の設定を使います。</string>
+    <string name="title_fec_choice">エラー訂正 (FEC)</string>
+    <string name="summary_fec_choice">失われたパケットを修復するための追加データです（映像ビットレートを共有）。映像が頻繁に乱れる場合は「自動」を試してください。</string>
     <string name="fec_choice_host">PC の設定</string>
     <string name="fec_choice_auto">自動</string>
-    <string name="title_link_probe">最初のビットレートの前に回線をテスト</string>
-    <string name="summary_link_probe">自動ビットレートの新しいストリームは、まず Rubylight PC との回線をテストし、回線が耐えられる以上のビットレートでは開始しません。</string>
 </resources>

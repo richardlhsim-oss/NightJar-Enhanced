@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_list_gamepad_quit_combo">Combinaison pour quitter à la manette</string>
-    <string name="summary_list_gamepad_quit_combo">Maintenez ces boutons pour quitter le flux ; il se termine quand tous sont relâchés. Désactivé laisse cela au menu du flux, qu’ouvre Start+Select+LB+RB. Au prochain flux.</string>
+    <string name="title_list_gamepad_quit_combo">Raccourci de sortie du flux</string>
+    <string name="summary_list_gamepad_quit_combo">Maintenez cette combinaison pour quitter le flux sans ouvrir le Centre de contrôle. Choisissez une combinaison inutilisée dans vos jeux.</string>
     <string name="gamepad_quit_combo_off">Désactivé</string>
     <string name="stream_controller_mouse">Souris à la manette</string>
-    <string name="title_list_guide_menu_hold">Maintenir Guide pour ouvrir le menu du flux</string>
-    <string name="summary_list_guide_menu_hold">Un appui court est toujours envoyé au PC comme Guide. Au prochain flux.</string>
+    <string name="title_list_guide_menu_hold">Maintien de Guide pour le Centre de contrôle</string>
+    <string name="summary_list_guide_menu_hold">Durée de maintien du bouton Guide pour ouvrir le Centre de contrôle (les appuis courts vont au PC). Désactivez si vos jeux utilisent l’appui long sur Guide.</string>
 </resources>

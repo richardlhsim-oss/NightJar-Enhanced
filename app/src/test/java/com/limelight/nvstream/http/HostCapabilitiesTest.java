@@ -66,6 +66,29 @@ public class HostCapabilitiesTest {
     }
 
     @Test
+    public void jumboPacketsComeFromMaxVideoPacketAndSurviveTheStoredJson() {
+        HostCapabilities none = caps("<RustHostVersion>3.0.0</RustHostVersion>");
+        assertEquals(0, none.maxVideoPacket());
+        assertEquals(8192, caps("<RustHostVersion>3.0.0</RustHostVersion><MaxVideoPacket>8192</MaxVideoPacket>").maxVideoPacket());
+        assertEquals(1424, caps("<MaxVideoPacket>1424</MaxVideoPacket>").maxVideoPacket());
+        // Rounded down to 16, capped, and stock, absent or junk is no offer.
+        assertEquals(1408, caps("<MaxVideoPacket>1420</MaxVideoPacket>").maxVideoPacket());
+        assertEquals(8192, caps("<MaxVideoPacket>9000</MaxVideoPacket>").maxVideoPacket());
+        for (String field : new String[] {"<MaxVideoPacket>1400</MaxVideoPacket>", "<MaxVideoPacket>0</MaxVideoPacket>",
+                "<MaxVideoPacket>-8</MaxVideoPacket>", "<MaxVideoPacket>x</MaxVideoPacket>"}) {
+            assertEquals(field, 0, caps(field).maxVideoPacket());
+        }
+        HostCapabilities offered = caps("<RustHostVersion>3.0.0</RustHostVersion><MaxVideoPacket>8192</MaxVideoPacket>");
+        assertEquals(8192, HostCapabilities.fromJson(offered.toJson()).maxVideoPacket());
+        // Capabilities stored before jumbo packets read as no offer.
+        assertEquals(0, HostCapabilities.fromJson(
+                "{\"v\":1,\"gameStream\":false,\"sunshineVersion\":false,\"paired\":true,\"permission\":-1," +
+                        "\"serverCommands\":0,\"pyroWaveFields\":false,\"pyroWaveProbeBytes\":0,\"pyroWaveCodecs\":0," +
+                        "\"encoderBitrate\":false,\"hardwareMetricsVersion\":-1,\"networkPathVersion\":-1," +
+                        "\"controllerPreparation\":false,\"currentGameUuid\":false}").maxVideoPacket());
+    }
+
+    @Test
     public void sunshineOffersOnlyItsWebUi() {
         HostCapabilities caps = TestHosts.fixture("sunshine-serverinfo.xml");
         assertEquals(Family.SUNSHINE, caps.family());
@@ -136,36 +159,41 @@ public class HostCapabilitiesTest {
         assertEquals(0, TestHosts.rubylight().hdrFormats());
         assertEquals(0, TestHosts.fixture("sunshine-serverinfo.xml").hdrFormats());
         // An AV1 host adds Dolby Vision 10.1 (16); bits past it are not this client's, but for the
-        // PyroWave HLG offer flag (128).
+        // offer flags: full-range Dolby Vision 8.1 (64) and HLG on PyroWave (128).
         String host = "<RustHostVersion>3.1.0</RustHostVersion><PairStatus>1</PairStatus>";
         assertEquals(31, caps(host + "<HdrFormats>31</HdrFormats>").hdrFormats());
         assertEquals(17, caps(host + "<HdrFormats>17</HdrFormats>").hdrFormats());
-        assertEquals(31 | 128, caps(host + "<HdrFormats>255</HdrFormats>").hdrFormats());
+        assertEquals(31 | 64 | 128, caps(host + "<HdrFormats>255</HdrFormats>").hdrFormats());
     }
 
     @Test
-    public void hdrFormatsKeepThePyroWaveHlgOfferFlag() {
+    public void hdrFormatsKeepTheOfferFlags() {
         String xml = TestHosts.serverInfo("rubylight-30-serverinfo.xml");
         assertEquals(143, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>143<")).hdrFormats());
         assertEquals(131, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>131<")).hdrFormats());
-        // Unknown bits drop out, Dolby Vision 10.1 (16) and the flag stay; the flag alone is no HDR offer.
-        assertEquals(159, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>255<")).hdrFormats());
+        assertEquals(79, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>79<")).hdrFormats());
+        // Unknown bits drop out, Dolby Vision 10.1 (16) and both flags (64 full-range Dolby Vision 8.1,
+        // 128 HLG on PyroWave) stay; a flag alone is no HDR offer.
+        assertEquals(223, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>255<")).hdrFormats());
         assertEquals(0, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>128<")).hdrFormats());
+        assertEquals(0, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>64<")).hdrFormats());
+        assertEquals(0, TestHosts.caps(xml.replace("<HdrFormats>15<", "<HdrFormats>192<")).hdrFormats());
     }
 
     @Test
-    public void currentRubylightSupportsEverythingButCursorShapesTheNativeApiSleepAndFiles() {
+    public void currentRubylightSupportsEverythingButCursorShapesFrameWarpTheNativeApiSleepAndFiles() {
         HostCapabilities caps = TestHosts.rubylight();
         assertEquals(Family.RUBYLIGHT, caps.family());
         assertEquals("2.2.21", caps.hostVersion());
         // Everything up to file transfer; the 3.0 extensions came later.
         Set<Feature> expected = EnumSet.range(PERMISSIONS, FILE_DOWNLOAD);
-        expected.removeAll(EnumSet.of(DISPLAY_SCALE, CURSOR_SHAPE, NATIVE_API, SLEEP, FILE_UPLOAD, FILE_DOWNLOAD));
+        expected.removeAll(EnumSet.of(DISPLAY_SCALE, CURSOR_SHAPE, AUTOMATIC_MOUSE, FRAME_WARP, NATIVE_API, SLEEP,
+                FILE_UPLOAD, FILE_DOWNLOAD));
         assertEquals(expected, caps.supported());
         assertReason(caps, DISPLAY_SCALE, Reason.UPDATE_HOST);
         assertNever(caps, DOLBY_VISION, HLG, CLIENT_FEC, BANDWIDTH_PROBE, AUDIO_PASSTHROUGH, SURROUND_714, TEXT_INPUT,
                 CLIENT_KEYBOARD_LAYOUT, PEN_BARREL_ROLL, PIPELINE_RATES);
-        assertNever(caps, CURSOR_SHAPE);
+        assertNever(caps, CURSOR_SHAPE, AUTOMATIC_MOUSE, FRAME_WARP);
         assertReason(caps, NATIVE_API, Reason.UPDATE_HOST);
         assertReason(caps, SLEEP, Reason.UPDATE_HOST);
         // File transfer rides on the native API, which this version lacks.
@@ -378,6 +406,55 @@ public class HostCapabilitiesTest {
         assertFalse(older.has(CURSOR_SHAPE));
     }
 
+    @Test
+    public void automaticMouseNeedsCursorShapeVersion3() {
+        String host = "<RustHostVersion>3.0.0</RustHostVersion><PairStatus>1</PairStatus>";
+        for (String version : new String[] {"1", "2"}) {
+            HostCapabilities caps = caps(host + "<CursorShapeVersion>" + version + "</CursorShapeVersion>");
+            assertTrue(version, caps.has(CURSOR_SHAPE));
+            assertFalse(version, caps.has(AUTOMATIC_MOUSE));
+            assertEquals(version, 0, caps.nativeFeatures() & HostCapabilities.NATIVE_CURSOR_STATE);
+        }
+        HostCapabilities v3 = caps(host + "<CursorShapeVersion>3</CursorShapeVersion>");
+        assertTrue(v3.has(CURSOR_SHAPE));
+        assertTrue(v3.has(AUTOMATIC_MOUSE));
+        int both = HostCapabilities.NATIVE_CURSOR_SHAPE_LARGE | HostCapabilities.NATIVE_CURSOR_STATE;
+        assertEquals(both, v3.nativeFeatures() & both);
+        assertTrue("kept with the PC's stored capabilities", HostCapabilities.fromJson(v3.toJson()).has(AUTOMATIC_MOUSE));
+        assertNever(caps("<appversion>7.1.431.-1</appversion>"), AUTOMATIC_MOUSE);
+    }
+
+    @Test
+    public void frameWarpNeedsFrameWarpProtocol2FromAnyHost() {
+        for (String host : new String[] {"<appversion>7.1.431.-1</appversion>", "<Permission>0</Permission>",
+                "<FrameLimiterSupported>1</FrameLimiterSupported>", "<RustHostVersion>2.2.21</RustHostVersion>",
+                "<appversion>7.1.431.0</appversion>"}) {
+            assertTrue(host, caps(host + "<FrameWarpProtocol>2</FrameWarpProtocol>").has(FRAME_WARP));
+            // A host before 7.0 lists only FrameWarpVersion: Frame Warp needs the current version there.
+            assertReason(caps(host + "<FrameWarpVersion>1</FrameWarpVersion>"), FRAME_WARP, Reason.UPDATE_HOST);
+            assertReason(caps(host + "<FrameWarpVersion>2</FrameWarpVersion>"), FRAME_WARP, Reason.UPDATE_HOST);
+            for (String version : new String[] {"0", "1", "-1", "bad", "", "65536"}) {
+                assertFalse(host + " " + version, caps(host + "<FrameWarpProtocol>" + version +
+                        "</FrameWarpProtocol>").has(FRAME_WARP));
+            }
+            // Cursor shapes and Frame Warp are separate fields.
+            assertFalse(host, caps(host + "<CursorShapeVersion>1</CursorShapeVersion>").has(FRAME_WARP));
+        }
+        assertNever(caps("<appversion>7.1.431.-1</appversion>"), FRAME_WARP);
+        assertUnknown(caps("<appversion>7.1.431.0</appversion>"), FRAME_WARP);
+        HostCapabilities stored = caps("<RustHostVersion>2.2.21</RustHostVersion><FrameWarpProtocol>2</FrameWarpProtocol>");
+        assertEquals(stored, HostCapabilities.fromJson(stored.toJson()));
+        assertTrue(HostCapabilities.fromJson(stored.toJson()).has(FRAME_WARP));
+        assertNotEquals(stored, caps("<RustHostVersion>2.2.21</RustHostVersion>"));
+        // Capabilities stored before the field existed still load, without Frame Warp.
+        String olderJson = TestHosts.rubylight().toJson().replace(",\"frameWarpProtocol\":-1", "")
+                .replace("\"frameWarpProtocol\":-1,", "");
+        assertFalse(olderJson, olderJson.contains("frameWarpProtocol"));
+        HostCapabilities older = HostCapabilities.fromJson(olderJson);
+        assertTrue(older.isKnown());
+        assertFalse(older.has(FRAME_WARP));
+    }
+
     /**
      * Each 3.0 extension follows its own serverinfo field. The cases are this test's own; the shared contract
      * fixtures (HostCapabilitiesContractTest) are what holds the Java and Rust parsers to the same answers.
@@ -396,6 +473,7 @@ public class HostCapabilitiesTest {
                 {"TextInputVersion", TEXT_INPUT, new String[] {"1"}, new String[] {"0"}},
                 {"KeyboardLayoutVersion", CLIENT_KEYBOARD_LAYOUT, new String[] {"1"}, new String[] {"0"}},
                 {"PenBarrelRollVersion", PEN_BARREL_ROLL, new String[] {"1"}, new String[] {"65536"}},
+                {"ControllerIdentityVersion", CONTROLLER_IDENTITY, new String[] {"1"}, new String[] {"65536"}},
                 {"PipelineRatesVersion", PIPELINE_RATES, new String[] {"1"}, new String[] {""}},
         };
         for (Object[] row : cases) {
@@ -409,9 +487,15 @@ public class HostCapabilitiesTest {
             for (String value : (String[]) row[3]) {
                 assertNever(caps(host + "<" + field + ">" + value + "</" + field + ">"), feature);
             }
-            // Missing: never from Rubylight and Sunshine, unknown from an unrecognized host.
+            // Missing: never from Rubylight and Sunshine, unknown from an unrecognized host. A
+            // Sunshine-family host may still offer Dolby in its stream setup (x-ss-audio), which
+            // only the stream's handshake sees.
             assertNever(caps(host), feature);
-            assertNever(caps("<appversion>7.1.431.-1</appversion>"), feature);
+            if (feature == AUDIO_PASSTHROUGH) {
+                assertUnknown(caps("<appversion>7.1.431.-1</appversion>"), feature);
+            } else {
+                assertNever(caps("<appversion>7.1.431.-1</appversion>"), feature);
+            }
             assertUnknown(caps("<appversion>7.1.431.0</appversion>"), feature);
         }
         // Before the native API answered, its features are unknown, never supported.
@@ -591,6 +675,56 @@ public class HostCapabilitiesTest {
     }
 
     @Test
+    public void playOverTheInternetNeedsTheHostToHaveItOn() {
+        assertTrue(caps("<RustHostInternetPlayVersion>1</RustHostInternetPlayVersion>").has(Feature.INTERNET_PLAY));
+        for (String version : new String[] {"", "<RustHostInternetPlayVersion>0</RustHostInternetPlayVersion>"}) {
+            assertFalse(version, caps(version).has(Feature.INTERNET_PLAY));
+        }
+        assertTrue(HostCapabilities.fromJson(
+                caps("<RustHostInternetPlayVersion>1</RustHostInternetPlayVersion>").toJson()).has(Feature.INTERNET_PLAY));
+    }
+
+    @Test
+    public void aSecondScreenOfOneDeviceNeedsSecondScreenVersion() {
+        String host = "<RustHostVersion>3.9.0</RustHostVersion>";
+        // Older hosts don't send it and end the first stream when the second starts.
+        for (String version : new String[] {"", "<SecondScreenVersion>0</SecondScreenVersion>",
+                "<SecondScreenVersion>x</SecondScreenVersion>"}) {
+            assertEquals(version, Availability.NEVER, caps(host + version).availability(Feature.SECOND_SCREEN));
+        }
+        assertTrue(caps(host + "<SecondScreenVersion>1</SecondScreenVersion>").has(Feature.SECOND_SCREEN));
+        // The field decides, not the host's name; a device that never read serverinfo does not know.
+        assertTrue(caps("<SecondScreenVersion>1</SecondScreenVersion>").has(Feature.SECOND_SCREEN));
+        assertFalse(caps("<appversion>7.1.431.-1</appversion>").has(Feature.SECOND_SCREEN));
+        assertFalse(HostCapabilities.UNKNOWN.has(Feature.SECOND_SCREEN));
+        // It survives the cache the second stream's process reads.
+        assertTrue(HostCapabilities.fromJson(
+                caps(host + "<SecondScreenVersion>1</SecondScreenVersion>").toJson()).has(Feature.SECOND_SCREEN));
+    }
+
+    @Test
+    public void imageEnhancementChoicesGoOnlyForWhatTheHostOffers() {
+        String host = "<RustHostVersion>4.2.0</RustHostVersion>";
+        HostCapabilities none = caps(host);
+        assertEquals(0, none.nvidiaEnhancements());
+        assertEquals("", none.enhancementParameters(true, false));
+        HostCapabilities video = caps(host + "<NvidiaEnhancements>2</NvidiaEnhancements>");
+        assertFalse(video.offersEnhancement(HostCapabilities.RTX_HDR));
+        assertTrue(video.offersEnhancement(HostCapabilities.RTX_VIDEO));
+        assertEquals("&rlRtxVideo=0", video.enhancementParameters(true, false));
+        HostCapabilities both = caps(host + "<NvidiaEnhancements>3</NvidiaEnhancements>");
+        assertEquals("&rlRtxHdr=1&rlRtxVideo=0", both.enhancementParameters(true, false));
+        // Following the app sends nothing.
+        assertEquals("", both.enhancementParameters(null, null));
+        // Unknown bits and junk read as nothing more, as the shared Rust parser reads them.
+        assertEquals(3, caps(host + "<NvidiaEnhancements>255</NvidiaEnhancements>").nvidiaEnhancements());
+        assertEquals(0, caps(host + "<NvidiaEnhancements>x</NvidiaEnhancements>").nvidiaEnhancements());
+        assertEquals(0, caps(host + "<NvidiaEnhancements>-1</NvidiaEnhancements>").nvidiaEnhancements());
+        // It survives the capability cache.
+        assertEquals(3, HostCapabilities.fromJson(both.toJson()).nvidiaEnhancements());
+    }
+
+    @Test
     public void displayScaleNeedsDisplayScaleVersionAndAWorkingVirtualDisplay() {
         String host = "<RustHostVersion>3.0.0</RustHostVersion><VirtualDisplayCapable>true</VirtualDisplayCapable>" +
                 "<VirtualDisplayDriverReady>true</VirtualDisplayDriverReady>";
@@ -649,11 +783,11 @@ public class HostCapabilitiesTest {
     public void familyLabelsNameTheHostOnlyForIdentification() {
         Context context = RuntimeEnvironment.getApplication();
         assertEquals("Rubylight 2.2.21", TestHosts.rubylight().familyLabel(context));
-        assertEquals("Apollo-compatible host", TestHosts.fixture("apollo-serverinfo.xml").familyLabel(context));
-        assertEquals("Vibepollo-compatible host", TestHosts.fixture("vibepollo-serverinfo.xml").familyLabel(context));
-        assertEquals("Sunshine-compatible host", TestHosts.fixture("sunshine-serverinfo.xml").familyLabel(context));
+        assertEquals("Apollo-compatible streaming app", TestHosts.fixture("apollo-serverinfo.xml").familyLabel(context));
+        assertEquals("Vibepollo-compatible streaming app", TestHosts.fixture("vibepollo-serverinfo.xml").familyLabel(context));
+        assertEquals("Sunshine-compatible streaming app", TestHosts.fixture("sunshine-serverinfo.xml").familyLabel(context));
         assertEquals("NVIDIA GameStream", TestHosts.fixture("gamestream-serverinfo.xml").familyLabel(context));
-        assertEquals("Moonlight-compatible host", HostCapabilities.UNKNOWN.familyLabel(context));
+        assertEquals("Moonlight-compatible streaming app", HostCapabilities.UNKNOWN.familyLabel(context));
     }
 
     @Test

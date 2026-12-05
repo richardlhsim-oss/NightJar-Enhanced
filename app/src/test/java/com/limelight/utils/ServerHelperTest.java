@@ -26,21 +26,24 @@ public class ServerHelperTest {
     public void hostConsoleUsesAdvertisedHttpsPortAndCurrentAddress() {
         ComputerDetails computer = computer("192.168.1.10", 50000, 49995);
         computer.localAddress = new ComputerDetails.AddressTuple("other-host", 47989);
-        assertEquals("https://192.168.1.10:50001/", ServerHelper.getHostSettingsUrl(computer).toString());
+        assertEquals("https://192.168.1.10:50001/", ServerHelper.getHostSettingsUrl(computer));
         computer.activeAddress = new ComputerDetails.AddressTuple("remote.example", 60000);
-        assertEquals("https://remote.example:50001/", ServerHelper.getHostSettingsUrl(computer).toString());
+        assertEquals("https://remote.example:50001/", ServerHelper.getHostSettingsUrl(computer));
     }
 
     @Test
     public void hostConsoleFormatsIpv6AndFallsBackOnlyWhenHttpsPortUnknown() {
         assertEquals("https://[2001:db8::1]:47990/",
-                ServerHelper.getHostSettingsUrl(computer("[2001:db8::1]", 47989, 47984)).toString());
+                ServerHelper.getHostSettingsUrl(computer("[2001:db8::1]", 47989, 47984)));
+        assertEquals("https://[2001:db8::1]:47990/",
+                ServerHelper.getHostSettingsUrl(computer("2001:db8::1", 47989, 47984)));
         assertEquals("https://host.example:50001/",
-                ServerHelper.getHostSettingsUrl(computer("host.example", 50000, 0)).toString());
+                ServerHelper.getHostSettingsUrl(computer("host.example", 50000, 0)));
         assertNull(ServerHelper.getHostSettingsUrl(computer("host.example", 47989, 65530)));
         assertNull(ServerHelper.getHostSettingsUrl(computer("host.example", 47989, -1)));
         assertNull(ServerHelper.getHostSettingsUrl(computer("host.example", 65535, 0)));
         assertNull(ServerHelper.getHostSettingsUrl(computer("https://invalid.example", 47989, 47984)));
+        assertNull(ServerHelper.getHostSettingsUrl(computer("evil.example/path", 47989, 47984)));
     }
 
     @Test
@@ -53,7 +56,7 @@ public class ServerHelperTest {
         computer.state = ComputerDetails.State.ONLINE;
         for (String host : new String[] {"sunshine", "apollo", "apollo-http", "vibepollo", "rubylight"}) {
             computer.caps = TestHosts.fixture(host + "-serverinfo.xml");
-            assertEquals(host, "https://host.example:47990/", ServerHelper.getHostSettingsUrl(computer).toString());
+            assertEquals(host, "https://host.example:47990/", ServerHelper.getHostSettingsUrl(computer));
         }
         computer.caps = HostCapabilities.UNKNOWN;
         assertNotNull(ServerHelper.getHostSettingsUrl(computer));

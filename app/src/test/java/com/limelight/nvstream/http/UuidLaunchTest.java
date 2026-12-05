@@ -1,6 +1,7 @@
 package com.limelight.nvstream.http;
 
 import android.app.Application;
+import android.net.Uri;
 
 import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.ConnectionStartup;
@@ -22,8 +23,6 @@ import org.robolectric.annotation.Implements;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
-
-import okhttp3.HttpUrl;
 
 import static org.junit.Assert.*;
 
@@ -65,7 +64,7 @@ public class UuidLaunchTest {
         return xml;
     }
 
-    private static HttpUrl launch(String serverInfo) throws Exception {
+    private static Uri launch(String serverInfo) throws Exception {
         FakeHost.serverInfo = serverInfo;
         NvApp app = new NvApp("Game", 73, false);
         app.setAppUuid(UUID);
@@ -100,9 +99,9 @@ public class UuidLaunchTest {
     public void apolloKeepsTheTilesIdWhenItCannotListApps() throws Exception {
         // Apollo checks appid against its running app before it reads appuuid; zero on an idle
         // Apollo is taken as a resume and streams without starting the app.
-        HttpUrl query = launch(serverInfo("apollo", false, false));
-        assertEquals("73", query.queryParameter("appid"));
-        assertEquals(UUID, query.queryParameter("appuuid"));
+        Uri query = launch(serverInfo("apollo", false, false));
+        assertEquals("73", query.getQueryParameter("appid"));
+        assertEquals(UUID, query.getQueryParameter("appuuid"));
         assertEquals(List.of("launch"), FakeHost.requests);
     }
 
@@ -110,10 +109,10 @@ public class UuidLaunchTest {
     public void apolloReplacementLaunchCarriesTheIdAfterCancelling() throws Exception {
         // Apollo has no replacement confirmation: the game is cancelled, then the tile launched
         // on an idle host, where zero would again mean "resume".
-        HttpUrl query = launch(serverInfo("apollo", false, true));
+        Uri query = launch(serverInfo("apollo", false, true));
         assertEquals(List.of("cancel", "launch"), FakeHost.requests);
-        assertEquals("73", query.queryParameter("appid"));
-        assertEquals(UUID, query.queryParameter("appuuid"));
+        assertEquals("73", query.getQueryParameter("appid"));
+        assertEquals(UUID, query.getQueryParameter("appuuid"));
     }
 
     @Test
@@ -137,10 +136,10 @@ public class UuidLaunchTest {
         // The running game matches by UUID alone; its ID from serverinfo is 0 and must not replace the tile's.
         String xml = TestHosts.serverInfo("apollo-input-only-serverinfo.xml")
                 .replace("<Permission>4294967295</Permission>", "<Permission>" + NO_LIST + "</Permission>");
-        HttpUrl query = launch(xml);
+        Uri query = launch(xml);
         assertEquals(List.of("launch"), FakeHost.requests);
-        assertEquals("73", query.queryParameter("appid"));
-        assertEquals(UUID, query.queryParameter("appuuid"));
+        assertEquals("73", query.getQueryParameter("appid"));
+        assertEquals(UUID, query.getQueryParameter("appuuid"));
     }
 
     @Test
@@ -148,11 +147,11 @@ public class UuidLaunchTest {
         for (String host : new String[] {"vibepollo", "rubylight"}) {
             for (boolean running : new boolean[] {false, true}) {
                 resetHost();
-                HttpUrl query = launch(serverInfo(host, false, running));
+                Uri query = launch(serverInfo(host, false, running));
                 // The host confirms replacement itself, so nothing is cancelled first.
                 assertEquals(host, List.of("launch"), FakeHost.requests);
-                assertEquals(host, "0", query.queryParameter("appid"));
-                assertEquals(host, UUID, query.queryParameter("appuuid"));
+                assertEquals(host, "0", query.getQueryParameter("appid"));
+                assertEquals(host, UUID, query.getQueryParameter("appuuid"));
             }
         }
     }
@@ -163,9 +162,9 @@ public class UuidLaunchTest {
             resetHost();
             FakeHost.listed = new NvApp("Game", 99, false);
             FakeHost.listed.setAppUuid(UUID);
-            HttpUrl query = launch(serverInfo(host, true, false));
-            assertEquals(host, "99", query.queryParameter("appid"));
-            assertEquals(host, UUID, query.queryParameter("appuuid"));
+            Uri query = launch(serverInfo(host, true, false));
+            assertEquals(host, "99", query.getQueryParameter("appid"));
+            assertEquals(host, UUID, query.getQueryParameter("appuuid"));
         }
     }
 
@@ -174,7 +173,7 @@ public class UuidLaunchTest {
         static String serverInfo;
         static NvApp listed;
         static final List<String> requests = new ArrayList<>();
-        static final List<HttpUrl> launches = new ArrayList<>();
+        static final List<Uri> launches = new ArrayList<>();
 
         @Implementation public String getServerInfo(boolean likelyOnline) { return serverInfo; }
         @Implementation public NvApp getAppByUuid(String uuid) { return listed; }
@@ -185,7 +184,7 @@ public class UuidLaunchTest {
         @Implementation public boolean launchApp(ConnectionContext context, String verb, int appId, boolean hdr)
                 throws HostHttpResponseException {
             requests.add(verb);
-            launches.add(HttpUrl.get("https://host/" + verb + "?" + NvHTTP.getLaunchQuery(context, appId, hdr)));
+            launches.add(Uri.parse("https://host/" + verb + "?" + NvHTTP.getLaunchQuery(context, appId, hdr)));
             // Stop here: the stream itself is not under test.
             throw new HostHttpResponseException(503, "Test host stops after the launch request");
         }

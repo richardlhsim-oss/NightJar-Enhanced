@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_dual_screen">Dual-Screen-Modus</string>
+    <string name="summary_checkbox_dual_screen">Spiegelt den Stream auf einen angeschlossenen Zweitbildschirm (Ton und Controller bleiben am Hauptbildschirm). Erfordert PC-Unterstützung.</string>
+    <string name="title_resolution_screen2">Auflösung des zweiten Bildschirms</string>
+    <string name="summary_resolution_screen2">An den Zweitbildschirm gesendete Videoauflösung.</string>
+    <string name="resolution_screen2_native">Eigene Größe des zweiten Bildschirms</string>
+    <string name="dual_screen_unavailable">Der zweite Bildschirm konnte nicht geöffnet werden.</string>
+</resources>

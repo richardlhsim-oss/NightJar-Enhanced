@@ -15,6 +15,7 @@ import java.util.List;
 public class KeyboardFocusTest {
     private final PcKeyboardLayout us = PcKeyboardLayout.byId(PcKeyboardLayout.US);
     private final PcKeyboardLayout de = PcKeyboardLayout.byId(PcKeyboardLayout.DE);
+    private final PcKeyboardLayout fr = PcKeyboardLayout.byId(PcKeyboardLayout.FR);
 
     @Test
     public void startsOnTheHomeRow() {
@@ -76,7 +77,7 @@ public class KeyboardFocusTest {
 
     @Test
     public void everyKeyIsReachableFromGWithTheDpad() {
-        for (PcKeyboardLayout layout : new PcKeyboardLayout[] {us, de}) {
+        for (PcKeyboardLayout layout : new PcKeyboardLayout[] {us, de, fr}) {
             java.util.Set<String> seen = new java.util.HashSet<>();
             java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
             queue.add("G");

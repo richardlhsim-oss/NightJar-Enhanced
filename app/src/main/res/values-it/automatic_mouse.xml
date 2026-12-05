@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stream_mouse_mode_desktop_locked">Mouse: puntatore desktop, bloccato</string>
+    <string name="stream_mouse_mode_captured_locked">Mouse: catturato, bloccato</string>
+    <string name="stream_mouse_mode_automatic">Mouse: automatico</string>
+    <string name="stream_mouse_status_automatic_desktop">Mouse: automatico, puntatore desktop</string>
+    <string name="stream_mouse_status_automatic_captured">Mouse: automatico, catturato</string>
+    <string name="stream_mouse_status_desktop_locked">Mouse: puntatore desktop (bloccato)</string>
+    <string name="stream_mouse_status_captured_locked">Mouse: catturato (bloccato)</string>
+    <string name="stream_mouse_status_unsupported">Mouse: catturato (questo PC non può cambiarlo)</string>
+    <string name="stream_mouse_status_waiting">Mouse: catturato (in attesa del PC)</string>
+</resources>

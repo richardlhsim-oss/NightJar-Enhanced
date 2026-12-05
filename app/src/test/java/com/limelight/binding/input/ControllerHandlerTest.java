@@ -158,6 +158,8 @@ public class ControllerHandlerTest {
     // for a game polling the pad to see it, as for other instant presses.
     @Test
     public void handheldSystemBackHoldsGuideForTheMinimumPress() {
+        org.robolectric.Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).declareComponentUnbindable(
+                new android.content.ComponentName("com.nvidia.blakepairing", "com.nvidia.blakepairing.AccessoryService"));
         ControllerInputReleaseTest.MenuGame activity = Robolectric.buildActivity(ControllerInputReleaseTest.MenuGame.class).get();
         RecordingConnection connection = new RecordingConnection();
         PreferenceConfiguration prefs = new PreferenceConfiguration();
@@ -174,15 +176,121 @@ public class ControllerHandlerTest {
             assertTrue(handler.handleHandheldBackAsGuide(new KeyEvent(1000, 1000, KeyEvent.ACTION_DOWN,
                     KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, keyboard)));
             assertEquals(ControllerPacket.SPECIAL_BUTTON_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
-            long start = System.nanoTime();
             assertTrue(handler.handleHandheldBackAsGuide(new KeyEvent(1000, 1000, KeyEvent.ACTION_UP,
                     KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, keyboard)));
-            long heldMs = (System.nanoTime() - start) / 1_000_000;
-            assertTrue("Guide released after " + heldMs + " ms", heldMs >= 20);
+            assertEquals("Guide stays held before the minimum press elapses",
+                    ControllerPacket.SPECIAL_BUTTON_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(24, java.util.concurrent.TimeUnit.MILLISECONDS);
+            assertEquals(ControllerPacket.SPECIAL_BUTTON_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS);
             assertEquals(0, (int) connection.buttons.get(connection.buttons.size() - 1));
         } finally {
             handler.destroy();
         }
+    }
+
+    @Test
+    public void instantButtonPressDefersReleaseWithoutBlockingUiThreadAndHandlesRepressAndStop() {
+        org.robolectric.Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).declareComponentUnbindable(
+                new android.content.ComponentName("com.nvidia.blakepairing", "com.nvidia.blakepairing.AccessoryService"));
+        ControllerInputReleaseTest.MenuGame activity = Robolectric.buildActivity(ControllerInputReleaseTest.MenuGame.class).get();
+        RecordingConnection connection = new RecordingConnection();
+        ControllerHandler handler = new ControllerHandler(activity, connection, null, new PreferenceConfiguration());
+        ControllerHandler.InputDeviceContext context = ReflectionHelpers.getField(handler, "defaultContext");
+        context.assignedControllerNumber = true;
+        try {
+            // Instant press (eventTime == downTime): held for 25 ms via Handler, not Thread.sleep.
+            assertTrue(handler.handleButtonDown(new KeyEvent(1000, 1000, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_BUTTON_A, 0, 0, 0, 0)));
+            assertTrue(handler.handleButtonUp(new KeyEvent(1000, 1000, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_BUTTON_A, 0, 0, 0, 0)));
+            assertEquals(ControllerPacket.A_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
+
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.MILLISECONDS);
+            assertEquals(ControllerPacket.A_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
+
+            // Re-pressed before the 25 ms timer fires: old release goes out first, then new press stays held.
+            assertTrue(handler.handleButtonDown(new KeyEvent(1010, 1010, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_BUTTON_A, 0, 0, 0, 0)));
+            int size = connection.buttons.size();
+            assertEquals(0, (int) connection.buttons.get(size - 2));
+            assertEquals(ControllerPacket.A_FLAG, (int) connection.buttons.get(size - 1));
+
+            // Advancing past the original 25 ms must not clear the newly held press.
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS);
+            assertEquals(ControllerPacket.A_FLAG, (int) connection.buttons.get(connection.buttons.size() - 1));
+
+            // Another instant release, cancelled cleanly by stop().
+            assertTrue(handler.handleButtonUp(new KeyEvent(1040, 1040, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_BUTTON_A, 0, 0, 0, 0)));
+            int countBeforeStop = connection.buttons.size();
+            handler.stop();
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(50, java.util.concurrent.TimeUnit.MILLISECONDS);
+            assertEquals("No delayed release sent after stop()", countBeforeStop, connection.buttons.size());
+        } finally {
+            handler.destroy();
+        }
+    }
+
+    private static void controllersOffPhysicalInput(boolean onscreen, boolean expectOnscreenSend) {
+        ControllerInputReleaseTest.MenuGame activity = Robolectric.buildActivity(ControllerInputReleaseTest.MenuGame.class).get();
+        final List<String> events = new ArrayList<>();
+        RecordingConnection connection = new RecordingConnection() {
+            @Override public int sendControllerArrivalEvent(byte slot, short mask, byte type, int buttons, short caps) {
+                events.add("arrival"); return 0;
+            }
+            @Override public void sendControllerInput(short number, short mask, int buttons, byte leftTrigger,
+                                                       byte rightTrigger, short leftX, short leftY, short rightX, short rightY) {
+                events.add("input " + number + " " + buttons + " " + leftX);
+            }
+        };
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        prefs.sendControllers = false;
+        prefs.onscreenController = onscreen;
+        prefs.backAsGuide = true;
+        prefs.guideMenuHoldMs = 0;
+        ControllerHandler handler = new ControllerHandler(activity, connection, null, prefs) {
+            @Override protected boolean[] findInternalGamepadAndSelect() { return new boolean[] {true, true, true}; }
+        };
+        ControllerHandler.InputDeviceContext context = ReflectionHelpers.getField(handler, "defaultContext");
+        context.assignedControllerNumber = true;
+        context.leftStickXAxis = android.view.MotionEvent.AXIS_X;
+        context.leftStickYAxis = android.view.MotionEvent.AXIS_Y;
+        int keyboard = android.view.InputDevice.SOURCE_KEYBOARD;
+        try {
+            // The built-in pad (device 0): a button, a stick and Back as Guide.
+            assertTrue(handler.handleButtonDown(new KeyEvent(1000, 1000, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_BUTTON_B, 0, 0, 0, 0)));
+            android.view.MotionEvent.PointerProperties[] props = {new android.view.MotionEvent.PointerProperties()};
+            android.view.MotionEvent.PointerCoords[] coords = {new android.view.MotionEvent.PointerCoords()};
+            coords[0].setAxisValue(android.view.MotionEvent.AXIS_X, 1f);
+            android.view.MotionEvent stick = android.view.MotionEvent.obtain(1000, 1000, android.view.MotionEvent.ACTION_MOVE,
+                    1, props, coords, 0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_JOYSTICK, 0);
+            handler.handleMotionEvent(stick);
+            assertTrue(handler.handleHandheldBackAsGuide(new KeyEvent(1000, 1000, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, keyboard)));
+            assertTrue(handler.handleHandheldBackAsGuide(new KeyEvent(1000, 1000, KeyEvent.ACTION_UP,
+                    KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, keyboard)));
+            assertEquals("Nothing a physical control does reaches the PC", new ArrayList<String>(), events);
+
+            if (expectOnscreenSend) {
+                handler.reportOscState(ControllerPacket.A_FLAG, (short) 0, (short) 0, (short) 0, (short) 0, (byte) 0, (byte) 0);
+                assertEquals("Only the on-screen state", java.util.Collections.singletonList(
+                        "input 0 " + ControllerPacket.A_FLAG + " 0"), events);
+            }
+        } finally {
+            handler.destroy();
+        }
+    }
+
+    @Test
+    public void controllersOffKeepsTheBuiltInPadOutOfTheOnscreenGamepadsPacket() {
+        controllersOffPhysicalInput(true, true);
+    }
+
+    @Test
+    public void controllersOffWithNoOnscreenControlsSendsNothingAtAll() {
+        controllersOffPhysicalInput(false, false);
     }
 
     // #49: a Retroid's built-in pad is listed as external, so a system Back counts as spare whenever a
@@ -363,6 +471,99 @@ public class ControllerHandlerTest {
             } finally {
                 handler.destroy();
             }
+        }
+    }
+
+    // A stream without focus (the notification shade, split screen, the stream menu) throws every motion
+    // sample away: its sensors are unregistered until focus returns, and picture-in-picture keeps them off.
+    @Test
+    public void motionSensorsStopWhileTheStreamHasNoFocus() {
+        // The test runs the main looper; the SHIELD accessory service is not on this device.
+        org.robolectric.Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).declareComponentUnbindable(
+                new android.content.ComponentName("com.nvidia.blakepairing", "com.nvidia.blakepairing.AccessoryService"));
+        ControllerInputReleaseTest.MenuGame activity = Robolectric.buildActivity(ControllerInputReleaseTest.MenuGame.class).get();
+        SensorManager device = (SensorManager) activity.getSystemService(Context.SENSOR_SERVICE);
+        ShadowSensorManager shadowDevice = Shadow.extract(device);
+        shadowDevice.addSensor(ShadowSensor.newInstance(Sensor.TYPE_GYROSCOPE));
+        shadowDevice.addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER));
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        prefs.gamepadMotionSensorsFallbackToDevice = true;
+        ControllerHandler handler = new ControllerHandler(activity, new RecordingConnection(), null, prefs);
+        ControllerHandler.InputDeviceContext context = ReflectionHelpers.getField(handler, "defaultContext");
+        try {
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            context.gyroReportRateHz = 100;
+            context.accelReportRateHz = 100;
+            Map<Integer, ControllerHandler.InputDeviceContext> contexts =
+                    ReflectionHelpers.getField(handler, "inputDeviceContexts");
+            contexts.put(7, context);
+            handler.fallBackToDeviceSensors(context);
+            assertTrue(shadowDevice.hasListener(context.gyroListener));
+            assertTrue(shadowDevice.hasListener(context.accelListener));
+
+            android.hardware.SensorEventListener gyro = context.gyroListener;
+            android.hardware.SensorEventListener accel = context.accelListener;
+            handler.setInputEnabled(false);
+            assertFalse(shadowDevice.hasListener(gyro));
+            assertFalse(shadowDevice.hasListener(accel));
+            assertNull(context.gyroListener);
+            assertNull(context.accelListener);
+
+            // Focus back: registered again once the input device settled.
+            handler.setInputEnabled(true);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(context.gyroListener);
+            assertNotNull(context.accelListener);
+            assertTrue(shadowDevice.hasListener(context.gyroListener));
+            assertTrue(shadowDevice.hasListener(context.accelListener));
+
+            // Picture-in-picture while unfocused: focus coming back leaves the sensors off.
+            handler.setInputEnabled(false);
+            handler.disableSensors();
+            handler.setInputEnabled(true);
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertNull(context.gyroListener);
+            assertNull(context.accelListener);
+        } finally {
+            handler.destroy();
+        }
+    }
+
+    // Rumble a game left running stops while the stream has no focus, and the host's latest level plays
+    // again when focus returns; a level sent meanwhile is kept, not played.
+    @Test
+    public void rumbleStopsWhileTheStreamHasNoFocus() {
+        ControllerInputReleaseTest.MenuGame activity = Robolectric.buildActivity(ControllerInputReleaseTest.MenuGame.class).get();
+        android.os.Vibrator vibrator = (android.os.Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        // The on-screen controls' rumble plays on the phone's own vibrator.
+        prefs.onscreenController = true;
+        prefs.vibrateOsc = true;
+        ControllerHandler handler = new ControllerHandler(activity, new RecordingConnection(), null, prefs);
+        android.os.Handler background = ReflectionHelpers.getField(handler, "backgroundThreadHandler");
+        try {
+            handler.handleRumble((short) 0, (short) 0x8000, (short) 0x8000);
+            assertTrue(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
+
+            handler.setInputEnabled(false);
+            org.robolectric.Shadows.shadowOf(background.getLooper()).idle();
+            assertFalse(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
+            handler.handleRumble((short) 0, (short) 0x4000, (short) 0x4000);
+            assertFalse(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
+
+            handler.setInputEnabled(true);
+            org.robolectric.Shadows.shadowOf(background.getLooper()).idle();
+            assertTrue(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
+            // A stop sent while unfocused leaves it still when focus returns.
+            handler.setInputEnabled(false);
+            org.robolectric.Shadows.shadowOf(background.getLooper()).idle();
+            handler.handleRumble((short) 0, (short) 0, (short) 0);
+            handler.setInputEnabled(true);
+            org.robolectric.Shadows.shadowOf(background.getLooper()).idle();
+            assertFalse(org.robolectric.Shadows.shadowOf(vibrator).isVibrating());
+        } finally {
+            handler.destroy();
         }
     }
 

@@ -1,23 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Controller and keyboard options -->
-    <string name="title_checkbox_disable_rumble">진동 끄기</string>
-    <string name="summary_checkbox_disable_rumble">게임이 요청하는 모든 진동을 멈춥니다: 컨트롤러 및 트리거 진동, USB DualSense 햅틱, 컨트롤러 대신 이 기기가 진동하는 기능.</string>
-    <string name="title_checkbox_mouse_emulation_fixed_step">고정 단계로 마우스 이동</string>
-    <string name="summary_checkbox_mouse_emulation_fixed_step">컨트롤러 마우스 모드에서 X를 누른 채 스틱을 움직이면 포인터가 한 번에 정해진 픽셀 수만큼 움직입니다. Y를 누르면 단계가 두 배가 되며, 1부터 128픽셀까지 늘어난 뒤 다시 1로 돌아갑니다.</string>
+    <string name="title_checkbox_mouse_emulation_fixed_step">단계별 컨트롤러 마우스</string>
+    <string name="summary_checkbox_mouse_emulation_fixed_step">컨트롤러 마우스 모드에서 X를 길게 누르면 작은 UI를 맞추기 쉽도록 커서가 고정 픽셀 단위로 이동합니다. Y를 눌러 단계 크기(1-128 px)를 전환합니다.</string>
     <string name="stream_mouse_step">마우스 단계: %1$d px</string>
     <string name="title_checkbox_capture_system_keys">시스템 키 보내기</string>
-    <string name="summary_checkbox_capture_system_keys">입력을 캡처하는 동안 Esc, Alt+Tab, Windows 키 등을 PC로 보냅니다. 많은 Android용 키보드에서 Esc 자리에 있는 뒤로 키도 Esc로 보냅니다. Android는 Android 16 QPR2(2025년 12월) 이상과 여러 Samsung 기기에서만 Alt+Tab과 Windows 키를 앱에 넘기며, 그 외에는 직접 처리합니다. 홈, 전원, 볼륨 키는 항상 Android가 처리합니다. 스트림 메뉴는 전용 단축키나 Android 뒤로 제스처 또는 버튼으로 엽니다. 다음 스트림부터 적용됩니다.</string>
     <string name="title_checkbox_back_as_meta">키보드 뒤로 키로 Windows 키 보내기</string>
-    <string name="summary_checkbox_back_as_meta">실물 키보드의 뒤로 키가 Windows 키(Mac에서는 Command)를 보냅니다. 스트림 메뉴는 전용 단축키, Android 뒤로 제스처나 버튼, 컨트롤러 버튼 조합으로 엽니다.</string>
-    <string name="title_checkbox_right_alt_as_meta">오른쪽 Alt를 Command로 사용</string>
-    <string name="summary_checkbox_right_alt_as_meta">오른쪽 Alt가 Windows 키를 보내며, Mac은 이를 Command로 사용하므로 오른쪽 Alt+C로 복사할 수 있습니다. 왼쪽 Alt는 그대로입니다. AltGr로 문자를 입력한다면 꺼 두세요.</string>
-    <string name="title_checkbox_keyboard_follows_text_fields">텍스트 필드에 맞춰 키보드 표시</string>
-    <string name="summary_checkbox_keyboard_follows_text_fields">스트림의 텍스트 필드에 포커스가 가면 그 필드에 맞는 화면 키보드가 열립니다. 숫자 필드에는 숫자, 비밀번호에는 추천 단어 없음. 필드에서 포커스가 벗어나면 다시 닫힙니다. 물리 키보드가 연결되어 있으면 그 키보드로 계속 입력합니다.</string>
+    <string name="summary_checkbox_back_as_meta">물리 키보드의 Back 키를 Esc 대신 Windows 키로 매핑합니다. Android 뒤로 제스처와 제어 센터 단축키는 그대로 작동합니다.</string>
+    <string name="title_checkbox_right_alt_as_meta">오른쪽 Alt를 Windows 키로 사용</string>
+    <string name="summary_checkbox_right_alt_as_meta">오른쪽 Alt를 Windows/Command 키로 매핑합니다. 특수 문자 입력에 AltGr이 필요하면 꺼 두세요.</string>
+    <string name="title_checkbox_keyboard_follows_text_fields">텍스트 입력란에서 키보드 자동 열기</string>
+    <string name="summary_checkbox_keyboard_follows_text_fields">PC에서 텍스트 입력란에 포커스가 맞춰지면 화면 키보드를 자동으로 열고, 끝나면 닫습니다. PC 지원이 필요합니다.</string>
 
     <!-- Controller test page -->
     <string name="controller_test_title">컨트롤러 테스트</string>
-    <string name="controller_test_summary">버튼, 스틱, 트리거, 진동, 조명, 모션 확인</string>
+    <string name="controller_test_summary">버튼 입력, 스틱 움직임, 트리거, 진동, 조명, 모션 센서를 실시간으로 테스트합니다.</string>
     <string name="controller_test_open">컨트롤러 테스트하기</string>
     <string name="controller_test_hint">버튼을 누르고 스틱을 움직여 보세요. 방향 패드와 A로도 이 페이지를 이동할 수 있습니다. 나가려면 B 또는 Back을 1초간 누르세요.</string>
     <string name="controller_test_waiting">컨트롤러를 연결하고 아무 버튼이나 누르세요.</string>
@@ -55,6 +52,8 @@
 
     <!-- USB Switch Pro driver -->
     <string name="title_usb_switch_pro">USB Switch Pro 드라이버</string>
-    <string name="summary_usb_switch_pro">유선으로 연결한 Nintendo Switch Pro Controller를 직접 읽어 모션, 진동, Home, Capture를 사용합니다.</string>
+    <string name="summary_usb_switch_pro">유선 Switch Pro의 자이로, 진동, Home, 캡처 버튼에 Nightjar USB 드라이버를 사용합니다. 블루투스는 기본 Android 입력을 사용합니다.</string>
     <string name="usb_switch_pro_denied">USB 접근 권한이 없어 Switch Pro Controller는 Android 입력을 사용합니다.\n다시 시도하려면 케이블을 다시 연결하세요.</string>
+    <string name="title_seekbar_mouse_emulation_sensitivity">컨트롤러 마우스 감도</string>
+    <string name="summary_seekbar_mouse_emulation_sensitivity">컨트롤러 마우스 모드의 커서 속도입니다. 낮추면 세밀한 조준이 쉬워집니다.</string>
 </resources>

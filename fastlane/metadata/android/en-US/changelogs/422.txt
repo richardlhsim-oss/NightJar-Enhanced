@@ -1,0 +1,4 @@
+• Fixed the floating debug stats overlay overflowing past its background box on phones.
+• Fixed importing Qualcomm GPU driver ZIPs (e.g. v886.6) whose meta.json has an empty driverVersion.
+• Fixed dismissing a direct stream dialog breaking remote desktop touch input.
+• Improved Android 15 / OriginOS 120 Hz retention on PyroWave by re-voting surface frame rate after Vulkan setup and using Choreographer for refresh-drop recovery.

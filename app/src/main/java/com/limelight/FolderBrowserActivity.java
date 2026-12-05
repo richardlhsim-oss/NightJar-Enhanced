@@ -4,23 +4,17 @@ import android.app.Application;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.ContentResolver;
-import android.content.ContentValues;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.provider.DocumentsContract;
-import android.provider.MediaStore;
-import android.provider.OpenableColumns;
 import android.text.format.DateUtils;
 import android.text.format.Formatter;
 import android.view.Gravity;
-import android.webkit.MimeTypeMap;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -53,15 +47,15 @@ import com.limelight.utils.UiHelper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayDeque;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
  * The folders a PC shares with this device: browses them, downloads a file to Downloads (MediaStore from Android
  * 10, the system's save dialog before) and uploads one picked in the system's file picker. One transfer at a time,
- * as the host allows; every failure stays on screen until the next action.
+ * as the host allows; more wait their turn in the order asked. Every failure stays on screen until the next action.
  */
 public final class FolderBrowserActivity extends NightjarActivity {
     public static final String EXTRA_PC_UUID = "folder_browser_pc_uuid";
@@ -70,8 +64,11 @@ public final class FolderBrowserActivity extends NightjarActivity {
     private static final int SAVE = 2;
     private static final String STATE_SAVE_FOLDER = "folder_browser_save_folder";
     private static final String STATE_SAVE_FILE = "folder_browser_save_file";
+    private static final String STATE_SAVE_SIZE = "folder_browser_save_size";
     /** The file the save dialog is open for; kept in the instance state, as the app may die while it is open. */
     private String saveFolder, saveFile;
+    /** Its listed size, -1 when not known. */
+    private long saveSize = -1;
     private LinearLayout content;
     private TextView transferText;
     private LinearProgressIndicator transferBar;
@@ -92,6 +89,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
         if (state != null) {
             saveFolder = state.getString(STATE_SAVE_FOLDER);
             saveFile = state.getString(STATE_SAVE_FILE);
+            saveSize = state.getLong(STATE_SAVE_SIZE, -1);
         }
         FrameLayout page = TopAppBar.setUpPage(this, R.string.folders_title, this::navigateBack);
         content = new LinearLayout(this);
@@ -130,9 +128,12 @@ public final class FolderBrowserActivity extends NightjarActivity {
     }
 
     private void refresh() {
+        android.view.View focused = getCurrentFocus();
+        Object focusTag = focused != null && isDescendant(content, focused) ? focused.getTag() : null;
         content.removeAllViews();
         String pc = getIntent().getStringExtra(EXTRA_PC_NAME);
-        boolean busy = work.loading || work.transfer != null;
+        // A transfer keeps its own folder and file, so the page stays usable while one runs or waits.
+        boolean busy = work.loading;
         transferText = null;
         transferBar = null;
         text(R.style.TextAppearance_Nightjar_Body, work.folder == null
@@ -144,7 +145,10 @@ public final class FolderBrowserActivity extends NightjarActivity {
             transferBar.setMax(1000);
             content.addView(transferBar);
             showProgress(work.transfer);
-            button(R.attr.nightjarButtonTonalStyle, getString(android.R.string.cancel), true, 0, work::cancelTransfer);
+            if (!work.waiting.isEmpty()) {
+                text(R.style.TextAppearance_Nightjar_Supporting, getString(R.string.folders_waiting, work.waiting.size()));
+            }
+            button(R.attr.nightjarButtonTonalStyle, getString(android.R.string.cancel), true, 0, "cancel", work::cancelTransfer);
         } else if (work.loading) {
             text(R.style.TextAppearance_Nightjar_Supporting, getString(R.string.folders_loading));
             LinearProgressIndicator bar = new LinearProgressIndicator(this);
@@ -155,7 +159,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
             TextView error = text(R.style.TextAppearance_Nightjar_Body, work.error);
             error.setTextColor(MaterialColors.getColor(error, androidx.appcompat.R.attr.colorError));
             if (work.canRetry && !busy) {
-                button(R.attr.nightjarButtonTonalStyle, getString(R.string.folders_retry), true, 0, work::reload);
+                button(R.attr.nightjarButtonTonalStyle, getString(R.string.folders_retry), true, 0, "retry", work::reload);
             }
         }
         if (work.message != null) {
@@ -169,15 +173,15 @@ public final class FolderBrowserActivity extends NightjarActivity {
                 for (SharedFolders.Folder folder : work.folders) {
                     button(R.attr.nightjarButtonTextStyle, folder.name + "\n" + getString(folder.writable
                                     ? R.string.folders_read_write : R.string.folders_read_only), !busy,
-                            R.drawable.ic_folder, () -> work.open(folder, ""));
+                            R.drawable.ic_folder, "folder:" + folder.id, () -> work.open(folder, ""));
                 }
             }
         } else {
             button(R.attr.nightjarButtonTonalStyle, getString(work.path.isEmpty() ? R.string.folders_all
-                    : R.string.folders_up), !busy, 0, work::up);
+                    : R.string.folders_up), !busy, 0, "up", work::up);
             if (work.folder.writable && work.listing != null) {
                 button(com.google.android.material.R.attr.materialButtonStyle, getString(R.string.folders_upload), !busy,
-                        R.drawable.ic_upload, () -> choose(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        R.drawable.ic_upload, "upload", () -> choose(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), UPLOAD));
             }
             if (work.listing != null && work.listing.entries.isEmpty()) {
@@ -189,7 +193,18 @@ public final class FolderBrowserActivity extends NightjarActivity {
                 }
             }
         }
+        android.view.View restore = focusTag != null ? content.findViewWithTag(focusTag) : null;
+        if (restore != null && restore.isEnabled() && restore.requestFocus()) {
+            return;
+        }
         com.limelight.ui.SubPageFocus.apply(this, findViewById(R.id.page_content));
+    }
+
+    private static boolean isDescendant(android.view.View parent, android.view.View view) {
+        for (android.view.ViewParent p = view.getParent(); p != null; p = p.getParent()) {
+            if (p == parent) return true;
+        }
+        return false;
     }
 
     private void showProgress(Transfer run) {
@@ -207,16 +222,17 @@ public final class FolderBrowserActivity extends NightjarActivity {
         switch (entry.kind) {
             case DIR:
                 button(R.attr.nightjarButtonTextStyle, entry.name + (modified.isEmpty() ? "" : "\n" + modified), !busy,
-                        R.drawable.ic_folder, () -> work.open(work.folder, SharedFolders.childPath(work.path, entry.name)));
+                        R.drawable.ic_folder, "dir:" + entry.name, () -> work.open(work.folder, SharedFolders.childPath(work.path, entry.name)));
                 break;
             case FILE:
                 String size = Formatter.formatShortFileSize(this, entry.size);
                 button(R.attr.nightjarButtonTextStyle, entry.name + "\n" + (modified.isEmpty() ? size : size + " · " + modified),
-                        !busy, R.drawable.ic_download, () -> download(entry));
+                        !busy && !work.queued(work.folder.id, SharedFolders.childPath(work.path, entry.name)),
+                        R.drawable.ic_download, "file:" + entry.name, () -> download(entry));
                 break;
             default:
                 button(R.attr.nightjarButtonTextStyle, entry.name + "\n" + getString(R.string.folders_unsupported_entry),
-                        false, R.drawable.ic_file, () -> { });
+                        false, R.drawable.ic_file, "other:" + entry.name, () -> { });
                 break;
         }
     }
@@ -224,12 +240,13 @@ public final class FolderBrowserActivity extends NightjarActivity {
     private void download(SharedFolders.Entry entry) {
         String path = SharedFolders.childPath(work.path, entry.name);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            work.download(work.folder.id, path, null);
+            work.download(work.folder.id, path, entry.size, null);
             return;
         }
         // Before Android 10 an app writes to Downloads only with storage permission: the user picks the file instead.
         saveFolder = work.folder.id;
         saveFile = path;
+        saveSize = entry.size;
         choose(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(mimeType(entry.name)).putExtra(Intent.EXTRA_TITLE, entry.name), SAVE);
     }
@@ -242,11 +259,12 @@ public final class FolderBrowserActivity extends NightjarActivity {
         return view;
     }
 
-    private MaterialButton button(int styleAttr, String text, boolean enabled, int icon, Runnable action) {
+    private MaterialButton button(int styleAttr, String text, boolean enabled, int icon, Object tag, Runnable action) {
         MaterialButton button = new MaterialButton(this, null, styleAttr);
         button.setText(text);
         button.setAllCaps(false);
         button.setEnabled(enabled);
+        button.setTag(tag);
         if (icon != 0) {
             button.setIconResource(icon);
         }
@@ -271,16 +289,19 @@ public final class FolderBrowserActivity extends NightjarActivity {
         super.onSaveInstanceState(state);
         state.putString(STATE_SAVE_FOLDER, saveFolder);
         state.putString(STATE_SAVE_FILE, saveFile);
+        state.putLong(STATE_SAVE_SIZE, saveSize);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         String folderId = saveFolder, file = saveFile;
+        long size = saveSize;
         saveFolder = saveFile = null;
+        saveSize = -1;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         if (request == UPLOAD) work.upload(data.getData());
         else if (request == SAVE && (folderId == null || file == null)) work.dropPicked(data.getData(), getString(R.string.folders_save_lost));
-        else if (request == SAVE) work.download(folderId, file, data.getData());
+        else if (request == SAVE) work.download(folderId, file, size, data.getData());
     }
 
     @Override protected void onDestroy() {
@@ -289,29 +310,13 @@ public final class FolderBrowserActivity extends NightjarActivity {
     }
 
     static String mimeType(String name) {
-        int dot = name.lastIndexOf('.');
-        String type = dot < 0 ? null : MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
-        return type == null ? "application/octet-stream" : type;
+        return FolderTransferIo.mimeType(name);
     }
 
     /** What to tell the user about a refusal; {@code upload} tells a missing write grant from a missing grant. */
     @StringRes
     static int refusalMessage(SharedFolders.Refusal refusal, boolean upload) {
-        switch (refusal) {
-            case FORBIDDEN: return upload ? R.string.folders_upload_forbidden : R.string.folders_forbidden;
-            case FOLDERS_DISABLED: return R.string.folders_disabled;
-            case FOLDER_UNREADABLE: return R.string.folders_unreadable;
-            case NOT_FOUND: return R.string.folders_not_found;
-            case INVALID_NAME: return R.string.folders_invalid_name;
-            case INCOMPLETE_UPLOAD:
-            case LENGTH_REQUIRED: return R.string.folders_incomplete;
-            case TOO_LARGE: return R.string.folders_too_large;
-            case INSUFFICIENT_STORAGE: return R.string.folders_storage_full;
-            case NO_CONSOLE_USER: return R.string.folders_no_console_user;
-            case TRANSFER_BUSY: return R.string.folders_busy;
-            default: throw new IllegalArgumentException(refusal.name());
-        }
+        return FolderTransferIo.refusalMessage(refusal, upload);
     }
 
     /** A transfer in progress. */
@@ -322,6 +327,12 @@ public final class FolderBrowserActivity extends NightjarActivity {
         final TransferCancel cancel = new TransferCancel();
         volatile long done, total;
         private long shownAt;
+        /** What it does on the transfer thread, with the folder and file it was asked for; set before it is queued. */
+        Runnable job;
+        /** The folder and file of a download into Downloads, so it is not queued twice; null otherwise. */
+        String key;
+        /** The document picked for a download (before Android 10): deleted when the transfer is dropped unstarted. */
+        Uri picked;
 
         Transfer(boolean upload, String name, long total) {
             this.upload = upload;
@@ -346,7 +357,10 @@ public final class FolderBrowserActivity extends NightjarActivity {
         private final ExecutorService executor = Executors.newSingleThreadExecutor();
         private final ExecutorService transfers = Executors.newSingleThreadExecutor();
         private final Handler main = new Handler(Looper.getMainLooper());
-        private ComputerDetails computer;
+        /** The page was left: a transfer that ends now starts nothing, the executors are shut down. */
+        private boolean cleared;
+        /** The PC; tests set it. */
+        ComputerDetails computer;
         private String uniqueId;
         private int generation;
         List<SharedFolders.Folder> folders;
@@ -356,22 +370,27 @@ public final class FolderBrowserActivity extends NightjarActivity {
         boolean loading, canRetry;
         String error, message;
         Transfer transfer;
+        /** Transfers asked for while one runs, in the order asked; each starts when the one before it ends. */
+        final ArrayDeque<Transfer> waiting = new ArrayDeque<>();
         Connector connector = this::connect;
         /** A save picked before the PC was known again, as after the app died with the save dialog open. */
         private String deferredFolder, deferredFile;
+        private long deferredSize = -1;
         private Uri deferredTarget;
 
         public FolderWork(Application application) { super(application); }
 
         void start(ComputerDetails computer, String uniqueId) {
-            if (this.computer != null) return;
             this.computer = computer;
             this.uniqueId = uniqueId;
+            if (folders != null || folder != null || loading) {
+                return;
+            }
             reload();
             if (deferredTarget != null) {
                 Uri target = deferredTarget;
                 deferredTarget = null;
-                download(deferredFolder, deferredFile, target);
+                download(deferredFolder, deferredFile, deferredSize, target);
             }
         }
 
@@ -452,8 +471,8 @@ public final class FolderBrowserActivity extends NightjarActivity {
 
         /** One level up, or false at the folder list. */
         boolean up() {
-            if (transfer != null) return true;
-            if (folder == null) return false;
+            // Leaving the page would cancel the transfers: back stays on the folder list while any runs or waits.
+            if (folder == null) return transfer != null;
             if (path.isEmpty()) {
                 folder = null;
                 listing = null;
@@ -475,62 +494,78 @@ public final class FolderBrowserActivity extends NightjarActivity {
          * save dialog. A picked document that gets no download is deleted, never left empty without a word.
          */
         void download(String folderId, String file, Uri target) {
+            download(folderId, file, -1, target);
+        }
+
+        /** {@code listed} is the size the directory listed, -1 when not known: the download stops there. */
+        void download(String folderId, String file, long listed, Uri target) {
             if (computer == null && target != null) {
                 // The app came back from the save dialog after it died: the PC is known again in start().
                 deferredFolder = folderId;
                 deferredFile = file;
+                deferredSize = listed;
                 deferredTarget = target;
                 return;
             }
             if (computer == null) return;
-            if (transfer != null) {
-                if (target != null) dropPicked(target, text(R.string.folders_busy));
-                return;
-            }
+            // A picked document is a file of its own; into Downloads, the same file is asked for once.
+            if (target == null && queued(folderId, file)) return;
             String name = SharedFolders.fileName(file);
-            Transfer run = begin(new Transfer(false, name, -1));
+            Transfer run = new Transfer(false, name, -1);
+            if (target == null) run.key = key(folderId, file);
+            run.picked = target;
             ContentResolver resolver = getApplication().getContentResolver();
-            transfers.execute(() -> {
+            run.job = () -> {
                 Uri uri = target;
                 try {
-                    if (uri == null) uri = pendingDownload(resolver, name);
-                    try (OutputStream out = local(openOutput(resolver, uri), name)) {
-                        new SharedFolders(connector.http()).download(folderId, file, out,
+                    if (uri == null) uri = FolderTransferIo.pendingDownload(resolver, name);
+                    try (OutputStream out = FolderTransferIo.local(FolderTransferIo.openOutput(resolver, uri), name)) {
+                        new SharedFolders(connector.http()).download(folderId, file, listed, out,
                                 (bytes, total) -> progress(run, bytes, total), run.cancel);
                     }
-                    if (target == null) publish(resolver, uri);
+                    if (target == null) FolderTransferIo.publish(resolver, uri);
                     // Downloads may have stored it under another name, as "a (1).txt" next to an "a.txt".
-                    String stored = displayName(resolver, uri, name);
+                    String stored = FolderTransferIo.displayName(resolver, uri, name);
                     end(run, null, text(target == null ? R.string.folders_downloaded : R.string.folders_saved, stored),
                             false, null);
                 } catch (IOException | RuntimeException e) {
                     end(run, e, null, false, uri == null ? null : discard(resolver, uri, target != null));
                 }
-            });
+            };
+            enqueue(run);
         }
+
+        /** Whether a download of {@code file} of the folder {@code folderId} into Downloads runs or waits. */
+        boolean queued(String folderId, String file) {
+            String key = key(folderId, file);
+            if (transfer != null && key.equals(transfer.key)) return true;
+            for (Transfer run : waiting) {
+                if (key.equals(run.key)) return true;
+            }
+            return false;
+        }
+
+        private static String key(String folderId, String file) { return folderId + "\n" + file; }
 
         /** Uploads the picked document into the directory being shown. */
         void upload(Uri source) {
-            if (transfer != null || folder == null || !folder.writable) return;
+            if (folder == null || !folder.writable) return;
             ContentResolver resolver = getApplication().getContentResolver();
             SharedFolders.Folder into = folder;
             String dir = path;
             String shown = source.getLastPathSegment();
-            Transfer run = begin(new Transfer(true, shown == null ? "" : shown, -1));
-            transfers.execute(() -> {
+            Transfer run = new Transfer(true, shown == null ? "" : shown, -1);
+            run.job = () -> {
                 // The provider answers on its own time: asked here, not on the main thread.
-                String name = null;
-                long size = -1;
-                try (Cursor cursor = resolver.query(source, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
-                        null, null, null)) {
-                    if (cursor != null && cursor.moveToFirst()) {
-                        name = cursor.isNull(0) ? null : cursor.getString(0);
-                        size = cursor.isNull(1) ? -1 : cursor.getLong(1);
-                    }
-                } catch (RuntimeException e) {
-                    end(run, new SharedFolders.LocalFileException(new IOException(e.getMessage(), e)), null, false, null);
+                FolderTransferIo.UploadMeta meta;
+                try {
+                    meta = FolderTransferIo.queryUpload(resolver, source);
+                } catch (SharedFolders.LocalFileException e) {
+                    end(run, e, null, false, null);
                     return;
                 }
+                String name = meta.name;
+                long size = meta.size;
                 if (name == null || name.isEmpty() || name.contains("/") || SharedFolders.hasPartSuffix(name)) {
                     end(run, text(R.string.folders_invalid_name));
                     return;
@@ -541,87 +576,56 @@ public final class FolderBrowserActivity extends NightjarActivity {
                 }
                 run.name = name;
                 run.total = size;
-                try (InputStream in = local(openInput(resolver, source), name)) {
+                try (InputStream in = FolderTransferIo.local(FolderTransferIo.openInput(resolver, source), name)) {
                     String stored = new SharedFolders(connector.http()).upload(into.id, SharedFolders.childPath(dir, name),
                             in, size, (bytes, total) -> progress(run, bytes, total), run.cancel);
                     end(run, null, text(R.string.folders_uploaded, stored), true, null);
                 } catch (IOException | RuntimeException e) {
                     end(run, e, null, false, null);
                 }
-            });
-        }
-
-        /** Opening a document fails on this device, not on the network. */
-        private static OutputStream openOutput(ContentResolver resolver, Uri uri) throws SharedFolders.LocalFileException {
-            try {
-                return resolver.openOutputStream(uri, "wt");
-            } catch (IOException e) {
-                throw new SharedFolders.LocalFileException(e);
-            }
-        }
-
-        private static InputStream openInput(ContentResolver resolver, Uri uri) throws SharedFolders.LocalFileException {
-            try {
-                return resolver.openInputStream(uri);
-            } catch (IOException e) {
-                throw new SharedFolders.LocalFileException(e);
-            }
-        }
-
-        /** {@code out}, whose flush and close failures are this device's, not the network's. */
-        private static OutputStream local(OutputStream out, String name) throws SharedFolders.LocalFileException {
-            if (out == null) throw new SharedFolders.LocalFileException(new IOException("Cannot open " + name));
-            return new java.io.FilterOutputStream(out) {
-                @Override public void write(byte[] bytes, int offset, int length) throws IOException {
-                    out.write(bytes, offset, length);
-                }
-                @Override public void close() throws IOException {
-                    try {
-                        super.close();
-                    } catch (SharedFolders.LocalFileException e) {
-                        throw e;
-                    } catch (IOException e) {
-                        throw new SharedFolders.LocalFileException(e);
-                    }
-                }
             };
+            enqueue(run);
         }
 
-        /** {@code in}, whose close failure is this device's, not the network's. */
-        private static InputStream local(InputStream in, String name) throws SharedFolders.LocalFileException {
-            if (in == null) throw new SharedFolders.LocalFileException(new IOException("Cannot open " + name));
-            return new java.io.FilterInputStream(in) {
-                @Override public void close() throws IOException {
-                    try {
-                        super.close();
-                    } catch (IOException e) {
-                        throw new SharedFolders.LocalFileException(e);
-                    }
-                }
-            };
-        }
-
-        /** The name the provider shows for {@code uri}, or {@code name} when it gives none. */
-        private static String displayName(ContentResolver resolver, Uri uri, String name) {
-            try (Cursor cursor = resolver.query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0) && !cursor.getString(0).isEmpty()) {
-                    return cursor.getString(0);
-                }
-            } catch (RuntimeException e) {
-                LimeLog.warning("No display name for " + uri + ": " + e.getMessage());
-            }
-            return name;
-        }
-
+        /** Cancel ends the transfer that runs and drops those that wait: one press leaves nothing going. */
         void cancelTransfer() {
+            dropWaiting();
             if (transfer != null) transfer.cancel.cancel();
         }
 
-        private Transfer begin(Transfer run) {
-            transfer = run;
-            error = message = null;
+        /** Drops the waiting transfers; a document picked for one of them is deleted, never left empty. */
+        private void dropWaiting() {
+            java.util.List<Uri> picked = new java.util.ArrayList<>();
+            for (Transfer run : waiting) {
+                if (run.picked != null) picked.add(run.picked);
+            }
+            waiting.clear();
+            if (picked.isEmpty()) return;
+            ContentResolver resolver = getApplication().getContentResolver();
+            // Its own thread: the transfer thread is busy with the one that runs, or shut down with the page.
+            new Thread(() -> {
+                for (Uri document : picked) discard(resolver, document, true);
+            }, "Folder cleanup").start();
+        }
+
+        /** Starts {@code run}, or lets it wait behind the one running. */
+        private void enqueue(Transfer run) {
+            if (transfer != null) {
+                waiting.add(run);
+            } else {
+                transfer = run;
+                error = message = null;
+                transfers.execute(run.job);
+            }
             changed();
-            return run;
+        }
+
+        /** Starts the next waiting transfer once one ended; what the last one showed stays until the next action. */
+        private void next() {
+            Transfer run = waiting.poll();
+            if (run == null) return;
+            transfer = run;
+            transfers.execute(run.job);
         }
 
         private void progress(Transfer run, long done, long total) {
@@ -637,10 +641,11 @@ public final class FolderBrowserActivity extends NightjarActivity {
         /** Ends {@code run} with {@code error}, a refusal found on this side before anything was sent. */
         private void end(Transfer run, String error) {
             main.post(() -> {
-                if (transfer != run) return;
+                if (cleared || transfer != run) return;
                 transfer = null;
                 this.error = error;
                 canRetry = false;
+                next();
                 changed();
             });
         }
@@ -648,7 +653,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
         /** Ends {@code run}; {@code left} names a partial file a failure could not delete. */
         private void end(Transfer run, Exception failure, String done, boolean reload, String left) {
             main.post(() -> {
-                if (transfer != run) return;
+                if (cleared || transfer != run) return;
                 transfer = null;
                 if (failure != null) {
                     failed(failure, run.upload);
@@ -658,64 +663,25 @@ public final class FolderBrowserActivity extends NightjarActivity {
                     message = done;
                 }
                 if (reload && folder != null) {
-                    String shown = message;
+                    // An earlier transfer's failure stays shown as well.
+                    String shown = message, kept = error;
                     open(folder, path);
                     message = shown;
+                    error = kept;
                 }
+                next();
                 changed();
             });
         }
 
-        /** A new row in Downloads, hidden from other apps until {@link #publish}. */
-        private static Uri pendingDownload(ContentResolver resolver, String name) throws IOException {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) throw new IllegalStateException("Downloads needs Android 10");
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType(name));
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) throw new SharedFolders.LocalFileException(new IOException("Downloads did not take " + name));
-            return uri;
-        }
-
-        private static void publish(ContentResolver resolver, Uri uri) throws IOException {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) throw new IllegalStateException("Downloads needs Android 10");
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
-            if (resolver.update(uri, values, null, null) != 1) throw new SharedFolders.LocalFileException(new IOException("Downloads did not publish " + uri));
-        }
-
-        /**
-         * Deletes what a failed download left: the pending Downloads row, or the document the user picked. Returns
-         * null once it is gone, or the name it stays under for the user to delete.
-         */
         static String discard(ContentResolver resolver, Uri uri, boolean document) {
-            try {
-                boolean gone = document ? DocumentsContract.deleteDocument(resolver, uri)
-                        : resolver.delete(uri, null, null) > 0;
-                if (gone) return null;
-                LimeLog.warning("Failed download not removed: " + uri);
-            } catch (Exception e) {
-                LimeLog.warning("Failed download not removed: " + uri + ": " + e.getMessage());
-            }
-            return displayName(resolver, uri, uri.toString());
+            return FolderTransferIo.discard(resolver, uri, document);
         }
 
         private void failed(Exception e, boolean upload) {
-            canRetry = !(e instanceof SharedFolders.RefusedException)
-                    || ((SharedFolders.RefusedException) e).refusal != SharedFolders.Refusal.FORBIDDEN;
-            if (e instanceof SharedFolders.CancelledException) {
-                error = text(R.string.folders_cancelled);
-            } else if (e instanceof SharedFolders.RefusedException) {
-                error = text(refusalMessage(((SharedFolders.RefusedException) e).refusal, upload));
-            } else if (e instanceof SharedFolders.InvalidPathException) {
-                error = text(R.string.folders_bad_path, String.valueOf(e.getMessage()));
-                canRetry = false;
-            } else if (e instanceof SharedFolders.LocalFileException || e instanceof SecurityException) {
-                error = text(R.string.folders_local_failed, String.valueOf(e.getMessage()));
-            } else {
-                error = text(R.string.folders_failed, String.valueOf(e.getMessage()));
-            }
+            FolderTransferIo.Failure failure = FolderTransferIo.describeFailure(getApplication(), e, upload);
+            error = failure.message;
+            canRetry = failure.canRetry;
         }
 
         private int begin() {
@@ -751,6 +717,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
         private void changed() { changed.setValue(changed.getValue() + 1); }
 
         @Override protected void onCleared() {
+            cleared = true;
             cancelTransfer();
             executor.shutdownNow();
             transfers.shutdownNow();

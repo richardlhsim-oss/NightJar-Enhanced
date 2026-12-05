@@ -61,20 +61,45 @@ public final class StreamGlass {
         show(dialog, null);
     }
 
+    /**
+     * Has the system compose the stream on the GPU for {@code durationMs}, under a blurred pixel in the corner that nobody sees,
+     * then hand it back to the display hardware: what opening the stream menu does to the stream's colours. Some screens show
+     * a Vulkan HDR stream that returns from the background with SDR colours until that happens (nightjar#93). False when the
+     * system cannot blur now.
+     */
+    public static boolean recompose(Activity owner, long durationMs) {
+        return recompose(owner, durationMs, null);
+    }
+
+    /** {@link #recompose(Activity, long)}, telling {@code opened} the window it opened: for a test. */
+    static boolean recompose(Activity owner, long durationMs, java.util.function.Consumer<MenuBlurWindow> opened) {
+        if (owner.isFinishing() || owner.isDestroyed()) return false;
+        MenuBlurWindow blur;
+        try {
+            blur = MenuBlurWindow.flash(owner, durationMs);
+        } catch (RuntimeException e) {
+            // The stream's window is going: nothing to compose.
+            return false;
+        }
+        if (opened != null) opened.accept(blur);
+        return blur != null;
+    }
+
     /** {@link #show(Dialog)}, telling {@code opened} which blur window it opened, if any: for a test. */
     static void show(Dialog dialog, java.util.function.Consumer<MenuBlurWindow> opened) {
         Window window = dialog.getWindow();
         GlassPanelDrawable glass = window != null ? glassOf(window.getDecorView().getBackground()) : null;
         Activity owner = activityOf(dialog.getContext());
         MenuBlurWindow blur = null;
-        if (glass != null && owner != null && !dialog.isShowing()) {
-            int radius = Math.round(GlassSpec.menuWindow(dialog.getContext()).blur);
+        if (glass != null && owner != null && !owner.isFinishing() && !owner.isDestroyed() && !dialog.isShowing()) {
+            int radius = GlassSpec.menuWindowBlurPx(dialog.getContext());
             // Shown first, so it stands under the dialog: it blurs the stream, not the panel.
             blur = MenuBlurWindow.openIfAllowed(owner, radius, glass::setOverBlur);
             glass.setOverBlur(blur != null);
             if (blur != null) follow(window.getDecorView(), window.getDecorView().getBackground(), blur);
         }
         if (opened != null) opened.accept(blur);
+        if (owner != null && (owner.isFinishing() || owner.isDestroyed())) return;
         try {
             dialog.show();
         } catch (RuntimeException e) {
@@ -87,14 +112,21 @@ public final class StreamGlass {
     private static void follow(View decor, Drawable background, MenuBlurWindow blur) {
         int[] at = new int[2];
         Rect insets = new Rect();
-        View.OnLayoutChangeListener place = (view, l, t, r, b, ol, ot, or, ob) -> {
+        Runnable sync = () -> {
             decor.getLocationOnScreen(at);
             // The panel is the window less the background's insets; its bounds are set only when it draws.
             background.getPadding(insets);
             blur.cover(at[0] + insets.left, at[1] + insets.top,
                     decor.getWidth() - insets.left - insets.right, decor.getHeight() - insets.top - insets.bottom);
         };
+        View.OnLayoutChangeListener place = (view, l, t, r, b, ol, ot, or, ob) -> sync.run();
+        // A dialog window can move on screen (centering or system-bar hiding) without its (l,t,r,b) changing (#61).
+        android.view.ViewTreeObserver.OnPreDrawListener preDraw = () -> {
+            sync.run();
+            return true;
+        };
         decor.addOnLayoutChangeListener(place);
+        decor.getViewTreeObserver().addOnPreDrawListener(preDraw);
         decor.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View view) {
             }
@@ -102,6 +134,8 @@ public final class StreamGlass {
             @Override public void onViewDetachedFromWindow(View view) {
                 blur.close();
                 decor.removeOnLayoutChangeListener(place);
+                android.view.ViewTreeObserver observer = decor.getViewTreeObserver();
+                if (observer.isAlive()) observer.removeOnPreDrawListener(preDraw);
                 decor.removeOnAttachStateChangeListener(this);
             }
         });

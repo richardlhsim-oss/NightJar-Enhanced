@@ -40,6 +40,122 @@ public class RumblePolicyTest {
     }
 
     @Test
+    public void standardSingleMotorAmplitudeIsTheOldScaleThenMixAtEveryStrength() {
+        short[][] levels = {{(short) 0xFF00, 0}, {0, (short) 0xFFFF}, {(short) 0x8000, (short) 0x4000},
+                {(short) 0xFFFF, (short) 0xFFFF}, {(short) 0x0180, (short) 0x0100}, {(short) 0x1234, (short) 0xABCD}};
+        for (int strength = 1; strength <= 200; strength++) {
+            for (short[] l : levels) {
+                // The code before the feel: scale each motor, then 80% and 33% of their top bytes.
+                int low = (RumblePolicy.scaleMotor(l[0], strength) >> 8) & 0xFF;
+                int high = (RumblePolicy.scaleMotor(l[1], strength) >> 8) & 0xFF;
+                int old = Math.min(255, (int) ((low * 0.80) + (high * 0.33)));
+                assertEquals("strength " + strength, old,
+                        RumblePolicy.singleMotorAmplitude(l[0], l[1], RumblePolicy.Feel.STANDARD, strength));
+            }
+        }
+        assertEquals(204, RumblePolicy.singleMotorAmplitude((short) 0xFF00, (short) 0, RumblePolicy.Feel.STANDARD, 100));
+        assertEquals(0, RumblePolicy.singleMotorAmplitude((short) 0xFFFF, (short) 0xFFFF, RumblePolicy.Feel.STANDARD, 0));
+    }
+
+    @Test
+    public void strengthScalesBeforeTheFeelSoStrongsFloorSurvivesIt() {
+        // Half strength on a weak level: Strong lifts the scaled amplitude, it is not scaled away.
+        int standard = RumblePolicy.singleMotorAmplitude((short) 0x3000, (short) 0, RumblePolicy.Feel.STANDARD, 50);
+        int strong = RumblePolicy.singleMotorAmplitude((short) 0x3000, (short) 0, RumblePolicy.Feel.STRONG, 50);
+        assertTrue(standard > 0 && standard < 64);
+        assertTrue(strong >= 64);
+    }
+
+    // The same table is in nightjar_policy::rumble's tests (client/protocol/policy/src/rumble.rs).
+    @Test
+    public void feelCurvesMatchTheDesktopTable() {
+        int[][] table = {
+                {0, 0, 0}, {0, 1234, 1234}, {0, 65535, 65535},
+                {1, 0, 0}, {1, 1000, 0}, {1, 6554, 26191}, {1, 32768, 46640}, {1, 65535, 65535},
+                {2, 0, 0}, {2, 6554, 1244}, {2, 32768, 13902}, {2, 65535, 39321},
+        };
+        for (int[] row : table) {
+            RumblePolicy.Feel feel = RumblePolicy.Feel.values()[row[0]];
+            assertEquals(feel + " " + row[1], row[2], RumblePolicy.shapeMotor((short) row[1], feel) & 0xffff);
+        }
+    }
+
+    @Test
+    public void feelsKeepZeroSilentAndStayMonotonic() {
+        for (RumblePolicy.Feel feel : RumblePolicy.Feel.values()) {
+            assertEquals(0, RumblePolicy.shapeMotor((short) 0, feel));
+            assertEquals(0, RumblePolicy.shapeAmplitude(0, feel));
+            int last = 0;
+            for (int level = 0; level <= 65535; level += 257) {
+                int out = RumblePolicy.shapeMotor((short) level, feel) & 0xffff;
+                assertTrue(feel + " falls at " + level, out >= last);
+                last = out;
+            }
+        }
+        // Standard changes nothing, in either width.
+        for (int amplitude = 0; amplitude <= 255; amplitude++) {
+            assertEquals(amplitude, RumblePolicy.shapeAmplitude(amplitude, RumblePolicy.Feel.STANDARD));
+        }
+    }
+
+    @Test
+    public void strongLiftsWeakAmplitudeAboveAMotorStartAndSubtleCapsIt() {
+        assertTrue(RumblePolicy.shapeAmplitude(20, RumblePolicy.Feel.STRONG) >= 64);
+        assertEquals(255, RumblePolicy.shapeAmplitude(255, RumblePolicy.Feel.STRONG));
+        assertEquals(255, RumblePolicy.shapeAmplitude(256, RumblePolicy.Feel.STRONG));
+        assertEquals(255, RumblePolicy.shapeAmplitude(300, RumblePolicy.Feel.STRONG));
+        assertEquals(0, RumblePolicy.shapeAmplitude(-10, RumblePolicy.Feel.STANDARD));
+        assertTrue(RumblePolicy.shapeAmplitude(255, RumblePolicy.Feel.SUBTLE) <= 153);
+    }
+
+    @Test
+    public void rumbleSetPausedZerosOutBufferOnInvalidOrDestroyedHandle() {
+        int[] out = new int[81];
+        out[0] = 1;
+        assertEquals(0, com.limelight.nvstream.jni.NightjarInputJni.rumbleSetPaused(0L, true, false, out));
+        assertEquals(0, out[0]);
+
+        long handle = com.limelight.nvstream.jni.NightjarInputJni.rumbleStateCreate(true, 0, (short) 0);
+        com.limelight.nvstream.jni.NightjarInputJni.rumbleStateDestroy(handle);
+        out[0] = 2;
+        assertEquals(0, com.limelight.nvstream.jni.NightjarInputJni.rumbleSetPaused(handle, true, false, out));
+        assertEquals(0, out[0]);
+    }
+
+    @Test
+    public void feelKeysReadBackAndUnknownIsStandard() {
+        for (RumblePolicy.Feel feel : RumblePolicy.Feel.values()) {
+            assertSame(feel, RumblePolicy.Feel.fromKey(feel.key));
+        }
+        assertSame(RumblePolicy.Feel.STANDARD, RumblePolicy.Feel.fromKey(null));
+        assertSame(RumblePolicy.Feel.STANDARD, RumblePolicy.Feel.fromKey("loud"));
+    }
+
+    @Test
+    public void aVibratorWithoutAmplitudeControlGetsADutyCycleFromTheLevel() {
+        long[] half = RumblePolicy.pwmTimings(128, RumblePolicy.Feel.STANDARD);
+        assertEquals(10, half[0]);
+        assertEquals(10, half[1]);
+        long[] full = RumblePolicy.pwmTimings(255, RumblePolicy.Feel.STANDARD);
+        assertEquals(20, full[0]);
+        assertEquals(0, full[1]);
+        long[] over = RumblePolicy.pwmTimings(300, RumblePolicy.Feel.STANDARD);
+        assertEquals(20, over[0]);
+        assertEquals(0, over[1]);
+        long[] under = RumblePolicy.pwmTimings(-10, RumblePolicy.Feel.STANDARD);
+        assertEquals(0, under[0]);
+        assertEquals(20, under[1]);
+        // Standard keeps today's rounding down; another feel keeps a weak level audible at 1 ms.
+        assertEquals(0, RumblePolicy.pwmTimings(5, RumblePolicy.Feel.STANDARD)[0]);
+        assertEquals(1, RumblePolicy.pwmTimings(5, RumblePolicy.Feel.STRONG)[0]);
+        assertEquals(0, RumblePolicy.pwmTimings(0, RumblePolicy.Feel.STRONG)[0]);
+        // Strong turns a weak host level into a longer pulse than Standard would.
+        int weak = RumblePolicy.singleMotorAmplitude((short) 0x1800, (short) 0, RumblePolicy.Feel.STRONG, 100);
+        int plain = RumblePolicy.singleMotorAmplitude((short) 0x1800, (short) 0, RumblePolicy.Feel.STANDARD, 100);
+        assertTrue(RumblePolicy.pwmTimings(weak, RumblePolicy.Feel.STRONG)[0] > RumblePolicy.pwmTimings(plain, RumblePolicy.Feel.STANDARD)[0]);
+    }
+
+    @Test
     public void disabledRumbleReachesNoMotor() {
         assertEquals(0, rumbleCalls(true));
         // Motor rumble, trigger rumble and waveform haptics each reach the pad when allowed.
@@ -77,6 +193,192 @@ public class RumblePolicyTest {
                 handler.destroy();
             }
         }
+    }
+
+    /** A pad whose rumble is a USB write that takes its time, as an Xbox pad's can for 100 ms. */
+    private static class SlowPad extends Pad {
+        final java.util.concurrent.CountDownLatch writing = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch written = new java.util.concurrent.CountDownLatch(1);
+        final java.util.List<String> events = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+
+        @Override public void rumble(short low, short high) {
+            writing.countDown();
+            try {
+                written.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            events.add("rumble " + low);
+        }
+
+        @Override public void stop() {
+            events.add("stop");
+        }
+    }
+
+    @Test
+    public void aSlowUsbRumbleHoldsUpNoControllerPacketAndNeverFollowsTheStop() throws Exception {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null,
+                    new PreferenceConfiguration());
+            SlowPad pad = new SlowPad();
+            ControllerHandler.UsbDeviceContext context = handler.new UsbDeviceContext();
+            context.device = pad;
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            usbContexts(handler).put(pad.getControllerId(), context);
+            try {
+                Thread rumble = new Thread(() -> handler.handleRumble((short) 0, (short) 0x4000, (short) 0x4000));
+                rumble.start();
+                assertTrue("the write was reached", pad.writing.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+                // Every controller packet asks for the active controllers under the handler's lock.
+                Thread packet = new Thread(() ->
+                        org.robolectric.util.ReflectionHelpers.callInstanceMethod(handler, "getActiveControllerMask"));
+                packet.start();
+                packet.join(5000);
+                assertFalse("a controller packet waited for the USB write", packet.isAlive());
+
+                // The stop waits for the write under way, so the pad's own stop is the last thing it gets.
+                Thread stop = new Thread(handler::stop);
+                stop.start();
+                stop.join(300);
+                assertTrue("stop() went ahead of a write under way", stop.isAlive());
+                pad.written.countDown();
+                stop.join(5000);
+                rumble.join(5000);
+                assertFalse(stop.isAlive());
+                assertFalse(rumble.isAlive());
+
+                handler.handleRumble((short) 0, (short) 0x7000, (short) 0x7000);
+                handler.handleRumbleTriggers((short) 0, (short) 0x7000, (short) 0x7000);
+                assertEquals(java.util.List.of("rumble 16384", "stop"), pad.events);
+            }
+            finally {
+                pad.written.countDown();
+                handler.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void usbRumblesReachThePadInTheOrderTheHostSentThem() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null,
+                    new PreferenceConfiguration());
+            SlowPad pad = new SlowPad();
+            pad.written.countDown();
+            SlowPad other = new SlowPad();
+            other.written.countDown();
+            ControllerHandler.UsbDeviceContext context = handler.new UsbDeviceContext();
+            context.device = pad;
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            usbContexts(handler).put(1, context);
+            ControllerHandler.UsbDeviceContext second = handler.new UsbDeviceContext();
+            second.device = other;
+            second.assignedControllerNumber = true;
+            second.controllerNumber = 1;
+            usbContexts(handler).put(2, second);
+            try {
+                handler.handleRumble((short) 0, (short) 0x4000, (short) 0);
+                handler.handleRumble((short) 1, (short) 0x2000, (short) 0);
+                handler.handleRumble((short) 0, (short) 0, (short) 0);
+                // The last one a pad got is the newest; another player's rumble is not this pad's.
+                assertEquals(java.util.List.of("rumble 16384", "rumble 0"), pad.events);
+                assertEquals(java.util.List.of("rumble 8192"), other.events);
+            }
+            finally {
+                handler.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void levelsSentWhileRumbleIsPausedReachThePadWhenItResumes() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null,
+                    new PreferenceConfiguration());
+            ControllerHandler.InputDeviceContext context = handler.new InputDeviceContext();
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            context.vibrator = (android.os.Vibrator) activity.get().getSystemService(android.content.Context.VIBRATOR_SERVICE);
+            noShieldRumble(handler, activity.get());
+            inputContexts(handler).put(1, context);
+            try {
+                handler.handleRumble((short) 0, (short) 0x4000, (short) 0x2000);
+                assertEquals(0x4000, context.lowFreqMotor);
+
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod(handler, "pauseRumble",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                handler.handleRumble((short) 0, (short) 0, (short) 0);
+
+                // The host's newest levels are kept while paused: a trigger update after the resume must
+                // not bring the old big-motor level back.
+                assertEquals("low motor", 0, context.lowFreqMotor);
+                assertEquals("high motor", 0, context.highFreqMotor);
+            } finally {
+                handler.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void aReleasedSlotKeepsNoLevelForTheNextPad() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null,
+                    new PreferenceConfiguration());
+            ControllerHandler.InputDeviceContext context = handler.new InputDeviceContext();
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            context.vibrator = (android.os.Vibrator) activity.get().getSystemService(android.content.Context.VIBRATOR_SERVICE);
+            noShieldRumble(handler, activity.get());
+            inputContexts(handler).put(1, context);
+            try {
+                handler.handleRumble((short) 0, (short) 0x4000, (short) 0x2000);
+                assertTrue(rumbleLevels(handler).containsKey((short) 0));
+
+                handler.onInputDeviceRemoved(1);
+
+                assertFalse("the next pad in the slot starts silent",
+                        rumbleLevels(handler).containsKey((short) 0));
+            } finally {
+                handler.destroy();
+            }
+        }
+    }
+
+    /** Replaces the Shield controller extension, which has no device here and would throw on a null one. */
+    private static void noShieldRumble(ControllerHandler handler, Activity activity) {
+        org.robolectric.util.ReflectionHelpers.setField(handler, "sceManager",
+                new org.cgutman.shieldcontrollerextensions.SceManager(activity) {
+                    @Override public boolean rumble(android.view.InputDevice device, int low, int high) {
+                        return false;
+                    }
+                });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<Integer, ControllerHandler.InputDeviceContext> inputContexts(ControllerHandler handler) {
+        return (java.util.Map<Integer, ControllerHandler.InputDeviceContext>)
+                org.robolectric.util.ReflectionHelpers.getField(handler, "inputDeviceContexts");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<Short, short[]> rumbleLevels(ControllerHandler handler) {
+        return (java.util.Map<Short, short[]>) org.robolectric.util.ReflectionHelpers.getField(handler, "rumbleLevels");
     }
 
     private static int rumbleCalls(boolean disableRumble) {

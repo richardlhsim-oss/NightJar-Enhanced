@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="gpu_driver_title">Snapdragon GPU sürücüsü</string>
+    <string name="gpu_driver_title">Özel GPU sürücüsü</string>
     <string name="gpu_driver_system">Sistem GPU sürücüsü</string>
-    <string name="gpu_driver_explanation">PyroWave, meta.json ve arm64 kitaplıkları içeren bir Adreno sürücü ZIP’ini kullanabilir. GPU’nuzu ve Android sürümünüzü destekleyen, güvendiğiniz bir paket seçin. Değişiklikler sonraki yayında geçerli olur ve yalnızca bu uygulamayı etkiler. Yükleme başarısız olursa uygulama sistem sürücüsünü kullanır. Özel sürücüyle bir çökme yaşanırsa sonraki başlatmada sistem sürücüsüne dönülür. Uyumluluk ve performans yine de telefonunuza ve sürücüye bağlıdır.</string>
-    <string name="gpu_driver_unsupported">Özel sürücüler için Android 10 veya üstü, 64 bit arm64 uygulama ve Adreno GPU gerekir. Bu cihaz sistem GPU sürücüsünü kullanıyor.</string>
+    <string name="gpu_driver_explanation">PyroWave ve Vulkan işleme için özel bir Adreno veya Mali (MediaTek) Vulkan sürücü ZIP’i (meta.json ve arm64 kitaplıklarıyla) yükler. Yalnızca GPU’nuz ve Android sürümünüzle uyumlu güvendiğiniz paketleri kullanın. Sonraki yayından itibaren yalnızca Nightjar için geçerlidir; yükleme hatası veya çökme sonrası sistem sürücüsüne döner.</string>
+    <string name="gpu_driver_unsupported">Özel sürücüler için Android 10 veya üzeri, 64 bit arm64 uygulaması ve Adreno veya Mali (MediaTek) GPU gerekir. Bu cihaz sistem GPU sürücüsünü kullanır.</string>
     <string name="gpu_driver_system_fallback">Özel sürücü hatası nedeniyle sistem GPU sürücüsü kullanılıyor.</string>
     <string name="gpu_driver_import">Sürücü ZIP’i içe aktar</string>
     <string name="gpu_driver_no_picker">Sürücü ZIP’i içe aktarmak için bir dosya seçici yükleyin.</string>
@@ -12,4 +12,12 @@
     <string name="gpu_driver_imported">İçe aktarıldı ve seçildi: %1$s</string>
     <string name="gpu_driver_working">Sürücü kontrol ediliyor…</string>
     <string name="gpu_driver_error">Sürücü işlemi başarısız oldu: %1$s</string>
+    <string name="gpu_driver_failed_open">Özel sürücü başarısız: Android, Nightjar uygulamasının onu yüklemesine izin vermedi. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_load">Özel sürücü başarısız: kitaplığı bu telefonda yüklenmedi; genellikle bu Android sürümünde olmayan bir kitaplığa ihtiyaç duyduğu içindir. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_start">Özel sürücü başarısız: yüklendi ama bu telefonda Vulkan başlatamadı. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_no_gpu">Özel sürücü başarısız: yüklendi ama bu telefonda desteklediği bir GPU bulamadı. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_not_vulkan">Özel sürücü başarısız: kitaplığı bir Android Vulkan sürücüsü değil, başka bir sistem için derlenmiş olabilir. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_features">Özel sürücü başarısız: bu GPU üzerinde çalışıyor ama PyroWave için gereken özellikler eksik. Sistem GPU sürücüsü kullanılıyor.</string>
+    <string name="gpu_driver_failed_hdr">Özel sürücü başarısız: PyroWave için HDR çıkışı yok. Sistem GPU sürücüsü kullanılıyor; SDR yayın özel sürücüyü yine kullanabilir.</string>
+    <string name="gpu_driver_failed_stream">Özel sürücü başarısız: denetimi geçti ama yayını başlatamadı. Sistem GPU sürücüsü kullanılıyor.</string>
 </resources>

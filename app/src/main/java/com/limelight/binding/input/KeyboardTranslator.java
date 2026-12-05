@@ -1,7 +1,7 @@
 package com.limelight.binding.input;
 
-import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
+import android.annotation.SuppressLint;
 import android.hardware.input.InputManager;
 import android.os.Build;
 import android.util.SparseArray;
@@ -13,6 +13,7 @@ import com.limelight.nvstream.input.KeyboardPacket;
 import java.util.Arrays;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
 
 /**
  * Class to translate a Android key code into the codes GFE is expecting
@@ -61,23 +62,26 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
     public static final int VK_QUOTE = 222;
     public static final int VK_PAUSE = 19;
 
-    private static class KeyboardMapping {
+    static class KeyboardMapping {
         private final InputDevice device;
         private final int[] deviceKeyCodeToQwertyKeyCode;
 
         @TargetApi(33)
         public KeyboardMapping(InputDevice device) {
-            int maxKeyCode = KeyEvent.getMaxKeyCode();
+            this(device, KeyEvent.getMaxKeyCode(), device::getKeyCodeForKeyLocation);
+        }
 
+        KeyboardMapping(InputDevice device, int maxKeyCode, IntUnaryOperator keyCodeForLocation) {
             this.device = device;
-            this.deviceKeyCodeToQwertyKeyCode = new int[maxKeyCode + 1];
+            this.deviceKeyCodeToQwertyKeyCode = new int[Math.max(0, maxKeyCode) + 1];
 
             // Any unmatched keycodes are treated as unknown
             Arrays.fill(deviceKeyCodeToQwertyKeyCode, KeyEvent.KEYCODE_UNKNOWN);
 
             for (int i = 0; i <= maxKeyCode; i++) {
-                int deviceKeyCode = device.getKeyCodeForKeyLocation(i);
-                if (deviceKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                int deviceKeyCode = keyCodeForLocation.applyAsInt(i);
+                if (deviceKeyCode > KeyEvent.KEYCODE_UNKNOWN
+                        && deviceKeyCode < deviceKeyCodeToQwertyKeyCode.length) {
                     deviceKeyCodeToQwertyKeyCode[deviceKeyCode] = i;
                 }
             }
@@ -89,7 +93,7 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
         }
 
         public int getQwertyKeyCodeForDeviceKeyCode(int deviceKeyCode) {
-            if (deviceKeyCode > KeyEvent.getMaxKeyCode()) {
+            if (deviceKeyCode < 0 || deviceKeyCode >= deviceKeyCodeToQwertyKeyCode.length) {
                 return KeyEvent.KEYCODE_UNKNOWN;
             }
 
@@ -134,6 +138,21 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
      */
     @SuppressLint("InlinedApi")
     public short translate(int keycode, int deviceId) {
+        return translate(keycode, 0, deviceId);
+    }
+
+    /** Translates a key event's keycode and Linux scan code into a host Windows virtual key. */
+    @SuppressLint("InlinedApi")
+    public short translate(int keycode, int scanCode, int deviceId) {
+        // Linux KEY_102ND (scan code 86) maps to KEYCODE_BACKSLASH in Android's Generic.kl; preserve ISO 102nd key.
+        if (keycode == KeyEvent.KEYCODE_BACKSLASH && scanCode == 86) {
+            return (short) ((KEY_PREFIX << 8) | 0xE2);
+        }
+        return translateInternal(keycode, deviceId);
+    }
+
+    @SuppressLint("InlinedApi")
+    private short translateInternal(int keycode, int deviceId) {
 
         // If a device ID was provided, look up the keyboard mapping
         if (deviceId >= 0) {
@@ -457,6 +476,48 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
 
             case KeyEvent.KEYCODE_SCREENSHOT:
                 translated = 0x2C;
+                break;
+
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                translated = 0xB0;
+                break;
+
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                translated = 0xB1;
+                break;
+
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                translated = 0xB2;
+                break;
+
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                translated = 0xB3;
+                break;
+
+            case KeyEvent.KEYCODE_KANA:
+                translated = 0x15;
+                break;
+
+            case KeyEvent.KEYCODE_HENKAN:
+                translated = 0x1C;
+                break;
+
+            case KeyEvent.KEYCODE_MUHENKAN:
+                translated = 0x1D;
+                break;
+
+            case KeyEvent.KEYCODE_EISU:
+                translated = 0xF0;
+                break;
+
+            case KeyEvent.KEYCODE_KATAKANA_HIRAGANA:
+                translated = 0xF2;
+                break;
+
+            case KeyEvent.KEYCODE_ZENKAKU_HANKAKU:
+                translated = 0xF3;
                 break;
 
             default:

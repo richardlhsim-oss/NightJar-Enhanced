@@ -1,6 +1,6 @@
 //! Control stream framing: message types, ENet channels and the encrypted envelope.
 
-use crate::crypto::{control_iv, Gcm, Key, Origin, TAG_BYTES};
+use crate::crypto::{Gcm, Key, Origin, TAG_BYTES, control_iv};
 
 /// Control message types of the encrypted (Gen 7, 7.1.431+) control stream.
 pub mod ptype {
@@ -8,7 +8,6 @@ pub mod ptype {
     pub const REQUEST_IDR_FRAME: u16 = 0x0302;
     pub const START_B: u16 = 0x0307;
     pub const INVALIDATE_REF_FRAMES: u16 = 0x0301;
-    pub const LOSS_STATS: u16 = 0x0201;
     pub const PERIODIC_PING: u16 = 0x0200;
     pub const INPUT_DATA: u16 = 0x0206;
     pub const RUMBLE: u16 = 0x010b;
@@ -38,6 +37,8 @@ pub mod ptype {
     pub const CONTROLLER_SPEAKER: u16 = 0x5533;
     pub const CONTROLLER_MICROPHONE: u16 = 0x5534;
     pub const CONTROLLER_AUDIO_CONTROL: u16 = 0x5535;
+    /// Nonary's PlayStation controller speaker PCM (host to client), for a bound controller.
+    pub const PS_SPEAKER_PCM: u16 = rubylight_protocol::ps_speaker_pcm::PS_SPEAKER_PCM_MESSAGE_TYPE;
     pub const PHASE_LOCK_REPORT: u16 = rubylight_protocol::phase_lock::REPORT_MESSAGE_TYPE;
     pub const DISPLAY_CAPS: u16 = rubylight_protocol::control::DISPLAY_CAPS_MESSAGE_TYPE;
     pub const RECONFIGURE: u16 = rubylight_protocol::control::RECONFIGURE_MESSAGE_TYPE;
@@ -46,19 +47,38 @@ pub mod ptype {
     pub const LINK_NOTICE: u16 = rubylight_protocol::control::LINK_NOTICE_MESSAGE_TYPE;
     pub const FEC_REPORT: u16 = rubylight_protocol::fec_report::FEC_REPORT_MESSAGE_TYPE;
     pub const FEC_SUMMARY: u16 = rubylight_protocol::fec_report::FEC_SUMMARY_MESSAGE_TYPE;
+    pub const TRANSPORT_FEEDBACK: u16 =
+        rubylight_protocol::transport_feedback::TRANSPORT_FEEDBACK_MESSAGE_TYPE;
     pub const TEXT_INPUT: u16 = rubylight_protocol::text_input::TEXT_INPUT_MESSAGE_TYPE;
-    pub const PIPELINE_RATES: u16 =
-        rubylight_protocol::pipeline_rates::PIPELINE_RATES_MESSAGE_TYPE;
+    pub const PIPELINE_RATES: u16 = rubylight_protocol::pipeline_rates::PIPELINE_RATES_MESSAGE_TYPE;
     pub const KEYBOARD_LAYOUT: u16 =
         rubylight_protocol::keyboard_layout::KEYBOARD_LAYOUT_MESSAGE_TYPE;
     pub const RATE_CHANGE: u16 = rubylight_protocol::rate_change::RATE_CHANGE_MESSAGE_TYPE;
     /// Moonlight V+'s clipboard sync (both ways), offered to a launch that asked.
-    pub const CLIPBOARD_SYNC: u16 =
-        rubylight_protocol::clipboard_sync::CLIPBOARD_SYNC_MESSAGE_TYPE;
-    pub const CURSOR_SHAPE_REQUEST: u16 = 0x5540;
-    pub const CURSOR_SHAPE: u16 = 0x5541;
+    pub const CLIPBOARD_SYNC: u16 = rubylight_protocol::clipboard_sync::CLIPBOARD_SYNC_MESSAGE_TYPE;
+    pub const CURSOR_SHAPE_REQUEST: u16 =
+        rubylight_protocol::cursor_shape::CURSOR_SHAPE_REQUEST_MESSAGE_TYPE;
+    pub const CURSOR_SHAPE: u16 = rubylight_protocol::cursor_shape::CURSOR_SHAPE_MESSAGE_TYPE;
+    pub const CURSOR_POSITION: u16 = rubylight_protocol::cursor_shape::CURSOR_POSITION_MESSAGE_TYPE;
+    /// Rubylight's Frame Warp: the client's request, then the host's model, tags and mask.
+    pub const FRAME_WARP_REQUEST: u16 =
+        rubylight_protocol::frame_warp::FRAME_WARP_REQUEST_MESSAGE_TYPE;
+    pub const FRAME_WARP_MODEL: u16 = rubylight_protocol::frame_warp::FRAME_WARP_MODEL_MESSAGE_TYPE;
+    pub const FRAME_WARP_TAGS: u16 = rubylight_protocol::frame_warp::FRAME_WARP_TAGS_MESSAGE_TYPE;
+    pub const FRAME_WARP_MASK: u16 = rubylight_protocol::frame_warp::FRAME_WARP_MASK_MESSAGE_TYPE;
+    pub const FRAME_WARP_V2_META: u16 =
+        rubylight_protocol::frame_warp_v2::FRAME_WARP_V2_META_MESSAGE_TYPE;
     /// Rubylight's USB forwarding (both ways).
     pub const USB: u16 = rubylight_protocol::usb::USB_MESSAGE_TYPE;
+    /// Rubylight's Quick Suspend: the client's request, the host's state (both ways).
+    pub const QUICK_SUSPEND: u16 = rubylight_protocol::quick_suspend::QUICK_SUSPEND_MESSAGE_TYPE;
+    /// Rubylight's Stream DVR (both ways): clip and recording requests, the host's state.
+    pub const STREAM_DVR: u16 = rubylight_protocol::stream_dvr::DVR_STATE_MESSAGE_TYPE;
+    /// Rubylight's launch curtain: the host's state of a game's start (host to client).
+    pub const LAUNCH_CURTAIN: u16 =
+        rubylight_protocol::launch_curtain::LAUNCH_CURTAIN_STATE_MESSAGE_TYPE;
+    /// Rubylight's Couch Party Audio routing & spatial mix (both ways).
+    pub const PARTY_AUDIO: u16 = rubylight_protocol::party_audio::PARTY_AUDIO_CONTROL_MESSAGE_TYPE;
 }
 
 /// ENet channels of the control stream (`CTRL_CHANNEL_*`).
@@ -93,13 +113,15 @@ pub enum Delivery {
 }
 
 /// Size of the encrypted envelope header: type 0x0001, length, sequence.
-pub const ENCRYPTED_HEADER_BYTES: usize = 8;
+pub const ENCRYPTED_HEADER_BYTES: usize = rubylight_wire::packet::ENCRYPTED_HEADER_BYTES;
 /// Envelope type of an encrypted message.
-pub const ENCRYPTED_HEADER_TYPE: u16 = 0x0001;
+pub const ENCRYPTED_HEADER_TYPE: u16 = rubylight_wire::packet::ENCRYPTED_HEADER_TYPE;
 /// The plaintext V2 header inside the envelope: type and payload length.
-pub const INNER_HEADER_BYTES: usize = 4;
+pub const INNER_HEADER_BYTES: usize = rubylight_wire::packet::INNER_HEADER_BYTES;
 /// Largest payload the 16-bit envelope length can carry.
-pub const MAX_PAYLOAD: usize = u16::MAX as usize - 4 - TAG_BYTES - INNER_HEADER_BYTES;
+pub const MAX_PAYLOAD: usize = rubylight_wire::packet::MAX_ENCRYPTED_PAYLOAD;
+
+pub use rubylight_wire::packet::{REPLAY_WINDOW, ReplayWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenError {
@@ -137,13 +159,22 @@ impl Sealer {
     /// The datagram for one message: envelope header, tag, then the encrypted V2 header and
     /// payload. `None` when the payload does not fit the envelope.
     pub fn seal(&mut self, message_type: u16, payload: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.seal_into(message_type, payload, &mut out)
+            .then_some(out)
+    }
+
+    /// Seals one message into `out` (replacing its contents), returning `false` without
+    /// advancing the sequence number when `payload` does not fit the envelope.
+    pub fn seal_into(&mut self, message_type: u16, payload: &[u8], out: &mut Vec<u8>) -> bool {
         if payload.len() > MAX_PAYLOAD {
-            return None;
+            return false;
         }
         let sequence = self.next_sequence;
         let iv = control_iv(sequence, self.v2, Origin::Client);
         let body = INNER_HEADER_BYTES + payload.len();
-        let mut out = Vec::with_capacity(ENCRYPTED_HEADER_BYTES + TAG_BYTES + body);
+        out.clear();
+        out.reserve(ENCRYPTED_HEADER_BYTES + TAG_BYTES + body);
         out.extend_from_slice(&ENCRYPTED_HEADER_TYPE.to_le_bytes());
         out.extend_from_slice(&((4 + TAG_BYTES + body) as u16).to_le_bytes());
         out.extend_from_slice(&sequence.to_le_bytes());
@@ -152,13 +183,13 @@ impl Sealer {
         out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
         out.extend_from_slice(payload);
         let start = ENCRYPTED_HEADER_BYTES + TAG_BYTES;
-        let tag = self
-            .gcm
-            .seal_in_place(iv.as_slice(), &mut out[start..])
-            .ok()?;
+        let Ok(tag) = self.gcm.seal_in_place(iv.as_slice(), &mut out[start..]) else {
+            out.clear();
+            return false;
+        };
         out[ENCRYPTED_HEADER_BYTES..start].copy_from_slice(&tag);
         self.next_sequence = sequence.wrapping_add(1);
-        Some(out)
+        true
     }
 }
 
@@ -167,6 +198,8 @@ pub struct Opener {
     gcm: Gcm,
     v2: bool,
     replay: ReplayWindow,
+    /// Decryption target kept across messages ([`Opener::open_into`]).
+    pub(super) scratch: Vec<u8>,
 }
 
 impl Opener {
@@ -175,12 +208,20 @@ impl Opener {
             gcm: Gcm::new(key),
             v2,
             replay: ReplayWindow::default(),
+            scratch: Vec::new(),
         }
     }
 
     /// Returns the message type and payload. As in moonlight-common-c, bytes past the
     /// envelope's declared length are ignored, and so is the inner length field.
     pub fn open(&mut self, datagram: &[u8]) -> Result<(u16, Vec<u8>), OpenError> {
+        let (message_type, end) = self.open_into(datagram)?;
+        Ok((message_type, self.scratch[INNER_HEADER_BYTES..end].to_vec()))
+    }
+
+    /// As [`Opener::open`], decrypting into [`Opener::scratch`]: returns the message type and
+    /// the end of the payload in it, so that a frame needs no allocation.
+    pub fn open_into(&mut self, datagram: &[u8]) -> Result<(u16, usize), OpenError> {
         if datagram.len() < 2 {
             return Err(OpenError::Runt);
         }
@@ -199,79 +240,21 @@ impl Opener {
         let iv = control_iv(sequence, self.v2, Origin::Host);
         let tag = &datagram[ENCRYPTED_HEADER_BYTES..ENCRYPTED_HEADER_BYTES + TAG_BYTES];
         let ciphertext = &datagram[ENCRYPTED_HEADER_BYTES + TAG_BYTES..length + 4];
-        let plain = self
-            .gcm
-            .open(iv.as_slice(), tag, ciphertext)
+        self.gcm
+            .open_into(iv.as_slice(), tag, ciphertext, &mut self.scratch)
             .map_err(|_| OpenError::Authentication)?;
         if !self.replay.accept(sequence) {
             return Err(OpenError::Replay(sequence));
         }
-        let message_type = u16::from_le_bytes([plain[0], plain[1]]);
-        Ok((message_type, plain[INNER_HEADER_BYTES..].to_vec()))
-    }
-}
-
-const REPLAY_WINDOW: u32 = 4096;
-
-/// Rejects a host sequence number seen before, after authentication. The host numbers
-/// messages with one counter across channels that ENet orders only within themselves, so
-/// a reliable message can arrive far behind newer ones; the window is wide for that.
-pub struct ReplayWindow {
-    newest: Option<u32>,
-    seen: Box<[u64; REPLAY_WINDOW as usize / 64]>,
-}
-
-impl Default for ReplayWindow {
-    fn default() -> Self {
-        Self {
-            newest: None,
-            seen: Box::new([0; REPLAY_WINDOW as usize / 64]),
-        }
-    }
-}
-
-impl ReplayWindow {
-    fn slot(sequence: u32) -> (usize, u64) {
-        let index = (sequence % REPLAY_WINDOW) as usize;
-        (index / 64, 1 << (index % 64))
-    }
-
-    pub fn accept(&mut self, sequence: u32) -> bool {
-        let Some(newest) = self.newest else {
-            self.newest = Some(sequence);
-            let (word, bit) = Self::slot(sequence);
-            self.seen[word] |= bit;
-            return true;
-        };
-        let ahead = sequence.wrapping_sub(newest);
-        if ahead != 0 && ahead < u32::MAX / 2 {
-            if ahead >= REPLAY_WINDOW {
-                self.seen.fill(0);
-            } else {
-                for skipped in 1..=ahead {
-                    let (word, bit) = Self::slot(newest.wrapping_add(skipped));
-                    self.seen[word] &= !bit;
-                }
-            }
-            self.newest = Some(sequence);
-            let (word, bit) = Self::slot(sequence);
-            self.seen[word] |= bit;
-            return true;
-        }
-        let behind = newest.wrapping_sub(sequence);
-        let (word, bit) = Self::slot(sequence);
-        if behind >= REPLAY_WINDOW || self.seen[word] & bit != 0 {
-            return false;
-        }
-        self.seen[word] |= bit;
-        true
+        let message_type = u16::from_le_bytes([self.scratch[0], self.scratch[1]]);
+        Ok((message_type, self.scratch.len()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use butterpollo_core::packet;
+    use rubylight_wire::packet;
 
     const KEY: Key = *b"fedcba9876543210";
 

@@ -31,12 +31,20 @@ import java.util.Locale;
 public class UiHelper {
 
     public static void showDialog(Context context, android.app.Dialog dialog) {
+        showDialog(context, dialog, null);
+    }
+
+    public static void showDialog(Context context, android.app.Dialog dialog,
+                                  DialogInterface.OnDismissListener onDismiss) {
         // Native preferences no longer own the lifecycle of their Material dialogs.
         androidx.lifecycle.Lifecycle lifecycle = ((androidx.lifecycle.LifecycleOwner) context).getLifecycle();
         androidx.lifecycle.LifecycleEventObserver observer = (owner, event) -> {
             if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) dialog.dismiss();
         };
-        dialog.setOnDismissListener(ignored -> lifecycle.removeObserver(observer));
+        dialog.setOnDismissListener(d -> {
+            lifecycle.removeObserver(observer);
+            if (onDismiss != null) onDismiss.onDismiss(d);
+        });
         lifecycle.addObserver(observer);
         // Pad the content before the window first lays out. Padding it after show() resized the
         // dialog mid-animation (the 24dp TV margin), so it looked like it opened twice.
@@ -146,8 +154,7 @@ public class UiHelper {
                 WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
         boolean oledBlack = com.limelight.ui.AppTheme.isOledBlack(activity);
         int fallbackBarColor = oledBlack ? Color.BLACK : Color.rgb(17, 26, 31);
-        activity.getWindow().setStatusBarColor(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ?
-                Color.TRANSPARENT : fallbackBarColor);
+        activity.getWindow().setStatusBarColor(Color.TRANSPARENT);
         activity.getWindow().setNavigationBarColor(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ?
                 Color.TRANSPARENT : fallbackBarColor);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -167,6 +174,7 @@ public class UiHelper {
 
     public static void showDecoderCrashDialog(Activity activity) {
         final SharedPreferences prefs = activity.getSharedPreferences("DecoderTombstone", 0);
+        com.limelight.binding.video.CrashAccounting.promoteUncleanStreamExit(prefs, android.os.Process.myPid());
         final int crashCount = prefs.getInt("CrashCount", 0);
         int lastNotifiedCrashCount = prefs.getInt("LastNotifiedCrashCount", 0);
 
@@ -223,10 +231,11 @@ public class UiHelper {
             }
         };
 
-        AlertDialog.Builder builder = new NavigationDialogBuilder(parent);
+        // Cancel has the first focus: two A presses must not lose the game's unsaved progress.
+        AlertDialog.Builder builder = new NavigationDialogBuilder(parent).startOnCancel();
         AlertDialog dialog = builder.setMessage(parent.getResources().getString(R.string.applist_quit_confirmation))
-                .setPositiveButton(parent.getResources().getString(R.string.yes), dialogClickListener)
-                .setNegativeButton(parent.getResources().getString(R.string.no), dialogClickListener)
+                .setPositiveButton(parent.getResources().getString(R.string.applist_menu_quit), dialogClickListener)
+                .setNegativeButton(parent.getResources().getString(android.R.string.cancel), dialogClickListener)
                 .setOnCancelListener(ignored -> { if (onNo != null) onNo.run(); })
                 .show();
         markDestructive(dialog);
@@ -275,6 +284,8 @@ public class UiHelper {
             safe.setFocusedByDefault(true);
             if (confirm.isFocused()) safe.requestFocus();
         }
-        confirm.setTextColor(androidx.core.content.ContextCompat.getColor(dialog.getContext(), R.color.nj_color_on_danger_fill));
+        confirm.setTextColor(com.google.android.material.color.MaterialColors.getColor(
+                confirm, R.attr.nightjarDangerText,
+                androidx.core.content.ContextCompat.getColor(dialog.getContext(), R.color.nj_color_danger_text)));
     }
 }

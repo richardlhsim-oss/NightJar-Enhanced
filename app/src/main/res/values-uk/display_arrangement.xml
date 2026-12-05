@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="summary_display_arrangement">Виберіть, чи ПК використовує фізичний монітор або віртуальний дисплей і як поводяться монітори під час потоку. Потрібна підтримка ПК.</string>
+</resources>

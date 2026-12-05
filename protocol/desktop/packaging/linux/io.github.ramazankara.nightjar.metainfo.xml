@@ -18,7 +18,41 @@
   <launchable type="desktop-id">io.github.ramazankara.nightjar.desktop</launchable>
   <url type="homepage">https://github.com/RamazanKara/nightjar</url>
   <url type="bugtracker">https://github.com/RamazanKara/nightjar/issues</url>
+  <url type="vcs-browser">https://github.com/RamazanKara/nightjar</url>
   <content_rating type="oars-1.1"/>
+  <recommends>
+    <control>gamepad</control>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <supports>
+    <control>touch</control>
+  </supports>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Game library and paired PCs</caption>
+      <image type="source">https://raw.githubusercontent.com/RamazanKara/nightjar/main/docs/assets/shots/desktop-home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Video, audio and controller settings</caption>
+      <image type="source">https://raw.githubusercontent.com/RamazanKara/nightjar/main/docs/assets/shots/desktop-settings.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Low-latency game stream with performance overlay</caption>
+      <image type="source">https://raw.githubusercontent.com/RamazanKara/nightjar/main/docs/assets/shots/stream.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="7.3.1" date="2026-12-04">
+      <url type="details">https://github.com/RamazanKara/nightjar/releases/tag/v7.3.1</url>
+    </release>
+    <release version="7.3.0" date="2026-12-04">
+      <url type="details">https://github.com/RamazanKara/nightjar/releases/tag/v7.3.0</url>
+    </release>
+    <release version="7.2.0" date="2026-12-04">
+      <url type="details">https://github.com/RamazanKara/nightjar/releases/tag/v7.2.0</url>
+    </release>
+  </releases>
   <categories>
     <category>Game</category>
   </categories>

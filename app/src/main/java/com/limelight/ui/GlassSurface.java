@@ -10,9 +10,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RecordingCanvas;
 import android.graphics.Region;
-import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
-import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.os.Build;
 import android.util.AttributeSet;
@@ -25,29 +23,12 @@ import com.limelight.R;
 
 /**
  * A piece of glass: back to front, shadow, the blurred backdrop or the baked ambient or an opaque fill, depending on
- * the tier, the fill, the lens band, the sheen and the rim. Its children sit on top. Must be a descendant of a
+ * the tier, the fill, the sheen and the rim. Its children sit on top. Must be a descendant of a
  * {@link GlassHost}, but not within the host's first child; without a host it draws its fill.
  */
 public class GlassSurface extends FrameLayout {
     /** The blur works on the content at this fraction of its size. */
     static final int BLUR_SCALE = 4;
-
-    /** The band only brightens and shifts UVs in the outer ring; p is in pixels of the surface. */
-    private static final String LENS_SHADER = "uniform shader content;\n"
-            + "uniform float2 size;\n"
-            + "uniform float radius;\n"
-            + "uniform float band;\n"
-            + "half4 main(float2 p) {\n"
-            + "  float2 c = size * 0.5;\n"
-            + "  float2 q = abs(p - c) - (c - radius);\n"
-            + "  float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;\n"
-            + "  float t = clamp(1.0 + d / band, 0.0, 1.0);\n"
-            + "  if (t <= 0.0) return half4(0.0);\n"
-            + "  float2 outward = q.x > 0.0 && q.y > 0.0 ? normalize(q) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));\n"
-            + "  outward *= sign(p - c);\n"
-            + "  float2 uv = p - outward * t * t * band * 1.2;\n"
-            + "  return content.eval(uv) * half(t);\n"
-            + "}\n";
 
     private final String material;
     private GlassHost host;
@@ -70,7 +51,6 @@ public class GlassSurface extends FrameLayout {
     private final Path rimShape = new Path();
 
     private Object glassNode;
-    private Object lensNode;
     private boolean nodesStale = true;
 
     public GlassSurface(Context context) {
@@ -111,21 +91,25 @@ public class GlassSurface extends FrameLayout {
         return null;
     }
 
+    private final android.view.ViewTreeObserver.OnScrollChangedListener scrollListener = this::updateHostLocation;
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         host = findHost();
         if (host != null) host.register(this);
+        getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         onTierChanged();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        android.view.ViewTreeObserver observer = getViewTreeObserver();
+        if (observer.isAlive()) observer.removeOnScrollChangedListener(scrollListener);
         if (host != null) host.unregister(this);
         host = null;
         glassNode = null;
-        lensNode = null;
     }
 
     void onTierChanged() {
@@ -152,6 +136,10 @@ public class GlassSurface extends FrameLayout {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
+        updateHostLocation();
+    }
+
+    private void updateHostLocation() {
         if (host == null) return;
         getLocationInWindow(at);
         host.getLocationInWindow(hostAt);
@@ -289,13 +277,12 @@ public class GlassSurface extends FrameLayout {
             post(invalidator);
             return;
         }
-        if (nodesStale || glassNode == null) {
+        boolean missingDisplayList = glassNode == null || !((RenderNode) glassNode).hasDisplayList();
+        if (nodesStale || missingDisplayList) {
             recordGlass(blur);
-            if (tier == GlassTier.LENS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) recordLens();
             nodesStale = false;
         }
         canvas.drawRenderNode((RenderNode) glassNode);
-        if (lensNode != null && tier == GlassTier.LENS) canvas.drawRenderNode((RenderNode) lensNode);
     }
 
     @RequiresApi(Build.VERSION_CODES.S)
@@ -317,36 +304,5 @@ public class GlassSurface extends FrameLayout {
         outline.setRoundRect(0, 0, getWidth(), getHeight(), cornerRadius());
         node.setOutline(outline);
         node.setClipToOutline(true);
-    }
-
-    /** The outer band: its own view of the content, a touch blurred and brightened, with shifted UVs. */
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private void recordLens() {
-        RenderNode content = host.contentNode();
-        if (content == null) return;
-        RenderNode node = lensNode == null ? new RenderNode("glass-lens") : (RenderNode) lensNode;
-        try {
-            RuntimeShader shader = new RuntimeShader(LENS_SHADER);
-            shader.setFloatUniform("size", getWidth(), getHeight());
-            shader.setFloatUniform("radius", cornerRadius());
-            shader.setFloatUniform("band", spec.lensWidth);
-            float sigma = spec.lensBlur;
-            node.setRenderEffect(RenderEffect.createChainEffect(
-                    RenderEffect.createRuntimeShaderEffect(shader, "content"),
-                    RenderEffect.createChainEffect(
-                            RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(
-                                    GlassHost.glassMatrix(spec.lensSaturate, spec.lensBrightness * spec.brightness))),
-                            RenderEffect.createBlurEffect(GlassHost.radiusForSigma(sigma), GlassHost.radiusForSigma(sigma), Shader.TileMode.CLAMP))));
-        } catch (RuntimeException failed) {
-            // A driver that cannot run the band keeps the blur: that is the live tier's look.
-            lensNode = null;
-            return;
-        }
-        lensNode = node;
-        clip(node);
-        RecordingCanvas recording = node.beginRecording(getWidth(), getHeight());
-        recording.translate(-atX, -atY);
-        recording.drawRenderNode(content);
-        node.endRecording();
     }
 }

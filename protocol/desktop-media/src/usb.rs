@@ -1,0 +1,1113 @@
+//! USB forwarding (Experimental): the devices plugged into this PC, which the user attaches to
+//! the host from the stream controls. On Windows non-isochronous devices go through libusb and
+//! WinUSB isochronous devices go directly through Microsoft's inbox `winusb.dll` ([`winusb`]),
+//! requiring no driver beyond WinUSB ([`usb_winusb`](crate::usb_winusb) names any other driver so
+//! the picker explains why). On Linux isochronous devices prefer the kernel's USB/IP server
+//! ([`usb_linux`](crate::usb_linux)) when available and fall back to libusb's asynchronous
+//! isochronous transfers ([`iso`]) otherwise; macOS serves all devices through libusb ([`iso`]).
+//! A Linux device libusb may not open goes to the kernel's USB/IP server instead when the user
+//! attaches it by hand (or automatically when polkit authorizes it without a password prompt); a
+//! Windows device another driver holds goes through usbipd-win when the user asks for it, or
+//! automatically when it is already shared in usbipd-win (`usb_windows`). A controller being
+//! forwarded pauses as a gamepad ([`usb_arbitration`](crate::usb_arbitration)).
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use nightjar_core::control::SendError;
+use nightjar_core::http::{Availability, Feature, HostCapabilities, NativeCapabilities, Reason};
+use nightjar_core::usb::{AttachError, Attachment, Forwarder, Phase, UsbDevice, UsbReason, UsbState};
+#[cfg(any(windows, target_os = "linux"))]
+use rusb::TransferType;
+use rusb::UsbContext;
+
+use crate::strings::{en, tr, trf};
+
+mod auto;
+mod iso;
+mod libusb;
+mod winusb;
+
+pub use auto::auto_key;
+#[cfg(target_os = "linux")]
+pub(crate) use auto::note_password_failed;
+#[cfg(test)]
+pub(crate) use auto::password_failures;
+
+const CLASS_HUB: u8 = 9;
+
+/// Transport backend chosen for an unblocked USB device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Backend {
+    /// libusb (control, bulk, interrupt, and async isochronous transfers via [`iso`]).
+    Libusb,
+    /// Windows inbox `winusb.dll` (control, bulk, interrupt, and isochronous via [`winusb`]).
+    WinUsbIso,
+    /// Linux kernel `usbip-host` server ([`usb_linux`](crate::usb_linux)).
+    LinuxKernel,
+}
+
+/// Platform capabilities relevant to choosing a USB forwarding transport backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum Platform {
+    Windows { uses_winusb: bool },
+    Linux { has_kernel_usbip: bool },
+    MacOs,
+}
+
+/// Selects the USB transport for an unblocked device. Isochronous devices are supported on all
+/// desktop platforms without blocking: Windows inbox WinUSB uses [`Backend::WinUsbIso`], Linux
+/// prefers `usbip-host` when available and falls back to [`Backend::Libusb`], and macOS uses
+/// [`Backend::Libusb`].
+#[allow(dead_code)]
+pub(crate) fn select_backend(platform: Platform, isochronous: bool) -> Backend {
+    match platform {
+        Platform::Windows { uses_winusb } if isochronous && uses_winusb => Backend::WinUsbIso,
+        Platform::Linux { has_kernel_usbip } if isochronous && has_kernel_usbip => Backend::LinuxKernel,
+        _ => Backend::Libusb,
+    }
+}
+
+/// Why a device plugged in here can't be forwarded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Blocked {
+    /// Windows has another driver on it (the driver services, as Windows names them).
+    NoWinUsb(String),
+}
+
+impl Blocked {
+    pub fn message(&self) -> String {
+        match self {
+            Self::NoWinUsb(driver) => trf("No WinUSB driver ({}). Install WinUSB for this device, for example with Zadig, to forward it. Windows can’t use it here while WinUSB has it.", &[driver]),
+        }
+    }
+}
+
+/// What usbipd-win can do for a device Windows has another driver on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsbipdOffer {
+    /// Nothing: the device opens without it, or usbipd-win doesn't list it.
+    #[default]
+    None,
+    /// usbipd-win isn't installed; it would forward the device with Windows' driver left on.
+    NotInstalled,
+    /// usbipd-win lists it, not yet shared: forwarding needs Windows' administrator prompt.
+    Ready,
+    /// usbipd-win lists it and it is already shared (`usbipd bind`): forwarding needs no
+    /// administrator prompt, so automatic attach can forward it too.
+    Shared,
+}
+
+impl UsbipdOffer {
+    /// Whether the user can forward this device through usbipd-win.
+    pub fn available(self) -> bool {
+        matches!(self, Self::Ready | Self::Shared)
+    }
+
+    /// Whether usbipd-win already shares this device (no administrator prompt needed).
+    pub fn is_shared(self) -> bool {
+        self == Self::Shared
+    }
+}
+
+/// A device plugged in here, as the picker shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    pub busid: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub name: String,
+    pub blocked: Option<Blocked>,
+    /// Linux's usbip-host serves it, not libusb: it has isochronous endpoints.
+    pub kernel: bool,
+    /// Windows: what usbipd-win can do for it while another driver has it.
+    pub usbipd: UsbipdOffer,
+}
+
+impl Local {
+    /// Whether the stream controls should show the Automatic toggle for this device: direct
+    /// devices, devices already shared in usbipd-win (no administrator prompt needed), or any
+    /// device already on the automatic list so the user can untick it.
+    pub fn can_auto(&self, already_auto: bool) -> bool {
+        self.blocked.is_none() || self.usbipd.is_shared() || already_auto
+    }
+}
+
+/// Why `local` can't be forwarded as it is, with what usbipd-win would change about that.
+pub fn blocked_message(local: &Local) -> Option<String> {
+    let blocked = local.blocked.as_ref()?.message();
+    Some(match (&local.usbipd, local.blocked.as_ref()?) {
+        (UsbipdOffer::NotInstalled, _) => format!("{blocked} {}", tr("Or install usbipd-win, then press Refresh, to forward it while Windows keeps its own driver.")),
+        (UsbipdOffer::Ready | UsbipdOffer::Shared, Blocked::NoWinUsb(driver)) => trf("Another driver has this device ({}). Forward it with usbipd-win, which leaves that driver on it, or install WinUSB for it.", &[driver]),
+        _ => blocked,
+    })
+}
+
+/// The hub ports in Linux's busid (`1-2.4` is 2, 4).
+pub fn ports_of(busid: &str) -> Vec<u8> {
+    busid.split_once('-').map(|(_, ports)| ports.split('.').filter_map(|p| p.parse().ok()).collect()).unwrap_or_default()
+}
+
+/// Linux's name for the device at `ports` on `bus`: `1-2.4`.
+pub fn busid(bus: u8, ports: &[u8]) -> String {
+    let ports: Vec<String> = ports.iter().map(u8::to_string).collect();
+    format!("{bus}-{}", ports.join("."))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn has_isochronous(config: &rusb::ConfigDescriptor) -> bool {
+    config.interfaces().flat_map(|i| i.descriptors().collect::<Vec<_>>()).any(|setting| setting.endpoint_descriptors().any(|e| e.transfer_type() == TransferType::Isochronous))
+}
+
+#[cfg(target_os = "linux")]
+fn sysfs_name(busid: &str) -> Option<String> {
+    let read = |field: &str| std::fs::read_to_string(format!("/sys/bus/usb/devices/{busid}/{field}")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    match (read("manufacturer"), read("product")) {
+        (Some(maker), Some(product)) if !product.starts_with(&maker) => Some(format!("{maker} {product}")),
+        (_, Some(product)) => Some(product),
+        (maker, None) => maker,
+    }
+}
+
+/// The devices plugged in here, hubs left out, without opening any of them; on Windows, with
+/// what usbipd-win can do for those another driver has.
+pub fn list() -> Result<Vec<Local>, String> {
+    let context = rusb::Context::new().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
+    #[allow(unused_mut)]
+    let mut local = list_with(&context)?;
+    #[cfg(windows)]
+    offer_usbipd(&mut local);
+    Ok(local)
+}
+
+/// Classifies what usbipd-win can do for a Windows device based on its `usbipd state` entry.
+#[cfg(any(windows, test))]
+fn usbipd_offer_for(device: Option<&crate::usb_windows::StateDevice>) -> UsbipdOffer {
+    match device.filter(|d| d.busid().is_some()) {
+        Some(d) if d.shared() => UsbipdOffer::Shared,
+        Some(_) => UsbipdOffer::Ready,
+        None => UsbipdOffer::None,
+    }
+}
+
+/// Marks the devices another driver has that usbipd-win could forward. Runs `usbipd state` only
+/// when there is such a device and usbipd-win is installed.
+#[cfg(windows)]
+fn offer_usbipd(local: &mut [Local]) {
+    let blocked = |l: &Local| matches!(l.blocked, Some(Blocked::NoWinUsb(_)));
+    if !local.iter().any(blocked) { return; }
+    let Some(cli) = crate::usb_windows::Cli::find() else {
+        local.iter_mut().filter(|l| blocked(l)).for_each(|l| l.usbipd = UsbipdOffer::NotInstalled);
+        return;
+    };
+    use crate::usb_windows::Usbipd;
+    let (state, nodes) = match (cli.state(), crate::usb_winusb::nodes()) {
+        (Ok(state), Ok(nodes)) => (state, nodes),
+        (Err(e), _) | (_, Err(e)) => return eprintln!("nightjar: USB: {e}"),
+    };
+    for device in local.iter_mut().filter(|l| blocked(l)) {
+        // Only a device Nightjar can tell from every other: one Windows node at its port.
+        let ids = crate::usb_winusb::instance_ids(&nodes, device.vid, device.pid, &ports_of(&device.busid));
+        if let [id] = ids.as_slice() {
+            device.usbipd = usbipd_offer_for(crate::usb_windows::find(&state, id));
+        }
+    }
+}
+
+/// Enumerates devices using a caller-owned `rusb::Context` so background polling avoids
+/// creating a fresh context and hotplug thread on every tick.
+fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
+    let devices = context.devices().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
+    #[cfg(windows)]
+    let nodes = crate::usb_winusb::nodes()?;
+    #[cfg(target_os = "linux")]
+    let missing = crate::usb_linux::System::real().missing();
+    let mut out = Vec::new();
+    for device in devices.iter() {
+        let Ok(descriptor) = device.device_descriptor() else { continue };
+        let ports = device.port_numbers().unwrap_or_default();
+        if descriptor.class_code() == CLASS_HUB || ports.is_empty() { continue; }
+        let (vid, pid) = (descriptor.vendor_id(), descriptor.product_id());
+        let busid = busid(device.bus_number(), &ports);
+        #[cfg(windows)]
+        let (name, blocked) = (
+            crate::usb_winusb::description(&nodes, vid, pid, &ports),
+            crate::usb_winusb::blocked(&nodes, vid, pid, &ports).map(Blocked::NoWinUsb),
+        );
+        #[cfg(target_os = "linux")]
+        let (name, blocked) = (sysfs_name(&busid), None);
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let (name, blocked) = (None::<String>, None);
+        #[cfg(target_os = "linux")]
+        let kernel = {
+            let isochronous = device.active_config_descriptor().is_ok_and(|c| has_isochronous(&c));
+            select_backend(Platform::Linux { has_kernel_usbip: missing.is_none() }, isochronous)
+                == Backend::LinuxKernel
+        };
+        #[cfg(not(target_os = "linux"))]
+        let kernel = false;
+        let name = name.unwrap_or_else(|| format!("USB device {vid:04x}:{pid:04x}"));
+        out.push(Local { busid, vid, pid, name, blocked, kernel, usbipd: UsbipdOffer::None });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.busid.cmp(&b.busid)));
+    Ok(out)
+}
+
+/// Opens `local` and claims every interface, for [`nightjar_core::usb::Forwarder::attach`].
+/// `by_hand`: the user started this attach, so Linux's USB/IP server, behind a password prompt,
+/// may take a device that goes there first ([`kernel_by_hand`]) or one libusb is refused
+/// ([`open_or_kernel`]).
+pub fn open(local: &Local, by_hand: bool) -> Result<Arc<dyn UsbDevice>, String> {
+    if let Some(blocked) = &local.blocked { return Err(blocked.message()); }
+    #[cfg(target_os = "linux")]
+    if local.kernel {
+        let system = crate::usb_linux::System::real();
+        let needs_password = unattended_requires_password(by_hand, || system.allows_unattended());
+        if needs_password {
+            eprintln!("nightjar: USB {}: Linux's USB/IP server needs the password, which only an attach by hand asks for", local.busid);
+        }
+        return kernel_by_hand(needs_password, || {
+            system.open_for(&local.busid, local.vid, local.pid, by_hand).map(|device| device as Arc<dyn UsbDevice>)
+        });
+    }
+    let context = rusb::Context::new().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
+    let devices = context.devices().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
+    let device = devices.iter()
+        .find(|d| busid(d.bus_number(), &d.port_numbers().unwrap_or_default()) == local.busid
+            && d.device_descriptor().is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == (local.vid, local.pid)))
+        .ok_or_else(|| tr("The device was unplugged.").to_owned())?;
+    #[cfg(windows)]
+    {
+        let isochronous = device.active_config_descriptor().is_ok_and(|c| has_isochronous(&c));
+        if isochronous {
+            let ports = device.port_numbers().unwrap_or_default();
+            let nodes = crate::usb_winusb::nodes()?;
+            let uses_winusb = crate::usb_winusb::uses_winusb(&nodes, local.vid, local.pid, &ports);
+            if select_backend(Platform::Windows { uses_winusb }, true) == Backend::WinUsbIso {
+                let paths = crate::usb_winusb::interface_paths(local.vid, local.pid, &ports)?;
+                return winusb::open_device(&device, &local.busid, local.vid, local.pid, &paths);
+            }
+        }
+    }
+    let opened = libusb::open_device(&device, &local.busid, local.vid, local.pid);
+    #[cfg(target_os = "linux")]
+    let (needs_password, kernel) = {
+        let system = crate::usb_linux::System::real();
+        let needs_password = matches!(opened, Err(rusb::Error::Access))
+            && unattended_requires_password(by_hand, || system.allows_unattended());
+        let kernel = move || {
+            if let Some(missing) = system.missing() {
+                eprintln!("nightjar: USB {}: libusb may not open it and Linux's USB/IP server can't take over: {missing:?}", local.busid);
+                return None;
+            }
+            eprintln!("nightjar: USB {}: libusb may not open it; handing it to Linux's USB/IP server", local.busid);
+            Some(system.open_for(&local.busid, local.vid, local.pid, by_hand).map(|device| device as Arc<dyn UsbDevice>))
+        };
+        (needs_password, kernel)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (needs_password, kernel) = {
+        let _ = by_hand;
+        (false, || None)
+    };
+    // Only Linux's fallback asks for a password unless polkit authorizes the helper without
+    // interaction, so an automatic attach never brings up a prompt.
+    open_or_kernel(opened, needs_password, kernel)
+}
+
+/// Records that automatic forwarding through usbipd-win cannot run because the device is not
+/// shared yet (sharing requires Windows' administrator prompt) and returns the explanation.
+pub(crate) fn usbipd_unattended_refusal() -> String {
+    auto::note_password_failed();
+    tr("Sharing this device with usbipd-win needs administrator rights, so it isn’t attached automatically. Share it with usbipd bind, or press Forward with usbipd-win.").to_owned()
+}
+
+/// Opens `local` through usbipd-win: Windows keeps its own driver on it, and usbipd-win lends it
+/// while it is attached ([`crate::usb_windows`]). When `by_hand` is false (automatic attach),
+/// only a device already shared in usbipd-win is opened; never asks Windows for administrator
+/// rights unattended.
+#[cfg(windows)]
+fn open_usbipd(local: &Local, by_hand: bool) -> Result<Arc<dyn UsbDevice>, String> {
+    let cli = crate::usb_windows::Cli::find().ok_or_else(|| tr("usbipd-win isn’t installed. Install it, then press Refresh.").to_owned())?;
+    let journal = crate::usb_windows::Journal::real()?;
+    let nodes = crate::usb_winusb::nodes()?;
+    let instance_id = match crate::usb_winusb::instance_ids(&nodes, local.vid, local.pid, &ports_of(&local.busid)).as_slice() {
+        [] => return Err(tr("The device was unplugged.").to_owned()),
+        [id] => id.clone(),
+        _ => return Err(tr("Two identical devices are on the same port number of different USB controllers, so Nightjar can’t tell them apart for usbipd-win. Plug one into another port, then press Refresh.").to_owned()),
+    };
+    let picked = crate::usb_windows::Picked { busid: local.busid.clone(), vid: local.vid, pid: local.pid, instance_id, class: device_class(local) };
+    crate::usb_windows::open_with_for(Arc::new(cli), journal, crate::usb_windows::LOOPBACK, &picked, by_hand).map(|device| device as Arc<dyn UsbDevice>)
+}
+
+#[cfg(not(windows))]
+fn open_usbipd(_: &Local, _: bool) -> Result<Arc<dyn UsbDevice>, String> {
+    Err(trf("The device could not be opened: {}", &[&"usbipd-win"]))
+}
+
+/// USB interface class triple (`bInterfaceClass`, `bInterfaceSubClass`, `bInterfaceProtocol`).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UsbInterfaceClass {
+    pub class: u8,
+    pub subclass: u8,
+    pub protocol: u8,
+}
+
+/// Device-level and interface-level USB class descriptors used to decide whether Windows USB
+/// forwarding must temporarily tear down SDL's gamepad subsystem (`claim_opening`).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UsbClassInfo {
+    pub device_class: u8,
+    pub interfaces: Vec<UsbInterfaceClass>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_AUDIO: u8 = 0x01;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_HID: u8 = 0x03;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_PRINTER: u8 = 0x07;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_MASS_STORAGE: u8 = 0x08;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_SMART_CARD: u8 = 0x0B;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_VIDEO: u8 = 0x0E;
+#[cfg_attr(not(windows), allow(dead_code))]
+const CLASS_VENDOR_SPECIFIC: u8 = 0xFF;
+
+/// Vendors whose USB devices include gamepads/controllers (including composite pads that also
+/// expose USB Audio interfaces, such as DualSense / DualShock 4).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_known_controller_vendor(vid: u16) -> bool {
+    matches!(
+        vid,
+        0x0079 // DragonRise / Mayflash
+            | 0x044F // Thrustmaster
+            | 0x045E // Microsoft (Xbox)
+            | 0x054C // Sony (DualShock / DualSense)
+            | 0x057E // Nintendo
+            | 0x0C12 // Brook / Zeroplus
+            | 0x0E6F // PDP
+            | 0x0EB7 // Fanatec
+            | 0x0F0D // Hori
+            | 0x10F5 // Turtle Beach
+            | 0x146B // BigBen / Nacon
+            | 0x1532 // Razer
+            | 0x20D6 // PowerA
+            | 0x28DE // Valve (Steam Controller / Steam Deck)
+            | 0x2DC8 // 8BitDo
+            | 0x3285 // Nacon
+            | 0x3537 // GameSir
+    )
+}
+
+/// Whether opening `vid:pid` on Windows should trigger full SDL gamepad subsystem teardown
+/// (`claim_opening`) to release HIDAPI/DirectInput handles.
+///
+/// Flash drives, USB DACs, microphones, webcams, printers, and generic non-HID devices return
+/// `false` so bystander controllers stay connected uninterrupted.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn needs_gamepad_suspend(
+    vid: u16,
+    pid: u16,
+    info: &UsbClassInfo,
+    attached_controller: bool,
+) -> bool {
+    if attached_controller || nightjar_policy::sc26_hid::is_sc26(vid, pid) {
+        return true;
+    }
+    if info.interfaces.iter().any(|iface| {
+        iface.class == CLASS_VENDOR_SPECIFIC && matches!(iface.subclass, 0x5D | 0x47)
+    }) {
+        // Xbox 360 XInput (FF/5D) and Xbox One/Series GIP (FF/47).
+        return true;
+    }
+    if info.device_class == CLASS_HID {
+        return true;
+    }
+    if info.interfaces.is_empty() {
+        return info.device_class == 0 && is_known_controller_vendor(vid);
+    }
+    let has_non_boot_hid = info.interfaces.iter().any(|iface| {
+        iface.class == CLASS_HID && !(iface.subclass == 0x01 && matches!(iface.protocol, 0x01 | 0x02))
+    });
+    if !has_non_boot_hid {
+        return false;
+    }
+    // Composite media/storage devices (USB DACs, microphones, headsets, webcams) often expose an
+    // auxiliary HID interface for volume/mute buttons; only suspend SDL gamepads for them when
+    // they belong to a known controller vendor (e.g. DualSense / DualShock 4 audio + HID).
+    let has_media_or_storage = info.interfaces.iter().any(|iface| {
+        matches!(
+            iface.class,
+            CLASS_AUDIO | CLASS_VIDEO | CLASS_MASS_STORAGE | CLASS_PRINTER | CLASS_SMART_CARD
+        )
+    });
+    if has_media_or_storage {
+        return is_known_controller_vendor(vid);
+    }
+    true
+}
+
+/// Reads device- and interface-level USB classes of `local` without opening it.
+#[cfg(windows)]
+fn device_class_info(local: &Local) -> UsbClassInfo {
+    let Ok(context) = rusb::Context::new() else { return UsbClassInfo::default() };
+    let Ok(devices) = context.devices() else { return UsbClassInfo::default() };
+    let Some(device) = devices.iter().find(|d| {
+        busid(d.bus_number(), &d.port_numbers().unwrap_or_default()) == local.busid
+            && d.device_descriptor()
+                .is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == (local.vid, local.pid))
+    }) else {
+        return UsbClassInfo::default();
+    };
+    let device_class = device.device_descriptor().map_or(0, |d| d.class_code());
+    let interfaces = device
+        .active_config_descriptor()
+        .map(|config| {
+            config
+                .interfaces()
+                .flat_map(|iface| {
+                    iface.descriptors().map(|desc| UsbInterfaceClass {
+                        class: desc.class_code(),
+                        subclass: desc.sub_class_code(),
+                        protocol: desc.protocol_code(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    UsbClassInfo { device_class, interfaces }
+}
+
+/// bDeviceClass of `local`, or its first interface's class when that is 0, read from the
+/// descriptors libusb lists without opening it; 0 when it can't tell.
+#[cfg(windows)]
+fn device_class(local: &Local) -> u8 {
+    let info = device_class_info(local);
+    if info.device_class != 0 {
+        info.device_class
+    } else {
+        info.interfaces.first().map_or(0, |iface| iface.class)
+    }
+}
+
+/// Ownership of a `usbipd-win` bind created via UAC before suspending SDL gamepads.
+#[cfg(windows)]
+struct PreShared {
+    cli: Arc<crate::usb_windows::Cli>,
+    journal: crate::usb_windows::Journal,
+    instance_id: String,
+    guid: String,
+}
+
+#[cfg(windows)]
+impl PreShared {
+    fn undo_now(self) {
+        if let Err(e) = crate::usb_windows::unshare(&*self.cli, &self.journal, &self.instance_id, &self.guid) {
+            eprintln!("nightjar: USB: unsharing {} after failed open failed: {e}; the next start retries", self.instance_id);
+        }
+    }
+}
+
+/// Wraps a `usbipd-win` `UsbDevice` whose UAC `usbipd bind` ran ahead of SDL gamepad suspend, so
+/// detaching/closing still unbinds the share Nightjar created.
+#[cfg(windows)]
+struct PreSharedUsbDevice {
+    inner: Arc<dyn UsbDevice>,
+    shared: Mutex<Option<PreShared>>,
+}
+
+#[cfg(windows)]
+impl PreSharedUsbDevice {
+    fn release_share(&self) {
+        let Some(shared) = self.shared.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return;
+        };
+        if let Err(e) = std::thread::Builder::new().name("usbipd-unbind".into()).spawn(move || {
+            if let Err(why) = crate::usb_windows::unshare(&*shared.cli, &shared.journal, &shared.instance_id, &shared.guid) {
+                eprintln!("nightjar: USB: {} stays shared through usbipd-win until the next start: {why}", shared.instance_id);
+            }
+        }) {
+            eprintln!("nightjar: USB: no thread to unshare the device ({e}); the next start does");
+        }
+    }
+}
+
+#[cfg(windows)]
+impl UsbDevice for PreSharedUsbDevice {
+    fn describe(&self) -> nightjar_core::usb::wire::Device { self.inner.describe() }
+    fn class(&self) -> u8 { self.inner.class() }
+    fn submit(&self, transfer: nightjar_core::usb::Transfer, done: nightjar_core::usb::Completion) { self.inner.submit(transfer, done); }
+    fn unlink(&self, seqnum: u32) { self.inner.unlink(seqnum); }
+    fn close(&self) {
+        self.inner.close();
+        self.release_share();
+    }
+    fn relay(&self) -> Option<std::io::Result<Arc<dyn nightjar_core::usb::Tunnel>>> { self.inner.relay() }
+}
+
+#[cfg(windows)]
+impl Drop for PreSharedUsbDevice {
+    fn drop(&mut self) {
+        self.release_share();
+    }
+}
+
+/// Runs `usbipd-win` pre-checks and any required UAC `usbipd bind` *before* suspending SDL
+/// gamepads, so waiting on or cancelling the UAC prompt never tears down controllers.
+#[cfg(windows)]
+fn pre_share_usbipd(local: &Local, by_hand: bool) -> Result<Option<PreShared>, String> {
+    use crate::usb_windows::Usbipd;
+    let cli = Arc::new(
+        crate::usb_windows::Cli::find()
+            .ok_or_else(|| tr("usbipd-win isn’t installed. Install it, then press Refresh.").to_owned())?,
+    );
+    let journal = crate::usb_windows::Journal::real()?;
+    let nodes = crate::usb_winusb::nodes()?;
+    let instance_id = match crate::usb_winusb::instance_ids(&nodes, local.vid, local.pid, &ports_of(&local.busid)).as_slice() {
+        [] => return Err(tr("The device was unplugged.").to_owned()),
+        [id] => id.clone(),
+        _ => return Err(tr("Two identical devices are on the same port number of different USB controllers, so Nightjar can’t tell them apart for usbipd-win. Plug one into another port, then press Refresh.").to_owned()),
+    };
+    let state = cli.state()?;
+    let device = crate::usb_windows::find(&state, &instance_id)
+        .ok_or_else(|| tr("usbipd-win doesn’t list this device. Press Refresh and attach again.").to_owned())?;
+    if device.busid().is_none() {
+        return Err(tr("usbipd-win doesn’t list this device. Press Refresh and attach again.").to_owned());
+    }
+    if !by_hand && !device.shared() && !device.attached() {
+        return Err(usbipd_unattended_refusal());
+    }
+    // Verify usbipd-win's service answers on loopback before triggering UAC or suspending pads.
+    std::net::TcpStream::connect_timeout(&crate::usb_windows::LOOPBACK, Duration::from_secs(3))
+        .map_err(|_| tr("usbipd-win isn’t running: start its service, then retry.").to_owned())?;
+    match crate::usb_windows::share_for(&*cli, &journal, device, by_hand)? {
+        crate::usb_windows::Share::Ours { instance_id, guid } => Ok(Some(PreShared { cli, journal, instance_id, guid })),
+        crate::usb_windows::Share::Theirs => Ok(None),
+    }
+}
+
+/// How a device is opened for an attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// libusb, WinUSB or Linux's usbip-host, as [`open`] chooses.
+    Direct,
+    /// usbipd-win, which the user asked for ([`open_usbipd`]).
+    Usbipd,
+}
+
+/// libusb's answer for a device, with Linux's own USB/IP server ([`usb_linux`](crate::usb_linux))
+/// taking over when libusb was refused permission (`EACCES`, no udev rule gives the user the
+/// device): `kernel` opens it there, or is None when that can't run on this computer. The udev
+/// advice stays when there is no such fallback, and follows the fallback's own failure. That
+/// server asks for the password (polkit's `auth_admin`, every time), so an `unattended` attach
+/// (the automatic one) never starts it: it keeps the udev advice and counts as a password that
+/// did not go through, which leaves the device to an attach by hand ([`auto`]).
+fn open_or_kernel<T>(opened: Result<T, rusb::Error>, unattended: bool, kernel: impl FnOnce() -> Option<Result<T, String>>) -> Result<T, String> {
+    match opened {
+        Err(rusb::Error::Access) if unattended => {
+            auto::note_password_failed();
+            Err(open_error(rusb::Error::Access))
+        }
+        Err(rusb::Error::Access) => match kernel() {
+            Some(Ok(device)) => Ok(device),
+            Some(Err(why)) => Err(format!("{why} {}", open_error(rusb::Error::Access))),
+            None => Err(open_error(rusb::Error::Access)),
+        },
+        other => other.map_err(open_error),
+    }
+}
+
+/// Returns whether Linux's kernel helper requires a password prompt for this open: true when
+/// started automatically (`!by_hand`) and polkit will not authorize the helper non-interactively
+/// (`!allows_unattended()`).
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn unattended_requires_password(by_hand: bool, allows_unattended: impl FnOnce() -> bool) -> bool {
+    !by_hand && !allows_unattended()
+}
+
+/// Linux's USB/IP server for a device that goes there first (`Local::kernel`: a webcam or an
+/// audio device). It asks for the password (polkit's `auth_admin`), so an `unattended` attach
+/// (the automatic one when polkit would prompt) never starts `kernel`: it says to press Attach
+/// and counts as a password that did not go through, leaving the device to an attach by hand
+/// ([`auto`]). When a local polkit rule authorizes the helper without a prompt, `unattended` is
+/// false and the helper runs.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn kernel_by_hand<T>(unattended: bool, kernel: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    if unattended {
+        auto::note_password_failed();
+        return Err(tr("Forwarding this device needs your password, so it isn’t attached automatically. Press Attach to forward it.").to_owned());
+    }
+    kernel()
+}
+
+fn open_error(e: rusb::Error) -> String {
+    match e {
+        rusb::Error::Access if cfg!(windows) => tr("Windows refused to open the device; another program may be using it.").to_owned(),
+        rusb::Error::Access => tr("No permission to open the device. Add a udev rule that gives your user access to it.").to_owned(),
+        rusb::Error::Busy => tr("Another driver or program holds the device.").to_owned(),
+        rusb::Error::NoDevice | rusb::Error::NotFound => tr("The device was unplugged.").to_owned(),
+        rusb::Error::NotSupported if cfg!(windows) => Blocked::NoWinUsb(tr("another driver").to_owned()).message(),
+        e => trf("The device could not be opened: {}", &[&e]),
+    }
+}
+
+/// The stream controls' USB section: the devices plugged in here, and what the PC made of
+/// each one the user attached.
+type ListedResult = Option<Result<Vec<Local>, String>>;
+
+/// Local USB devices the user attaches and detaches from the stream controls.
+pub struct Panel {
+    forwarder: Arc<Forwarder>,
+    /// Listed in the background when the section is first drawn and on Refresh.
+    local: Option<Vec<Local>>,
+    /// The last thing that failed, until the next action.
+    pub error: Option<String>,
+    /// Devices being opened on their own thread, and what failed there, until the next draw shows it.
+    opening: Arc<Mutex<Opening>>,
+    /// Background device enumeration in flight (`refresh` / `local`).
+    listing: Arc<AtomicBool>,
+    listed: Arc<Mutex<ListedResult>>,
+    /// The devices (by [`auto_key`]) attached whenever they are plugged in during a stream.
+    auto: Arc<Mutex<Vec<String>>>,
+    /// Set when the user changed `auto`, until the settings are saved.
+    auto_changed: bool,
+    /// Dropped with the panel, which ends the thread that attaches `auto`'s devices.
+    auto_thread: Option<std::sync::mpsc::Sender<()>>,
+    /// The devices (by [`auto_key`]) whose password prompt was cancelled: the automatic attach
+    /// leaves them alone until the user attaches one by hand or ticks Automatic again.
+    quiet: Arc<Mutex<Vec<String>>>,
+    /// What this stream's forwarded devices are claimed as ([`crate::usb_arbitration`]), so
+    /// the panel's end gives every controller among them back.
+    owner: u64,
+    /// The shares Nightjar left in usbipd-win when it stopped, as the last list found them.
+    usbipd_left: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+struct Opening {
+    busids: Vec<String>,
+    failed: Option<String>,
+}
+
+impl Opening {
+    /// Marks `busid` as currently opening; returns `false` if already in flight.
+    fn try_start(&mut self, busid: &str) -> bool {
+        if self.busids.iter().any(|b| b == busid) {
+            return false;
+        }
+        self.busids.push(busid.to_owned());
+        true
+    }
+
+    fn finish(&mut self, busid: &str) {
+        self.busids.retain(|b| b != busid);
+    }
+}
+
+/// Ensures `busid` is removed from `Opening::busids` even if `open`/`attach` panics.
+struct OpeningGuard<'a> {
+    opening: &'a Mutex<Opening>,
+    busid: String,
+}
+
+impl Drop for OpeningGuard<'_> {
+    fn drop(&mut self) {
+        self.opening.lock().unwrap_or_else(PoisonError::into_inner).finish(&self.busid);
+    }
+}
+
+/// Opens and attaches `local`, which the caller marked as being opened (`by_hand`: the user
+/// started it, not the automatic attach); returns whether attach succeeded, and records any
+/// failure on the panel. A failure behind the password puts `local` on `quiet`
+/// ([`auto::hushed_on_password_failure`]).
+fn attach_tracked(forwarder: &Forwarder, owner: u64, (route, by_hand): (Route, bool), opening: &Mutex<Opening>, quiet: &Mutex<Vec<String>>, local: &Local) -> bool {
+    let _guard = OpeningGuard { opening, busid: local.busid.clone() };
+    match auto::hushed_on_password_failure(quiet, local, || attach_now(forwarder, owner, route, by_hand, local)) {
+        Ok(_) => true,
+        Err(e) => {
+            opening.lock().unwrap_or_else(PoisonError::into_inner).failed = Some(e);
+            false
+        }
+    }
+}
+
+impl Panel {
+    /// `auto`: the devices to attach whenever they are plugged in (the `usb_auto` setting).
+    pub fn new(forwarder: Forwarder, auto: Vec<String>) -> Self {
+        let mut panel = Self {
+            forwarder: Arc::new(forwarder), local: None, error: None, opening: Arc::default(),
+            listing: Arc::new(AtomicBool::new(false)), listed: Arc::default(),
+            auto: Arc::new(Mutex::new(auto)), auto_changed: false, auto_thread: None, quiet: Arc::default(),
+            owner: crate::usb_arbitration::Registry::global().owner(), usbipd_left: Arc::default(),
+        };
+        panel.start_auto();
+        panel
+    }
+
+    fn opening(&self) -> MutexGuard<'_, Opening> {
+        self.opening.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `local` is being opened.
+    pub fn is_opening(&self, local: &Local) -> bool {
+        self.opening().busids.contains(&local.busid)
+    }
+
+    fn apply_listed(&mut self) {
+        if let Some(result) = self.listed.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            match result {
+                Ok(local) => {
+                    for device in &local {
+                        if device.usbipd.is_shared() {
+                            self.unhush(device);
+                        }
+                    }
+                    self.local = Some(local);
+                }
+                Err(e) => {
+                    eprintln!("nightjar: USB: {e}");
+                    self.local.get_or_insert_with(Vec::new);
+                    self.error = Some(e);
+                }
+            }
+        }
+    }
+
+    /// The devices here, triggering a background list if they haven't been listed yet.
+    pub fn local(&mut self) -> &[Local] {
+        self.apply_listed();
+        if self.local.is_none() { self.refresh(); }
+        self.local.as_deref().unwrap_or_default()
+    }
+
+    /// Starts enumerating plugged-in USB devices on a background thread (coalescing concurrent clicks).
+    pub fn refresh(&mut self) {
+        self.apply_listed();
+        if self.listing.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        let (listing, listed, usbipd_left) = (self.listing.clone(), self.listed.clone(), self.usbipd_left.clone());
+        let spawned = std::thread::Builder::new().name("usb-list".into()).spawn(move || {
+            struct Clear<'a>(&'a AtomicBool);
+            impl Drop for Clear<'_> {
+                fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+            }
+            let _clear = Clear(&listing);
+            let result = list();
+            *listed.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+            // After the list, which shouldn't wait for usbipd-win's answer.
+            #[cfg(windows)]
+            usbipd_left.store(crate::usb_windows::leftovers(), Ordering::Relaxed);
+            #[cfg(not(windows))]
+            let _ = &usbipd_left;
+        });
+        if let Err(e) = spawned {
+            self.listing.store(false, Ordering::Release);
+            let message = trf("USB devices could not be listed: {}", &[&e]);
+            eprintln!("nightjar: USB: {message}");
+            self.local.get_or_insert_with(Vec::new);
+            self.error = Some(message);
+        }
+    }
+
+    pub fn attachments(&self) -> Vec<Attachment> {
+        self.forwarder.list()
+    }
+
+    /// The attachment of `local` that is still going, if any.
+    pub fn active(&self, local: &Local) -> Option<Attachment> {
+        self.attachments().into_iter().find(|a| a.is_active() && a.busid == local.busid)
+    }
+
+    pub fn active_busid(&self, busid: &str) -> bool {
+        self.attachments().iter().any(|a| a.is_active() && a.busid == busid)
+    }
+
+    pub fn take_opening_failed(&mut self) -> Option<String> {
+        self.opening().failed.take()
+    }
+
+    pub fn attach_busid(&mut self, busid: &str) {
+        if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
+            self.attach(&device);
+        }
+    }
+
+    pub fn set_auto_busid(&mut self, busid: &str, on: bool) {
+        if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
+            self.set_auto(&device, on);
+        }
+    }
+
+    /// Forwards `local` through usbipd-win, as the user asked (Windows has another driver on it).
+    pub fn attach_usbipd_busid(&mut self, busid: &str) {
+        if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
+            self.unhush(&device);
+            self.start_attach(&device, Route::Usbipd);
+        }
+    }
+
+    /// Attaches `local`, as the user asked: its password may be asked for again.
+    pub fn attach(&mut self, local: &Local) {
+        self.unhush(local);
+        self.start_attach(local, Route::Direct);
+    }
+
+    /// The shares Nightjar left in usbipd-win when it stopped (as the last list found them), and
+    /// whether they are being given back. Picks up how the last giving back went: a failure is
+    /// the panel's error, and the list is read again.
+    pub fn usbipd_left(&mut self) -> (usize, bool) {
+        #[cfg(windows)]
+        if let Some(given) = crate::usb_windows::take_given_back() {
+            if let Err(e) = given { self.error = Some(e); }
+            self.refresh();
+        }
+        #[cfg(windows)]
+        let giving = crate::usb_windows::giving_back();
+        #[cfg(not(windows))]
+        let giving = false;
+        (self.usbipd_left.load(Ordering::Relaxed), giving)
+    }
+
+    /// Gives back what Nightjar left shared in usbipd-win, as the user asked (Windows asks for
+    /// administrator rights).
+    pub fn give_back_usbipd(&mut self) {
+        self.error = None;
+        #[cfg(windows)]
+        crate::usb_windows::give_back_in_background();
+    }
+
+    fn start_attach(&mut self, local: &Local, route: Route) {
+        self.error = None;
+        if !self.opening().try_start(&local.busid) { return; }
+        // Opening devices (SetupAPI/libusb string reads, WinUSB handles, usbip-host bind) runs off the drawing thread.
+        let busid = local.busid.clone();
+        let (forwarder, opening, quiet, local, owner) = (self.forwarder.clone(), self.opening.clone(), self.quiet.clone(), local.clone(), self.owner);
+        let spawned = std::thread::Builder::new().name("usb-open".into()).spawn(move || {
+            let _ = attach_tracked(&forwarder, owner, (route, true), &opening, &quiet, &local);
+        });
+        if let Err(e) = spawned {
+            self.opening().finish(&busid);
+            self.error = Some(trf("The device could not be opened: {}", &[&e]));
+        }
+    }
+
+    pub fn detach(&mut self, request_id: u32) {
+        self.error = None;
+        if !self.forwarder.detach(request_id) { self.error = Some(tr("The device was no longer attached.").to_owned()); }
+    }
+
+    pub fn on_message(&self, message: nightjar_core::usb::UsbMessage) {
+        self.forwarder.on_message(message);
+    }
+}
+
+/// Whether the PC forwards USB devices and lets this device attach them. `native` is the PC's
+/// native capabilities, None when there was nothing to ask (a host without the native API).
+pub fn availability(caps: &HostCapabilities, native: Option<Result<NativeCapabilities, String>>) -> Availability {
+    match native {
+        None => caps.availability(Feature::UsbForwarding),
+        Some(Ok(native)) => caps.with_native(&native).availability(Feature::UsbForwarding),
+        Some(Err(e)) => {
+            eprintln!("nightjar: USB: the PC's capabilities could not be read: {e}");
+            Availability::Unknown
+        }
+    }
+}
+
+/// Why the stream controls offer no USB devices although the setting is on, or None when the
+/// PC forwards them and lets this device attach them.
+pub fn refusal(availability: Availability) -> Option<&'static str> {
+    match availability {
+        Availability::Supported => None,
+        Availability::Unsupported(Some(Reason::UsbPermission)) => Some(en(
+            "This PC has not allowed USB devices for this device. On the PC, open the web UI’s Devices page and allow USB devices for it.",
+        )),
+        // A host without the native API is a 2.6.x one or another family: it doesn't offer it.
+        Availability::Unsupported(_) => Some(en("The PC does not forward USB devices.")),
+        Availability::Unknown => Some(en("Could not ask the PC whether it forwards USB devices.")),
+    }
+}
+
+impl Drop for Panel {
+    /// The stream is over: a device still being opened finds the forwarder ended, and every
+    /// controller forwarded during it is read here again.
+    fn drop(&mut self) {
+        self.forwarder.end();
+        crate::usb_arbitration::Registry::global().release_owner(self.owner);
+    }
+}
+
+/// How long opening a device waits for the gamepads to let go of it, should it be one.
+const ARBITRATION_WAIT: Duration = Duration::from_millis(1000);
+
+/// Opens `local` and asks the PC to attach it; what failed, for the user. A controller among
+/// them is paused here from now until the attachment ends ([`crate::usb_arbitration`]).
+fn attach_now(forwarder: &Forwarder, owner: u64, route: Route, by_hand: bool, local: &Local) -> Result<u32, String> {
+    if forwarder.is_ended() {
+        return Err(attach_error(&AttachError::Ended));
+    }
+    // An unshared usbipd-win device needs Windows' administrator prompt, so automatic attach
+    // refuses it before claiming controller arbitration (avoiding a needless gamepad drop).
+    if route == Route::Usbipd && !by_hand && !local.usbipd.is_shared() {
+        let why = usbipd_unattended_refusal();
+        eprintln!("nightjar: USB {}: attaching {} failed: {why}", local.busid, local.name);
+        return Err(why);
+    }
+    use crate::usb_arbitration::{Arbitrated, Forwarded, Registry};
+    #[cfg(windows)]
+    let pre_shared = if route == Route::Usbipd && by_hand && !local.usbipd.is_shared() {
+        match pre_share_usbipd(local, by_hand) {
+            Ok(shared) => shared,
+            Err(why) => {
+                eprintln!("nightjar: USB {}: attaching {} failed: {why}", local.busid, local.name);
+                return Err(why);
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(windows)]
+    let suspend_pads = {
+        let info = device_class_info(local);
+        let attached_pad = crate::gamepad::Gamepads::is_attached_usb_id(local.vid, local.pid);
+        needs_gamepad_suspend(local.vid, local.pid, &info, attached_pad)
+    };
+    #[cfg(not(windows))]
+    let suspend_pads = false;
+    let device = Forwarded::new(local.vid, local.pid, &local.busid);
+    let claim = if suspend_pads {
+        Registry::global().claim_opening(owner, device)
+    } else {
+        Registry::global().claim(owner, device)
+    };
+    if !claim.wait_applied(ARBITRATION_WAIT) {
+        eprintln!("nightjar: USB {}: the controllers did not let go in time; opening it anyway", local.busid);
+    }
+    let opened = match route {
+        Route::Direct => open(local, by_hand),
+        Route::Usbipd => open_usbipd(local, by_hand),
+    };
+    claim.finish_opening();
+    #[cfg(windows)]
+    let opened = match (opened, pre_shared) {
+        (Ok(device), Some(shared)) => Ok(Arc::new(PreSharedUsbDevice { inner: device, shared: Mutex::new(Some(shared)) }) as Arc<dyn UsbDevice>),
+        (Ok(device), None) => Ok(device),
+        (Err(e), Some(shared)) => {
+            shared.undo_now();
+            Err(e)
+        }
+        (Err(e), None) => Err(e),
+    };
+    let attached = opened.and_then(|device| forwarder.attach(Arbitrated::wrap(device, claim), &local.name).map_err(|e| attach_error(&e)));
+    match &attached {
+        Ok(request_id) => eprintln!("nightjar: USB {}: asked the PC to attach {} ({:04x}:{:04x}), request {request_id}", local.busid, local.name, local.vid, local.pid),
+        Err(e) => eprintln!("nightjar: USB {}: attaching {} failed: {e}", local.busid, local.name),
+    }
+    attached
+}
+
+fn attach_error(e: &AttachError) -> String {
+    match e {
+        AttachError::Ended => tr("The stream ended.").to_owned(),
+        AttachError::Busy => tr("The device is attached already.").to_owned(),
+        AttachError::Invalid => tr("The device’s name or bus ID can’t be sent to the PC.").to_owned(),
+        AttachError::Send(SendError::Unsupported) => tr("The PC does not forward USB devices.").to_owned(),
+        AttachError::Send(e) => trf("The request did not reach the PC: {}", &[&format!("{e:?}")]),
+    }
+}
+
+/// What the user sees of an attachment's phase.
+pub fn phase_label(phase: &Phase) -> String {
+    match phase {
+        Phase::Asking => tr("Asking the PC").to_owned(),
+        Phase::Opening => tr("Connecting").to_owned(),
+        Phase::Attached => tr("Attached").to_owned(),
+        Phase::Ended { error: Some(error), .. } => trf("Failed: {}", &[error]),
+        Phase::Ended { state, reason, error: None } => match (state, reason) {
+            (_, UsbReason::Permission) => tr("The PC has not allowed USB devices for this client.").to_owned(),
+            (_, UsbReason::Disabled) => tr("USB forwarding is off on the PC.").to_owned(),
+            (_, UsbReason::Limit) => tr("The PC has as many USB devices attached as it allows.").to_owned(),
+            (_, UsbReason::Driver) => tr("The PC’s USB/IP driver is missing or failed.").to_owned(),
+            (_, UsbReason::TunnelTimeout) => tr("The connection to the PC timed out.").to_owned(),
+            (_, UsbReason::DeviceError) => tr("The device stopped answering.").to_owned(),
+            (_, UsbReason::SessionEnd) => tr("Detached when the stream ended.").to_owned(),
+            (UsbState::Refused, _) => tr("The PC refused the device.").to_owned(),
+            (UsbState::Failed, _) => tr("Attaching failed on the PC.").to_owned(),
+            _ => tr("Detached").to_owned(),
+        },
+    }
+}
+
+/// Whether the phase is an ending the user should notice.
+pub fn phase_failed(phase: &Phase) -> bool {
+    matches!(phase, Phase::Ended { error: Some(_), .. } | Phase::Ended { state: UsbState::Refused | UsbState::Failed, .. })
+        || matches!(phase, Phase::Ended { reason, .. } if !matches!(reason, UsbReason::None | UsbReason::SessionEnd))
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    #[test]
+    fn opening_dedups_concurrent_opens_and_guard_releases_busid() {
+        let opening = Mutex::new(Opening::default());
+        assert!(opening.lock().unwrap().try_start("1-2"));
+        assert!(!opening.lock().unwrap().try_start("1-2"), "concurrent open for same busid rejected");
+        assert!(opening.lock().unwrap().try_start("1-3"), "distinct busid allowed");
+        {
+            let _guard = OpeningGuard { opening: &opening, busid: "1-2".into() };
+            assert!(opening.lock().unwrap().busids.contains(&"1-2".to_owned()));
+        }
+        assert!(!opening.lock().unwrap().busids.contains(&"1-2".to_owned()), "guard releases busid on drop");
+        assert!(opening.lock().unwrap().try_start("1-2"), "busid can be opened again after release");
+        opening.lock().unwrap().finish("1-2");
+        opening.lock().unwrap().finish("1-3");
+        assert!(opening.lock().unwrap().busids.is_empty());
+    }
+
+    #[test]
+    fn windows_gamepad_suspend_skips_storage_dac_mic_webcam_and_matches_controllers() {
+        let iface = |class, subclass, protocol| UsbInterfaceClass { class, subclass, protocol };
+        // Flash drive (Mass Storage 0x08): never suspends SDL gamepads.
+        let flash = UsbClassInfo { device_class: 0, interfaces: vec![iface(0x08, 0x06, 0x50)] };
+        assert!(!needs_gamepad_suspend(0x0781, 0x5583, &flash, false));
+        // USB DAC / microphone with Audio (0x01) + auxiliary HID volume/mute buttons (0x03).
+        let dac = UsbClassInfo {
+            device_class: 0,
+            interfaces: vec![iface(0x01, 0x01, 0x00), iface(0x01, 0x02, 0x00), iface(0x03, 0x00, 0x00)],
+        };
+        assert!(!needs_gamepad_suspend(0x1235, 0x8210, &dac, false));
+        // Webcam with Video (0x0E) + Audio (0x01) + HID (0x03).
+        let webcam = UsbClassInfo {
+            device_class: 0xEF,
+            interfaces: vec![iface(0x0E, 0x01, 0x00), iface(0x01, 0x01, 0x00), iface(0x03, 0x00, 0x00)],
+        };
+        assert!(!needs_gamepad_suspend(0x046D, 0x085C, &webcam, false));
+        // Boot keyboard / mouse only: never suspends SDL gamepads.
+        let keyboard = UsbClassInfo { device_class: 0, interfaces: vec![iface(0x03, 0x01, 0x01)] };
+        assert!(!needs_gamepad_suspend(0x045E, 0x07B2, &keyboard, false));
+
+        // DualSense (Sony 0x054C:0x0CE6) with Audio + HID: MUST suspend.
+        assert!(needs_gamepad_suspend(0x054C, 0x0CE6, &dac, false));
+        // Xbox One/Series controller (vendor-specific GIP 0xFF/0x47): MUST suspend.
+        let xbox = UsbClassInfo { device_class: 0xFF, interfaces: vec![iface(0xFF, 0x47, 0xD0)] };
+        assert!(needs_gamepad_suspend(0x045E, 0x0B12, &xbox, false));
+        // Generic HID gamepad / fightstick from unknown vendor: MUST suspend.
+        let generic_pad = UsbClassInfo { device_class: 0, interfaces: vec![iface(0x03, 0x00, 0x00)] };
+        assert!(needs_gamepad_suspend(0x1234, 0x5678, &generic_pad, false));
+        // Any currently attached SDL gamepad (even if unknown class): MUST suspend.
+        assert!(needs_gamepad_suspend(0x9999, 0x0001, &flash, true));
+    }
+}

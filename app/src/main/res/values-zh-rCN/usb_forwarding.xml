@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_usb_forwarding">转发 USB 设备</string>
-    <string name="summary_usb_forwarding">在串流菜单中加入 USB 设备：插在本设备上的数位板或安全密钥等设备随后可在电脑上使用。需要电脑提供 USB 转发。</string>
+    <string name="title_usb_forwarding">USB 转发</string>
+    <string name="summary_usb_forwarding">通过控制中心将已插入的 USB 设备（如数位板或安全密钥）转发至电脑。需要电脑支持。</string>
     <string name="stream_usb_devices">USB 设备</string>
     <string name="usb_forwarding_pick_title">转发 USB 设备</string>
+    <string name="usb_forwarding_auto_button">自动</string>
+    <string name="usb_forwarding_auto_title">插入时始终转发</string>
     <string name="usb_forwarding_none">没有可转发的 USB 设备。集线器和本应用自行驱动的手柄不会列出。</string>
     <string name="usb_forwarding_detach">断开 %1$s</string>
     <string name="usb_forwarding_asking">正在请求电脑连接 %1$s…</string>

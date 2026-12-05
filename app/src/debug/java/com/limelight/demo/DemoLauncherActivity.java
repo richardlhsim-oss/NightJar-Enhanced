@@ -83,6 +83,9 @@ public final class DemoLauncherActivity extends Activity {
         DemoFixtures.noArt = getIntent().getBooleanExtra("noart", false);
         DemoFixtures.roleTiles = getIntent().getBooleanExtra("roles", false);
         DemoFixtures.sunshineHost = "sunshine".equals(getIntent().getStringExtra("host"));
+        // "arr": a screen with adaptive refresh, so Variable refresh rate is offered on any device.
+        com.limelight.binding.video.DisplayFrameRatePolicy.vrrOfferedOverride =
+                getIntent().getBooleanExtra("arr", false) ? Boolean.TRUE : null;
         // "--ez asleep true": the Laptop is away with a saved library and wakes a few seconds after Wake (DemoAsleep).
         boolean asleep = getIntent().getBooleanExtra("asleep", false);
         DemoFixtures.nativeApiHost = "native".equals(getIntent().getStringExtra("host")) || asleep;
@@ -146,6 +149,7 @@ public final class DemoLauncherActivity extends Activity {
                 .putExtra("dlg", getIntent().getStringExtra("dlg"))
                 .putExtra("align", getIntent().getStringExtra("align"))
                 .putExtra("pairwait", getIntent().getBooleanExtra("pairwait", false))
+                .putExtra("setupcard", getIntent().getBooleanExtra("setupcard", false))
                 .putExtra("orientation", getIntent().getStringExtra("orientation"))
                 .putExtra("hint", getIntent().getBooleanExtra("hint", false))
                 .putExtra("touch", getIntent().getStringExtra("touch"))
@@ -156,6 +160,7 @@ public final class DemoLauncherActivity extends Activity {
                 .putExtra("orientation", getIntent().getStringExtra("orientation"))
                 .putExtra("size", getIntent().getStringExtra("size"))
                 .putExtra("page", getIntent().getStringExtra("page"))
+                .putExtra(com.limelight.preferences.StreamSettings.EXTRA_SECTION, getIntent().getStringExtra("page"))
                 // Settings as the shell bar opens it: a top-level page with no back arrow.
                 .putExtra(com.limelight.ui.ShellBar.EXTRA_FROM_SHELL, "settings".equals(screen))
                 .putExtra(com.limelight.console.AllGamesActivity.EXTRA_FILTER, getIntent().getStringExtra("filter"))

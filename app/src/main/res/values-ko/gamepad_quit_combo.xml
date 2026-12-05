@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_list_gamepad_quit_combo">컨트롤러 종료 조합</string>
-    <string name="summary_list_gamepad_quit_combo">이 버튼들을 누르고 있으면 스트림을 종료합니다. 모두 놓으면 종료됩니다. 끄면 Start+Select+LB+RB로 여는 스트림 메뉴를 사용합니다. 다음 스트림부터 적용됩니다.</string>
+    <string name="title_list_gamepad_quit_combo">스트림 종료 단축키</string>
+    <string name="summary_list_gamepad_quit_combo">제어 센터를 열지 않고 스트림을 종료할 때 길게 누르는 버튼 조합입니다. 게임에서 쓰지 않는 조합을 선택하세요.</string>
     <string name="gamepad_quit_combo_off">끔</string>
     <string name="stream_controller_mouse">컨트롤러 마우스</string>
-    <string name="title_list_guide_menu_hold">Guide 길게 눌러 스트림 메뉴 열기</string>
-    <string name="summary_list_guide_menu_hold">짧게 누르면 Guide로 PC에 전달됩니다. 다음 스트림부터 적용됩니다.</string>
+    <string name="title_list_guide_menu_hold">제어 센터 열기 Guide 길게 누르기</string>
+    <string name="summary_list_guide_menu_hold">제어 센터를 열기 위해 Guide 버튼을 길게 누르는 시간입니다(짧게 누르면 PC로 전달). 게임에서 Guide 길게 누르기를 쓴다면 끄세요.</string>
 </resources>

@@ -2,6 +2,9 @@
 //! H.264 and HEVC, the IDR and RFI wait states, and loss reporting. Port of
 //! `VideoDepacketizer.c` and Nightjar's `android_depacketizer.c` (PyroWave record envelopes).
 
+mod annexb;
+mod pyrowave;
+
 use std::ops::Range;
 
 use super::{
@@ -12,16 +15,6 @@ use super::{
 
 const CONSECUTIVE_DROP_LIMIT: u32 = 120;
 
-const H264_NAL_TYPE_SEI: u8 = 6;
-const H264_NAL_TYPE_SPS: u8 = 7;
-const H264_NAL_TYPE_PPS: u8 = 8;
-const H264_NAL_TYPE_AUD: u8 = 9;
-const HEVC_NAL_TYPE_VPS: u8 = 32;
-const HEVC_NAL_TYPE_SPS: u8 = 33;
-const HEVC_NAL_TYPE_PPS: u8 = 34;
-const HEVC_NAL_TYPE_AUD: u8 = 35;
-const HEVC_NAL_TYPE_SEI: u8 = 39;
-
 const NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME: u8 = 0x1;
 
 /// Flags of each packet in a PyroWave records envelope (`pyrowave-renderer/frame.h`).
@@ -29,7 +22,6 @@ pub const PYRO_PACKET_CONTIGUOUS: u32 = 1;
 pub const PYRO_PACKET_RECORD_START: u32 = 2;
 pub const PYRO_PACKET_FRAME_START: u32 = 4;
 pub const PYRO_PACKET_FRAME_END: u32 = 8;
-pub const PYRO_MAX_FRAME_BYTES: usize = 4092 * 1400;
 
 /// A window into a packet payload (`BUFFER_DESC`).
 #[derive(Clone, Copy)]
@@ -41,11 +33,14 @@ struct Desc {
 pub(super) struct Depacketizer {
     codec: Codec,
     sunshine: bool,
-    frame_type_header: bool,
     header_size: fn(u8) -> u32,
     records: bool,
     /// Give each envelope packet to the sink as it is appended ([`VideoSink::chunk`]).
     early: bool,
+    /// The largest PyroWave payload one packet may carry, and the largest frame assembled:
+    /// 1400 and 4092 x 1400 for a stock stream, the negotiated size and 4092 times it for jumbo.
+    max_packet_bytes: usize,
+    max_frame_bytes: usize,
     colorspace: u8,
     pub(super) hdr_active: bool,
 
@@ -71,12 +66,40 @@ pub(super) struct Depacketizer {
     drop_state_pending: bool,
     idr_frame_processed: bool,
     consecutive_frame_drops: u32,
+    /// The decode queue overflowed and since then only whole frames were dropped, waiting for
+    /// the key frame it requested: those are the decoder's backlog, not network loss. Any other
+    /// drop (a lost or abandoned frame) ends it.
+    decoder_overflow: bool,
 
     pyro_last_block: u8,
     pyro_last_block_ended: bool,
 
     /// The SEI ranges a key frame's first packet holds back, kept for its capacity.
     held: Vec<Range<usize>>,
+
+    /// Packets of the frame in progress processed ahead of its last block
+    /// ([`Self::queue_ahead`]), and the state from before the first of them.
+    ahead: usize,
+    rewind_to: Rewind,
+}
+
+/// The state a packet that only builds the frame can change ([`Depacketizer::is_quiet`]).
+#[derive(Clone, Copy, Default)]
+struct Rewind {
+    data_len: usize,
+    buffers_len: usize,
+    waiting_for_next_successful_frame: bool,
+    waiting_for_idr_frame: bool,
+    waiting_for_ref_inval_frame: bool,
+    last_packet_in_stream: u32,
+    decoding_frame: bool,
+    frame_type: FrameType,
+    last_packet_payload_length: u16,
+    synthetic_pts_base_us: u64,
+    frame_host_processing_latency: u16,
+    first_packet_receive_time_us: u64,
+    first_packet_presentation_time: u64,
+    first_packet_rtp_timestamp: u32,
 }
 
 /// Frame header length by host version and the header's first byte.
@@ -85,28 +108,27 @@ fn header_size_for(config: &VideoConfig) -> fn(u8) -> u32 {
         |first| if first == 0x01 { 8 } else { 44 }
     } else if config.at_least(7, 1, 446) {
         |first| if first == 0x01 { 8 } else { 41 }
-    } else if config.at_least(7, 1, 415) {
-        |first| if first == 0x01 { 8 } else { 24 }
-    } else if config.at_least(7, 1, 350) {
-        |_| 8
-    } else if config.at_least(7, 1, 320) {
-        |_| 12
-    } else if config.at_least(5, 0, 0) {
-        |_| 8
     } else {
-        |_| 0
+        |first| if first == 0x01 { 8 } else { 24 }
     }
 }
 
 impl Depacketizer {
     pub(super) fn new(config: &VideoConfig) -> Self {
+        // Stock streams keep their old 1400-byte allowance even though an encrypted stream
+        // negotiates 1360; a jumbo stream gets the size it announced.
+        let max_packet_bytes = config
+            .packet_size
+            .max(1400)
+            .min(rubylight_protocol::video_packet::MAX_VIDEO_PACKET as usize);
         Self {
             codec: config.codec(),
             sunshine: config.sunshine(),
-            frame_type_header: config.at_least(7, 1, 350),
             header_size: header_size_for(config),
             records: config.pyrowave_records,
             early: config.pyrowave_records && config.early_chunks,
+            max_packet_bytes,
+            max_frame_bytes: 4092 * max_packet_bytes,
             colorspace: config.colorspace,
             hdr_active: false,
             data: Vec::new(),
@@ -129,9 +151,12 @@ impl Depacketizer {
             drop_state_pending: false,
             idr_frame_processed: false,
             consecutive_frame_drops: 0,
+            decoder_overflow: false,
             pyro_last_block: 0,
             pyro_last_block_ended: false,
             held: Vec::new(),
+            ahead: 0,
+            rewind_to: Rewind::default(),
         }
     }
 
@@ -139,8 +164,33 @@ impl Depacketizer {
         self.data.reserve(bytes);
     }
 
+    /// The largest frame this stream may assemble: 4092 packets of its negotiated size.
+    #[cfg(test)]
+    pub(super) fn max_frame_bytes(&self) -> usize {
+        self.max_frame_bytes
+    }
+
+    /// Strict key-frame recovery from now on (`VideoReceiver::recover_with_idr_only`); a wait
+    /// for an invalidation becomes a wait for a key frame.
+    pub(super) fn require_idr(&mut self) {
+        // Already strict: nothing changes, so the blocks processed ahead stay processed.
+        if self.strict_idr_frame_wait && !self.waiting_for_ref_inval_frame {
+            return;
+        }
+        self.rewind();
+        self.strict_idr_frame_wait = true;
+        if std::mem::take(&mut self.waiting_for_ref_inval_frame) {
+            self.waiting_for_idr_frame = true;
+        }
+    }
+
     pub(super) fn idr_frame_processed(&mut self) {
         self.idr_frame_processed = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn idr_decoded(&self) -> bool {
+        self.idr_frame_processed
     }
 
     fn cleanup_frame_state(&mut self) {
@@ -150,9 +200,21 @@ impl Depacketizer {
 
     /// Drops the frame in progress and decides whether recovery needs a key frame or RFI.
     fn drop_frame_state<S: VideoSink>(&mut self, io: &mut Io<S>) {
-        self.drop_state_pending = false;
+        self.decoder_overflow = false;
         io.stats.frame_drops += 1;
+        self.reset_dropped_frame(io);
+    }
 
+    /// Drops a frame that arrived whole but has no room in the decode queue: the overflowing
+    /// frame and every whole frame dropped until the key frame it requested.
+    fn drop_frame_state_for_decoder<S: VideoSink>(&mut self, io: &mut Io<S>) {
+        self.decoder_overflow = true;
+        io.stats.decoder_drops += 1;
+        self.reset_dropped_frame(io);
+    }
+
+    fn reset_dropped_frame<S: VideoSink>(&mut self, io: &mut Io<S>) {
+        self.drop_state_pending = false;
         if self.strict_idr_frame_wait
             || !self.idr_frame_processed
             || self.waiting_for_idr_frame
@@ -174,168 +236,12 @@ impl Depacketizer {
     }
 
     pub(super) fn request_decoder_refresh<S: VideoSink>(&mut self, sink: &mut S) {
+        self.rewind();
         self.waiting_for_idr_frame = true;
         sink.flush_frames();
         // Dropped at the next frame boundary, where it cannot corrupt a frame in progress.
         self.drop_state_pending = true;
         sink.signal(VideoSignal::RequestIdr);
-    }
-
-    // Annex B parsing. `data` is the payload after the video packet header.
-
-    /// The length of the start code at `d` (3 or 4), only if a NAL type byte follows it.
-    fn start_sequence(data: &[u8], d: Desc) -> Option<usize> {
-        if d.length <= 3 {
-            return None;
-        }
-        let at = d.offset;
-        if data[at] == 0 && data[at + 1] == 0 {
-            if data[at + 2] == 0 {
-                if d.length > 4 && data[at + 3] == 1 {
-                    return Some(4);
-                }
-            } else if data[at + 2] == 1 {
-                return Some(3);
-            }
-        }
-        None
-    }
-
-    fn nal_type(&self, data: &[u8], d: Desc) -> Option<u8> {
-        let seq = Self::start_sequence(data, d)?;
-        let byte = data[d.offset + seq];
-        Some(match self.codec {
-            Codec::H264 => byte & 0x1F,
-            _ => (byte & 0x7E) >> 1,
-        })
-    }
-
-    fn nal_is(&self, data: &[u8], d: Desc, h264: u8, hevc: u8) -> bool {
-        match self.codec {
-            Codec::H264 => self.nal_type(data, d) == Some(h264),
-            Codec::Hevc => self.nal_type(data, d) == Some(hevc),
-            Codec::Opaque => false,
-        }
-    }
-
-    fn is_seq_reference_frame_start(&self, data: &[u8], d: Desc) -> bool {
-        match (self.codec, self.nal_type(data, d)) {
-            (Codec::H264, Some(t)) => t == 5,
-            (Codec::Hevc, Some(t)) => (16..=21).contains(&t),
-            _ => false,
-        }
-    }
-
-    fn is_access_unit_delimiter(&self, data: &[u8], d: Desc) -> bool {
-        self.nal_is(data, d, H264_NAL_TYPE_AUD, HEVC_NAL_TYPE_AUD)
-    }
-
-    fn is_sei_nal(&self, data: &[u8], d: Desc) -> bool {
-        self.nal_is(data, d, H264_NAL_TYPE_SEI, HEVC_NAL_TYPE_SEI)
-    }
-
-    fn is_picture_parameter_set_nal(&self, data: &[u8], d: Desc) -> bool {
-        self.nal_is(data, d, H264_NAL_TYPE_PPS, HEVC_NAL_TYPE_PPS)
-    }
-
-    fn is_idr_frame_start(&self, data: &[u8], d: Desc) -> bool {
-        self.nal_is(data, d, H264_NAL_TYPE_SPS, HEVC_NAL_TYPE_VPS)
-    }
-
-    /// Advances to the next start code, or to the end.
-    fn skip_to_next_nal_or_end(data: &[u8], d: &mut Desc) {
-        if let Some(seq) = Self::start_sequence(data, *d) {
-            d.offset += seq;
-            d.length -= seq;
-        }
-        while Self::start_sequence(data, *d).is_none() {
-            if d.length == 0 {
-                return;
-            }
-            d.offset += 1;
-            d.length -= 1;
-        }
-    }
-
-    fn buffer_type(&self, fragment: &[u8]) -> BufferType {
-        let d = Desc {
-            offset: 0,
-            length: fragment.len(),
-        };
-        match (self.codec, self.nal_type(fragment, d)) {
-            (Codec::H264, Some(H264_NAL_TYPE_SPS)) => BufferType::Sps,
-            (Codec::H264, Some(H264_NAL_TYPE_PPS)) => BufferType::Pps,
-            (Codec::Hevc, Some(HEVC_NAL_TYPE_SPS)) => BufferType::Sps,
-            (Codec::Hevc, Some(HEVC_NAL_TYPE_PPS)) => BufferType::Pps,
-            (Codec::Hevc, Some(HEVC_NAL_TYPE_VPS)) => BufferType::Vps,
-            _ => BufferType::PicData,
-        }
-    }
-
-    fn queue_fragment(&mut self, fragment: &[u8]) {
-        let kind = self.buffer_type(fragment);
-        let start = self.data.len();
-        self.data.extend_from_slice(fragment);
-        self.buffers.push(FrameBuffer {
-            kind,
-            range: start..self.data.len(),
-        });
-    }
-
-    /// The first packet of an H.264 or HEVC key frame: parameter sets padded apart, then
-    /// the picture data to the end of the packet. Prefix SEI (`sei`, the run before the
-    /// parameter sets, and any between them) goes with the picture data, after every
-    /// parameter set: renderers hand parameter sets to the decoder on their own, so picture
-    /// data before one would be overwritten.
-    fn process_avc_hevc_payload_slow(&mut self, data: &[u8], mut cur: Desc, sei: Range<usize>) {
-        let mut held = std::mem::take(&mut self.held);
-        held.clear();
-        if !sei.is_empty() {
-            held.push(sei);
-        }
-        while cur.length != 0 {
-            if Self::start_sequence(data, cur).is_none() {
-                Self::skip_to_next_nal_or_end(data, &mut cur);
-            }
-            while self.is_access_unit_delimiter(data, cur) {
-                Self::skip_to_next_nal_or_end(data, &mut cur);
-            }
-            if self.is_sei_nal(data, cur) {
-                let start = cur.offset;
-                Self::skip_to_next_nal_or_end(data, &mut cur);
-                held.push(start..cur.offset);
-                continue;
-            }
-
-            let start = cur.offset;
-            let mut contains_pic_data = false;
-            if self.is_seq_reference_frame_start(data, cur) {
-                self.waiting_for_idr_frame = false;
-                self.waiting_for_ref_inval_frame = false;
-                self.waiting_for_next_successful_frame = false;
-                contains_pic_data = true;
-                self.frame_type = FrameType::Idr;
-            }
-
-            Self::skip_to_next_nal_or_end(data, &mut cur);
-            if contains_pic_data {
-                while cur.length != 0 {
-                    Self::skip_to_next_nal_or_end(data, &mut cur);
-                }
-            }
-            let fragment = &data[start..cur.offset];
-            if self.buffer_type(fragment) == BufferType::PicData {
-                for range in held.drain(..) {
-                    self.queue_fragment(&data[range]);
-                }
-            }
-            self.queue_fragment(fragment);
-        }
-        // SEI at the packet's end: the picture data follows in the next packet.
-        for range in held.drain(..) {
-            self.queue_fragment(&data[range]);
-        }
-        self.held = held;
     }
 
     /// Hands the assembled frame to the sink.
@@ -348,8 +254,15 @@ impl Depacketizer {
         if self.buffers.is_empty() {
             return;
         }
-        let (data, buffers) = io.pools.frame_storage();
-        let data = std::mem::replace(&mut self.data, data);
+        let (mut storage, buffers) = io.pools.frame_storage();
+        // The frame's bytes move into the pooled storage and its empty vector comes here, so
+        // neither side allocates. Pooled storage is unshared; anything else is copied by `seal`.
+        if let Some(bytes) = std::sync::Arc::get_mut(&mut storage) {
+            std::mem::swap(bytes, &mut self.data);
+        } else {
+            storage = std::sync::Arc::new(std::mem::take(&mut self.data));
+        }
+        let data = super::FrameBytes::seal(storage);
         let buffers = std::mem::replace(&mut self.buffers, buffers);
         let frame_type =
             if buffers[0].kind != BufferType::PicData || self.frame_type == FrameType::Idr {
@@ -375,15 +288,17 @@ impl Depacketizer {
             buffers,
         };
         if let Err(frame) = io.sink.frame(frame) {
-            // The decode queue overflowed: recover with a key frame.
+            // The decode queue overflowed: recover with a key frame. This frame, the flushed
+            // ones and every whole frame dropped until the key frame are decoder drops.
             self.waiting_for_idr_frame = true;
             io.pools.recycle_frame(frame.data, frame.buffers);
-            self.drop_frame_state(io);
-            io.sink.flush_frames();
+            self.drop_frame_state_for_decoder(io);
+            io.stats.decoder_drops += io.sink.flush_frames() as u64;
             io.sink.signal(VideoSignal::RequestIdr);
             return;
         }
         io.stats.frames_completed += 1;
+        self.decoder_overflow = false;
         io.sink.signal(VideoSignal::FrameReceived {
             frame: frame_number,
             ltr: frame_is_ltr,
@@ -480,7 +395,7 @@ impl Depacketizer {
         // The first packet's prefix SEI after the AUD, which the decoder gets (HDR10+ among it).
         let mut sei = cur.offset..cur.offset;
         if first_packet && cur.length > 0 {
-            if self.frame_type_header && cur.length >= 4 {
+            if cur.length >= 4 {
                 match data[cur.offset + 3] {
                     2 | 4 | 5 => {
                         // Codecs without a parsed bitstream trust the header's IDR marker.
@@ -497,7 +412,7 @@ impl Depacketizer {
                     _ => {}
                 }
             } else if self.waiting_for_ref_inval_frame {
-                // Older hosts: hope for the best.
+                // Truncated header without frame-type byte: fall back to loss signal.
                 self.detected_frame_loss(io, frame_index.wrapping_sub(1));
                 self.waiting_for_ref_inval_frame = false;
                 self.waiting_for_next_successful_frame = false;
@@ -580,7 +495,11 @@ impl Depacketizer {
                     self.detected_frame_loss(io, frame_index);
                 }
                 self.waiting_for_next_successful_frame = false;
-                self.drop_frame_state(io);
+                if self.decoder_overflow && self.waiting_for_idr_frame {
+                    self.drop_frame_state_for_decoder(io);
+                } else {
+                    self.drop_frame_state(io);
+                }
                 return;
             }
 
@@ -609,6 +528,7 @@ impl Depacketizer {
         _speculative: bool,
         io: &mut Io<S>,
     ) {
+        self.rewind();
         self.drop_frame_state(io);
         if !self.waiting_for_idr_frame {
             self.next_frame_number = frame_number.wrapping_add(1);
@@ -633,108 +553,106 @@ impl Depacketizer {
         io.pools.recycle_packet(packet.buf);
     }
 
-    /// Appends one packet to the records envelope: a zero container count once, then each
-    /// packet's length, flags and payload (little endian).
-    fn append_pyrowave_packet(&mut self, payload: &[u8], flags: u32) -> bool {
-        let first = self.buffers.is_empty();
-        let added = if first { 4 } else { 0 } + 8 + payload.len();
-        if self.data.len() > PYRO_MAX_FRAME_BYTES - added {
+    /// Whether [`Self::process_rtp_payload`] would only build the frame from `video`: no
+    /// signal, no statistic, no drop and not the frame's end. Such a packet can be processed
+    /// before the rest of its frame arrived and taken back with [`Self::rewind`].
+    fn is_quiet(&self, video: &[u8]) -> bool {
+        let stream_packet_index = (le32(video, 0) >> 8) & 0xFF_FFFF;
+        let frame_index = le32(video, 4);
+        let flags = video[8];
+        let block = (video[11] >> 4) & 0x3;
+        let last_block = (video[11] >> 6) & 0x3;
+        if is_before32(frame_index, self.next_frame_number) {
+            return true;
+        }
+        let expected_index = self.last_packet_in_stream.wrapping_add(1) & 0xFF_FFFF;
+        if is_before24(stream_packet_index, expected_index)
+            || (flags & FLAG_SOF == 0 && stream_packet_index != expected_index)
+            || (flags & FLAG_EOF != 0 && block == last_block)
+        {
             return false;
         }
-        if first {
-            self.data.extend_from_slice(&0u32.to_le_bytes());
-        }
-        self.data
-            .extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        self.data.extend_from_slice(&flags.to_le_bytes());
-        self.data.extend_from_slice(payload);
-        let range = 0..self.data.len();
-        if first {
-            self.buffers.push(FrameBuffer {
-                kind: BufferType::PicData,
-                range,
-            });
-        } else {
-            self.buffers[0].range = range;
+        let marker = flags & !FLAG_CONTAINS_PIC_DATA;
+        let first_packet = (marker == (FLAG_SOF | FLAG_EOF) || marker == FLAG_SOF) && block == 0;
+        if first_packet {
+            let length = video.len() - NV_VIDEO_PACKET_SIZE;
+            if is_before32(self.next_frame_number, frame_index)
+                || (length > 0 && length < 4 && self.waiting_for_ref_inval_frame)
+            {
+                return false;
+            }
         }
         true
     }
 
-    /// Appends a packet the RTP queue still holds (its block is incomplete): the same as
-    /// [`Self::queue_rtp_packet`] without taking the buffer.
-    pub(super) fn queue_early_packet<S: VideoSink>(&mut self, packet: &Packet, io: &mut Io<S>) {
-        self.queue_pyrowave_packet(packet, io);
-    }
-
-    fn queue_pyrowave_packet<S: VideoSink>(&mut self, packet: &Packet, io: &mut Io<S>) {
+    /// Processes a data packet of a block that completed before its frame's last block, if
+    /// that only builds the frame ([`Self::is_quiet`]); the RTP queue keeps the packet so that
+    /// [`Self::rewind`] can take it back. Returns whether it was processed.
+    pub(super) fn queue_ahead<S: VideoSink>(&mut self, packet: &Packet, io: &mut Io<S>) -> bool {
         let offset = packet.data_offset();
-        if packet.len < offset + NV_VIDEO_PACKET_SIZE {
-            return;
-        }
         let video = &packet.buf[offset..packet.len];
-        let payload = &video[NV_VIDEO_PACKET_SIZE..];
-        let spi = (le32(video, 0) >> 8) & 0xFF_FFFF;
-        let video_flags = video[8];
-        let block = (video[11] >> 4) & 3;
-        let last_block = (video[11] >> 6) & 3;
-        // Vibepollo marks record starts in extraFlags, Rubylight in multiFecFlags.
-        let mut flags = if (video[9] | video[10]) & 0x80 != 0 {
-            PYRO_PACKET_RECORD_START
-        } else {
-            0
-        };
-        if video_flags & FLAG_SOF != 0 && block == 0 {
-            flags |= PYRO_PACKET_FRAME_START;
+        if !self.is_quiet(video) {
+            return false;
         }
-        if video_flags & FLAG_EOF != 0 && block == last_block {
-            flags |= PYRO_PACKET_FRAME_END;
+        if self.ahead == 0 {
+            self.rewind_to = Rewind {
+                data_len: self.data.len(),
+                buffers_len: self.buffers.len(),
+                waiting_for_next_successful_frame: self.waiting_for_next_successful_frame,
+                waiting_for_idr_frame: self.waiting_for_idr_frame,
+                waiting_for_ref_inval_frame: self.waiting_for_ref_inval_frame,
+                last_packet_in_stream: self.last_packet_in_stream,
+                decoding_frame: self.decoding_frame,
+                frame_type: self.frame_type,
+                last_packet_payload_length: self.last_packet_payload_length,
+                synthetic_pts_base_us: self.synthetic_pts_base_us,
+                frame_host_processing_latency: self.frame_host_processing_latency,
+                first_packet_receive_time_us: self.first_packet_receive_time_us,
+                first_packet_presentation_time: self.first_packet_presentation_time,
+                first_packet_rtp_timestamp: self.first_packet_rtp_timestamp,
+            };
         }
-        if payload.is_empty() || payload.len() > 1400 {
-            return;
-        }
-        let first = self.buffers.is_empty();
-        if !first
-            && ((block == self.pyro_last_block
-                && spi == self.last_packet_in_stream.wrapping_add(1) & 0xFF_FFFF)
-                || (u16::from(block) == u16::from(self.pyro_last_block) + 1
-                    && self.pyro_last_block_ended
-                    && video_flags & FLAG_SOF != 0))
-        {
-            flags |= PYRO_PACKET_CONTIGUOUS;
-        }
-        if !self.append_pyrowave_packet(payload, flags) {
-            return;
-        }
-        if self.early {
-            io.sink.chunk(first, flags, payload);
-        }
-        if first {
-            self.next_frame_number = le32(video, 4);
-            self.first_packet_receive_time_us = packet.receive_time_us;
-            self.first_packet_presentation_time = packet.presentation_time_us;
-            self.first_packet_rtp_timestamp = packet.rtp_timestamp;
-            self.frame_host_processing_latency =
-                if flags & PYRO_PACKET_FRAME_START != 0 && payload.len() >= 3 {
-                    u16::from_le_bytes([payload[1], payload[2]])
-                } else {
-                    0
-                };
-        }
-        self.last_packet_in_stream = spi;
-        self.pyro_last_block = block;
-        self.pyro_last_block_ended = video_flags & FLAG_EOF != 0;
+        self.process_rtp_payload(
+            video,
+            packet.receive_time_us,
+            packet.presentation_time_us,
+            packet.rtp_timestamp,
+            io,
+        );
+        self.ahead += 1;
+        true
     }
 
-    /// Delivers the records envelope collected so far, complete or not.
-    pub(super) fn finish_pyrowave_frame<S: VideoSink>(&mut self, io: &mut Io<S>) {
-        if self.buffers.is_empty() {
+    /// The packets processed ahead of the frame's last block.
+    pub(super) fn ahead(&self) -> usize {
+        self.ahead
+    }
+
+    /// The frame's last block is here: the packets processed ahead stay processed.
+    pub(super) fn take_ahead(&mut self) -> usize {
+        std::mem::take(&mut self.ahead)
+    }
+
+    /// Takes back the packets processed ahead, leaving the state as if they never came: the
+    /// frame was lost, or recovery changed before its last block.
+    pub(super) fn rewind(&mut self) {
+        if std::mem::take(&mut self.ahead) == 0 {
             return;
         }
-        self.frame_type = FrameType::Idr;
-        self.waiting_for_idr_frame = false;
-        self.waiting_for_next_successful_frame = false;
-        self.next_frame_number = self.next_frame_number.wrapping_add(1);
-        self.reassemble_frame(self.next_frame_number.wrapping_sub(1), false, io);
-        self.cleanup_frame_state();
+        let r = self.rewind_to;
+        self.data.truncate(r.data_len);
+        self.buffers.truncate(r.buffers_len);
+        self.waiting_for_next_successful_frame = r.waiting_for_next_successful_frame;
+        self.waiting_for_idr_frame = r.waiting_for_idr_frame;
+        self.waiting_for_ref_inval_frame = r.waiting_for_ref_inval_frame;
+        self.last_packet_in_stream = r.last_packet_in_stream;
+        self.decoding_frame = r.decoding_frame;
+        self.frame_type = r.frame_type;
+        self.last_packet_payload_length = r.last_packet_payload_length;
+        self.synthetic_pts_base_us = r.synthetic_pts_base_us;
+        self.frame_host_processing_latency = r.frame_host_processing_latency;
+        self.first_packet_receive_time_us = r.first_packet_receive_time_us;
+        self.first_packet_presentation_time = r.first_packet_presentation_time;
+        self.first_packet_rtp_timestamp = r.first_packet_rtp_timestamp;
     }
 }

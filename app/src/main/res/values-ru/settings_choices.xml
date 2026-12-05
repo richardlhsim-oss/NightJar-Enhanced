@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_lower_bitrate">Адаптивный битрейт</string>
+    <string name="lower_bitrate_pc">По умолчанию ПК</string>
+    <string name="lower_bitrate_lost">Агрессивный</string>
+    <string name="lower_bitrate_keep">Выкл. (фиксированный битрейт)</string>
+    <string name="summary_lower_bitrate">Выкл. (фиксированный битрейт) может зависать в слабой сети. По умолчанию ПК снижает битрейт при потере пакетов; Агрессивный снижает заранее, чтобы избежать рывков.</string>
+    <string name="title_back_button">Кнопка «Назад»</string>
+    <string name="back_button_back">Назад</string>
+    <string name="back_button_menu">Центр управления</string>
+    <string name="back_button_guide">Guide</string>
+    <string name="summary_back_button">Выберите действие кнопки Back/Select: отправить Back на ПК, открыть Центр управления или отправить Guide (Home/PS).</string>
+    <string name="settings_choice_off">Выкл.</string>
+    <string name="system_keys_always">Всегда</string>
+    <string name="system_keys_full_screen">На полном экране</string>
+    <string name="summary_system_keys">Отправлять системные сочетания вроде Alt+Tab и клавиши Windows на ПК, где это разрешает Android. Только в полном экране перехватывает их лишь там.</string>
+    <string name="roaming_not_metered">Кроме мобильных данных</string>
+    <string name="roaming_any_network">Любая сеть</string>
+    <string name="summary_roaming">Сохраняет поток при переключении сети вместо разрыва. Любая сеть также переходит на мобильные данные; требует поддержки ПК.</string>
+</resources>

@@ -24,7 +24,7 @@ import java.util.function.IntConsumer;
  * A PC's options, one list for the PCs screen and for Home. In this order: Open library, Resume and Quit, Join co-op,
  * Shared folders, Pair, one-time PIN, Wake or Sleep, Restart PC, Shut down PC, Update the PC's host, Files, PC settings,
  * Rename, Unpair or Pairing help, then Remove PC last. The screen that shows it decides what each action does; this
- * class only knows what is offered for which state.
+ * class only knows what is offered for which state. Home adds its games filter after Open library.
  */
 public final class HostMenu {
     /** How the Sleep, Restart PC or Shut down PC entry appears. */
@@ -64,10 +64,23 @@ public final class HostMenu {
      */
     public static ActionSheet build(Activity activity, ComputerDetails details, PcGridAdapter.RowState state,
                                     String runningGame, IntConsumer onAction) {
+        return build(activity, details, state, runningGame, onAction, null);
+    }
+
+    /**
+     * The same with {@code leading} adding its rows after Open library, which Home uses for its games filter;
+     * the PCs page passes null.
+     */
+    public static ActionSheet build(Activity activity, ComputerDetails details, PcGridAdapter.RowState state,
+                                    String runningGame, IntConsumer onAction,
+                                    java.util.function.Consumer<ActionSheet> leading) {
         ActionSheet sheet = new ActionSheet(activity, details.displayName());
         boolean ready = state == PcGridAdapter.RowState.RUNNING || state == PcGridAdapter.RowState.READY;
         if (ready) {
             add(sheet, onAction, LIBRARY, R.drawable.ic_library, activity.getString(R.string.library_open));
+        }
+        if (leading != null) {
+            leading.accept(sheet);
         }
         if (state == PcGridAdapter.RowState.RUNNING) {
             add(sheet, onAction, RESUME, R.drawable.ic_play, runningGame != null
@@ -229,9 +242,18 @@ public final class HostMenu {
      * The version "Update the PC's host" installs: only on a ready PC whose host listed {@code update} and lets this
      * device control it, and whose last answer in this process had a newer release to install. Null otherwise.
      */
-    static String updateOffer(ComputerDetails details, PcGridAdapter.RowState state) {
-        return known(details, state).has(HostCapabilities.Feature.HOST_UPDATE) ? KnownUpdates.offered(details.uuid)
+    public static String updateOffer(ComputerDetails details, PcGridAdapter.RowState state) {
+        return details != null && known(details, state).has(HostCapabilities.Feature.HOST_UPDATE)
+                ? KnownUpdates.offered(details.uuid)
                 : null;
+    }
+
+    /**
+     * The version an active stream's host can install in place: requires {@link HostCapabilities.Feature#HOST_UPDATE}
+     * and an offered release from {@link KnownUpdates}. Null otherwise.
+     */
+    public static String streamUpdateOffer(ComputerDetails details) {
+        return updateOffer(details, PcGridAdapter.RowState.RUNNING);
     }
 
     /** Whether Home asks this online PC which devices wait to pair, as last read: its capability, with Host control. */
@@ -255,19 +277,15 @@ public final class HostMenu {
         }
     }
 
-    /**
-     * Join co-op on a paired PC whose host listed {@code coop} the last time its native capabilities were read in this
-     * process (the computer manager reads them when a poll first finds the PC online). Hidden until then, and on every
-     * other host: whether this device may take a free slot is per session, so the co-op sheet says that.
-     */
-    static boolean offersCoop(ComputerDetails details, PcGridAdapter.RowState state) {
+    private static boolean hasKnownCapability(ComputerDetails details, PcGridAdapter.RowState state,
+                                              HostCapabilities.Feature feature) {
         boolean ready = state == PcGridAdapter.RowState.RUNNING || state == PcGridAdapter.RowState.READY;
         String known = ready ? KnownCapabilities.of(details.uuid) : null;
         if (known == null) {
             return false;
         }
         try {
-            return details.caps.withNativeCapabilities(known).has(HostCapabilities.Feature.COOP);
+            return details.caps.withNativeCapabilities(known).has(feature);
         } catch (JSONException e) {
             LimeLog.warning("Unreadable native capabilities of " + details.uuid + ": " + e.getMessage());
             return false;
@@ -275,21 +293,20 @@ public final class HostMenu {
     }
 
     /**
+     * Join co-op on a paired PC whose host listed {@code coop} the last time its native capabilities were read in this
+     * process (the computer manager reads them when a poll first finds the PC online). Hidden until then, and on every
+     * other host: whether this device may take a free slot is per session, so the co-op sheet says that.
+     */
+    static boolean offersCoop(ComputerDetails details, PcGridAdapter.RowState state) {
+        return hasKnownCapability(details, state, HostCapabilities.Feature.COOP);
+    }
+
+    /**
      * Microphone only on a paired PC whose host listed {@code session.mic_only} the last time its native capabilities
      * were read in this process, and lets this device start sessions. Hidden on every other host, stock ones too.
      */
     static boolean offersMicOnly(ComputerDetails details, PcGridAdapter.RowState state) {
-        boolean ready = state == PcGridAdapter.RowState.RUNNING || state == PcGridAdapter.RowState.READY;
-        String known = ready ? KnownCapabilities.of(details.uuid) : null;
-        if (known == null) {
-            return false;
-        }
-        try {
-            return details.caps.withNativeCapabilities(known).has(HostCapabilities.Feature.MIC_ONLY);
-        } catch (JSONException e) {
-            LimeLog.warning("Unreadable native capabilities of " + details.uuid + ": " + e.getMessage());
-            return false;
-        }
+        return hasKnownCapability(details, state, HostCapabilities.Feature.MIC_ONLY);
     }
 
     /**
