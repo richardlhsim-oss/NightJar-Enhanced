@@ -57,7 +57,7 @@ final class GameTouchInput {
     private static final int CLICK_HOLD_MS = 40, CLICK_GAP_MS = 60;
     private boolean edgeDownRight, edgeDownTop;
     // Each corner zone: this share of the screen's width in from its side, and of its height from its top or bottom.
-    private static final float EDGE_ZONE_WIDTH_SHARE = 0.15f, EDGE_ZONE_HEIGHT_SHARE = 0.4f;
+    private static final float EDGE_ZONE_WIDTH_SHARE = 0.25f, EDGE_ZONE_HEIGHT_SHARE = 0.4f;
     // The top-right zone, which shows the keyboard, is taller.
     private static final float TOP_RIGHT_ZONE_HEIGHT_SHARE = 0.45f;
     private MotionEvent edgeDown;
@@ -773,8 +773,16 @@ final class GameTouchInput {
     boolean onTouch(View view, MotionEvent event) {
         noteTouchArrivals(event);
         game.keyboardInput.noteStreamPress(view, event);
-        if (routeEdgeSwipe(view, event)) return true;
+        if (routeEdgeSwipe(view, event, (View) game.streamView.getParent(), false)) return true;
         return dispatchStreamTouch(view, event);
+    }
+
+    /** A touch on an external touch monitor showing the stream: only its corner swipes do anything. */
+    @SuppressLint("ClickableViewAccessibility")
+    boolean onExternalTouch(View view, MotionEvent event) {
+        if (game.externalPresentation == null) return false;
+        routeEdgeSwipe(view, event, game.externalPresentation.overlayContainer(), true);
+        return true;
     }
 
     /**
@@ -783,7 +791,7 @@ final class GameTouchInput {
      * right shows or hides it;
      * anything else then reaches the stream from its first event.
      */
-    private boolean routeEdgeSwipe(View view, MotionEvent event) {
+    private boolean routeEdgeSwipe(View view, MotionEvent event, View area, boolean external) {
         int action = event.getActionMasked();
         if (panelSwallowsGesture) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) panelSwallowsGesture = false;
@@ -793,7 +801,7 @@ final class GameTouchInput {
         if (panel == null || !game.foreground || !game.connected || game.streamMenu != null) return false;
         float density = game.getResources().getDisplayMetrics().density;
         if (action == MotionEvent.ACTION_DOWN) {
-            View parent = (View) game.streamView.getParent();
+            View parent = area;
             int[] at = new int[2];
             parent.getLocationOnScreen(at);
             float x = event.getRawX() - at[0], y = event.getRawY() - at[1];
@@ -826,7 +834,7 @@ final class GameTouchInput {
         }
         MotionEvent down = edgeDown;
         edgeDown = null;
-        try { dispatchStreamTouch(view, down); }
+        try { if (!external) dispatchStreamTouch(view, down); }
         finally { down.recycle(); }
         return false;
     }

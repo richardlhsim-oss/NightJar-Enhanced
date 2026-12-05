@@ -189,6 +189,8 @@ final class GameVideoOutput {
                 presentation = new com.limelight.ui.StreamPresentation(game, display, false);
                 game.externalPresentation = presentation;
                 game.renderView = presentation.videoView();
+                // A touch monitor: its corner swipes open the keyboards and the bar like the device's own screen.
+                presentation.overlayContainer().setOnTouchListener(game.touchInput::onExternalTouch);
                 presentation.setOnDismissListener(ignored -> {
                     game.overlays.teardownExternalOverlay();
                     if (!game.isFinishing() && !game.isDestroyed() && !game.outputSwitchPending) returnVideoToDevice();
