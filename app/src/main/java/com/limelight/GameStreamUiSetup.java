@@ -577,6 +577,7 @@ final class GameStreamUiSetup {
                     game.steamControllerBleManager.start();
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                         && SteamControllerBleManager.hasConnectedSteamControllerInputDevice()) {
+                    game.askingPermission = true;
                     game.requestPermissions(
                             new String[] {SteamControllerBleManager.requiredPermission()},
                             Game.REQUEST_BLUETOOTH_CONNECT);

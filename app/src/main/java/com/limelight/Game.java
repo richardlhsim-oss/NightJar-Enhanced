@@ -285,6 +285,8 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     com.limelight.ui.DesktopGestures desktopGestures;
     com.limelight.ui.ShortcutPanel shortcutPanel;
     static final int MIC_PERMISSION_REQUEST = 7301;
+    // A permission prompt pauses the stream without leaving it: no picture-in-picture for that pause.
+    boolean askingPermission;
     com.limelight.ui.GameTouchControls gameTouchControls;
     boolean outputSwitchPending;
     Surface videoSurface;
@@ -614,6 +616,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        askingPermission = false;
         if (requestCode == REQUEST_BLUETOOTH_CONNECT
                 && grantResults != null
                 && grantResults.length > 0

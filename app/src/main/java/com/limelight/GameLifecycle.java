@@ -345,6 +345,16 @@ final class GameLifecycle {
     }
 
     void onPause() {
+        // Alt+Tab, the previous-app gesture and a taskbar switch apps without onUserLeaveHint: a stream that should
+        // shrink into picture-in-picture does so as it pauses instead of disconnecting.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !game.isFinishing() && !game.askingPermission &&
+                !game.isInPictureInPictureMode() && game.videoOutput.pipWanted()) {
+            try {
+                game.enterPictureInPictureMode(game.videoOutput.getPictureInPictureParams(true));
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                LimeLog.warning("Picture-in-picture unavailable on pause");
+            }
+        }
         game.touchInput.releaseDesktopInput();
         if (game.trackpadPointer != null) game.trackpadPointer.stopMomentum();
         if (game.gameTouchControls != null) game.gameTouchControls.releaseInput();

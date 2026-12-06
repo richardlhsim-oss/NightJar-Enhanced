@@ -143,6 +143,7 @@ final class GameConnection {
         if (!game.prefConfig.enableMic || Build.VERSION.SDK_INT < Build.VERSION_CODES.M || prefs.getBoolean(MIC_ASKED_PREF, false) ||
                 game.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) return;
         DualScreen.saveSettings(game, editor -> editor.putBoolean(MIC_ASKED_PREF, true));
+        game.askingPermission = true;
         game.requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, Game.MIC_PERMISSION_REQUEST);
     }
 
