@@ -581,14 +581,23 @@ final class GameVideoOutput {
         return builder.build();
     }
 
+    // Whether leaving the app now should shrink the stream into picture-in-picture.
+    boolean pipWanted() {
+        if (game.prefConfig == null || !game.prefConfig.enablePip || game.isFinishing() || game.isDestroyed() ||
+                game.app == null || !game.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            return false;
+        }
+        return game.externalPresentation == null && PictureInPicturePolicy.shouldAutoEnter(game.connected, game.app.getRole(), game.suppressPipRefCount,
+                game.isInMultiWindowMode());
+    }
+
     void updatePipAutoEnter() {
         if (game.prefConfig == null || !game.prefConfig.enablePip || game.isFinishing() || game.isDestroyed() ||
                 !game.getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             return;
         }
 
-        boolean autoEnter = game.externalPresentation == null && PictureInPicturePolicy.shouldAutoEnter(game.connected, game.app.getRole(), game.suppressPipRefCount,
-                game.isInMultiWindowMode());
+        boolean autoEnter = pipWanted();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {

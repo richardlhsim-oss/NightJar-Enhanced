@@ -141,8 +141,16 @@ final class GameLifecycle {
     }
 
     void onUserLeaveHint() {
-        // PiP is only supported on Oreo and later, and we don't need to manually enter PiP on
-        // Android S and later. On Android R, we will use onPictureInPictureRequested() instead.
+        // Android 12's auto-enter fires on the Home gesture but often not when Recents or a taskbar switches apps, so
+        // every user-initiated leave asks for picture-in-picture itself when the stream wants it.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !game.isInPictureInPictureMode() && game.videoOutput.pipWanted()) {
+            try {
+                game.enterPictureInPictureMode(game.videoOutput.getPictureInPictureParams(true));
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                LimeLog.warning("Picture-in-picture unavailable");
+            }
+            return;
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             if (game.autoEnterPip) {
                 try {
