@@ -256,7 +256,9 @@ final class GameStreamLoops {
         // Keep one edge-to-edge coordinate space. AdaptiveLayout applies the
         // visible system-bar insets while windowed; fitting here as well would
         // subtract them twice, particularly after leaving fullscreen on API 29.
-        if (game.isWindowedStream()) {
+        // On an external monitor (desktop mode) the taskbar and the edge gestures stay: hiding them would leave no way
+        // to multitask without opening the keyboard first.
+        if (game.isWindowedStream() || game.onExternalDisplay()) {
             decor.setSystemUiVisibility(
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
                     View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |

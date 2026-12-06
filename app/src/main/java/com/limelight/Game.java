@@ -444,6 +444,11 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     /** Split screen, a freeform window or picture-in-picture: the stream does not fill the screen. */
     boolean inWindow() { return isInMultiWindowMode() || isInPictureInPictureMode(); }
 
+    // This window is on an external monitor (desktop mode), where the taskbar and edge gestures must stay usable.
+    boolean onExternalDisplay() {
+        return getWindowManager().getDefaultDisplay().getDisplayId() != android.view.Display.DEFAULT_DISPLAY;
+    }
+
     void reapplySystemKeys() { lifecycle.reapplySystemKeys(); }
 
     @Override

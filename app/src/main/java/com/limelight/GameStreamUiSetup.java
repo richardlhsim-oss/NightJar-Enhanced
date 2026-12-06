@@ -113,7 +113,7 @@ final class GameStreamUiSetup {
 
         UiHelper.setLocale(game);
         game.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        game.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (!game.onExternalDisplay()) game.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         game.getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                         | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION

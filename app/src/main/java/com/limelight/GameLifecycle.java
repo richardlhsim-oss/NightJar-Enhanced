@@ -236,7 +236,7 @@ final class GameLifecycle {
         // flag. It will cause us to collide with the system UI.
         // This function will also be called for PiP so we can cover
         // that case here too.
-        if (isInMultiWindowMode) {
+        if (isInMultiWindowMode || game.onExternalDisplay()) {
             game.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         } else {
             game.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
