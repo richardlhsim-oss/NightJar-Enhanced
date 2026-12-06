@@ -296,7 +296,7 @@ public class RelativeTouchContext implements TouchContext {
 
                 if (pointerCount == 2) {
                     if (confirmedScroll) {
-                        conn.sendMouseHighResScroll((short)(deltaY * SCROLL_SPEED_FACTOR));
+                        conn.sendMouseHighResScroll((short)(deltaY * SCROLL_SPEED_FACTOR * prefConfig.twoFingerScrollSpeed / 100f));
                     }
                 } else if (!gestureScrolled) {
                     if (deltaX != 0 || deltaY != 0) {

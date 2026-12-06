@@ -23,6 +23,7 @@ public class DesktopGesturesTest {
     private final List<String> log = new ArrayList<>();
     private DesktopGestures gestures;
     private long time;
+    private float scrolled;
 
     @Before
     public void setUp() {
@@ -34,7 +35,7 @@ public class DesktopGesturesTest {
             @Override public void button(boolean down) { log.add(down ? "down" : "up"); }
             @Override public void click() { log.add("click"); }
             @Override public void doubleClick() { log.add("double"); }
-            @Override public void scroll(float v, float h) { log.add("scroll"); }
+            @Override public void scroll(float v, float h) { log.add("scroll"); scrolled += v; }
         });
     }
 
@@ -139,6 +140,25 @@ public class DesktopGesturesTest {
         touch(MotionEvent.ACTION_MOVE, 300, 200, 500, 200);
         assertEquals(List.of("move 400,150", "scroll"), log);
         assertEquals(1, gestures.viewport().scale(), 0);
+    }
+
+    @Test
+    public void theScrollSpeedSettingMultipliesTwoFingerScrolling() {
+        float[] amounts = new float[2];
+        for (int i = 0; i < 2; i++) {
+            gestures.setScrollScale(i == 0 ? 1 : 4);
+            scrolled = 0;
+            touch(MotionEvent.ACTION_DOWN, 300, 100);
+            touch(pointerDown(), 300, 100, 500, 100);
+            touch(MotionEvent.ACTION_MOVE, 300, 150, 500, 150);
+            touch(MotionEvent.ACTION_MOVE, 300, 200, 500, 200);
+            touch(MotionEvent.ACTION_MOVE, 300, 250, 500, 250);
+            touch(MotionEvent.ACTION_UP, 300, 250);
+            gestures.cancelTouch();
+            amounts[i] = scrolled;
+        }
+        assertTrue("it scrolled", amounts[0] != 0);
+        assertEquals("400% scrolls four times as far", amounts[0] * 4, amounts[1], .01f);
     }
 
     @Test

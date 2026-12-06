@@ -52,6 +52,8 @@ public class AbsoluteTouchContext implements TouchContext {
     };
 
     private static final int SCROLL_SPEED_FACTOR = 3;
+    // The Two-finger scroll speed setting, 1 at 100%; set as each stream starts.
+    public static float twoFingerScrollScale = 1;
 
     private static final int LONG_PRESS_TIME_THRESHOLD = 650;
     private static final int LONG_PRESS_DISTANCE_THRESHOLD_DP = 30;
@@ -214,7 +216,7 @@ public class AbsoluteTouchContext implements TouchContext {
             }
         }
         else if (actionIndex == 1) {
-            conn.sendMouseHighResScroll((short)((eventY - lastTouchLocationY) * SCROLL_SPEED_FACTOR));
+            conn.sendMouseHighResScroll((short)((eventY - lastTouchLocationY) * SCROLL_SPEED_FACTOR * twoFingerScrollScale));
         }
 
         lastTouchLocationX = eventX;
