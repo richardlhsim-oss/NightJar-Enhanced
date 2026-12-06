@@ -88,7 +88,7 @@ public class StreamSettings extends NightjarActivity {
         // a game page and the Control Center's Controller module open it too (CONTROLLER_SECTION).
         SECTIONS.put("controller", new String[] {"category_controller_main", "category_more_controller",
                 "category_gamepad_settings", "category_stream_menu", "category_usb_controllers"});
-        SECTIONS.put("input", new String[] {"category_input_main", "category_more_input", "category_input_settings",
+        SECTIONS.put("input", new String[] {"category_input_main", "category_more_input", "category_input_settings", "category_edge_swipes",
                 "category_keyboard_shortcuts", "category_onscreen_controls"});
         SECTIONS.put("audio", new String[] {"category_audio_main", "category_more_audio", "category_audio_settings"});
         SECTIONS.put("streaming", new String[] {"category_streaming_main", "category_more_streaming",

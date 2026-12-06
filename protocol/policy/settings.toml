@@ -2706,6 +2706,96 @@ shown_only = "on a device with a touch screen (in every touch mode: an external 
 advice = "Adjust how far a swipe moves the pointer in the Trackpad touch modes and on the on-screen touchpad, and how far it turns the camera in that touchpad’s Camera mode; 100% is normal speed."
 
 [[android_setting]]
+key = "seekbar_edge_swipe_width"
+category = "category_edge_swipes"
+tier = "more"
+kind = "int"
+xml_default = "12"
+scope = "global"
+advice = "NightJar Enhanced: How far in from the edge a swipe can start, as a share of the screen width."
+
+[[android_setting]]
+key = "seekbar_edge_swipe_offset"
+category = "category_edge_swipes"
+tier = "more"
+kind = "int"
+xml_default = "0"
+scope = "global"
+advice = "NightJar Enhanced: Leave this much of the screen width at the very edge for Android, so the zones start further in."
+
+[[android_setting]]
+key = "seekbar_edge_swipe_top_height"
+category = "category_edge_swipes"
+tier = "more"
+kind = "int"
+xml_default = "40"
+scope = "global"
+advice = "NightJar Enhanced: How far down from the top the top zones reach, as a share of the screen height."
+
+[[android_setting]]
+key = "seekbar_edge_swipe_bottom_height"
+category = "category_edge_swipes"
+tier = "more"
+kind = "int"
+xml_default = "40"
+scope = "global"
+advice = "NightJar Enhanced: How far up from the bottom the bottom zones reach, as a share of the screen height."
+
+[[android_setting]]
+key = "list_edge_swipe_left_top"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "pc_keyboard"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the left edge, top opens."
+
+[[android_setting]]
+key = "list_edge_swipe_left_middle"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "menu"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the left edge, middle opens."
+
+[[android_setting]]
+key = "list_edge_swipe_left_bottom"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "shortcut_bar"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the left edge, bottom opens."
+
+[[android_setting]]
+key = "list_edge_swipe_right_top"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "brief_keyboard"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the right edge, top opens."
+
+[[android_setting]]
+key = "list_edge_swipe_right_middle"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "menu"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the right edge, middle opens."
+
+[[android_setting]]
+key = "list_edge_swipe_right_bottom"
+category = "category_edge_swipes"
+tier = "more"
+kind = "list"
+xml_default = "keyboard"
+scope = "global"
+advice = "NightJar Enhanced: what a swipe in from the right edge, bottom opens."
+
+[[android_setting]]
 key = "seekbar_two_finger_scroll_speed"
 category = "category_input_settings"
 tier = "more"

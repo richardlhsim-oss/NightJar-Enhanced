@@ -55,11 +55,9 @@ final class GameTouchInput {
 
     private static final float PANEL_SWIPE_DP = 40;
     private static final int CLICK_HOLD_MS = 40, CLICK_GAP_MS = 60;
-    private boolean edgeDownRight, edgeDownTop, edgeDownMiddle;
-    // Each corner zone: this share of the screen's width in from its side, and of its height from its top or bottom.
-    private static final float EDGE_ZONE_WIDTH_SHARE = 0.125f, EDGE_ZONE_HEIGHT_SHARE = 0.4f;
-    // The top-right zone, which shows the keyboard, is taller.
-    private static final float TOP_RIGHT_ZONE_HEIGHT_SHARE = 0.45f;
+    private boolean edgeDownRight;
+    // What the zone the finger landed in opens (Settings > Touch & keyboard > Edge swipes).
+    private String edgeAction;
     private MotionEvent edgeDown;
     // How close to an edge of the zoomed view the mouse pans it.
     private static final float MOUSE_EDGE_DP = 120;
@@ -805,15 +803,16 @@ final class GameTouchInput {
             int[] at = new int[2];
             parent.getLocationOnScreen(at);
             float x = event.getRawX() - at[0], y = event.getRawY() - at[1];
-            edgeDownRight = x > parent.getWidth() * (1 - EDGE_ZONE_WIDTH_SHARE);
-            boolean top = y < parent.getHeight() * (edgeDownRight ? TOP_RIGHT_ZONE_HEIGHT_SHARE : EDGE_ZONE_HEIGHT_SHARE);
-            boolean bottom = y > parent.getHeight() * (1 - EDGE_ZONE_HEIGHT_SHARE);
-            boolean left = x < parent.getWidth() * EDGE_ZONE_WIDTH_SHARE;
-            edgeDownTop = top;
-            // The middle of each side opens the stream menu: Android's own Back gesture there may not reach the stream,
-            // and an external touch monitor has none.
-            edgeDownMiddle = !top && !bottom;
-            if (left || edgeDownRight) {
+            com.limelight.preferences.PreferenceConfiguration c = game.prefConfig;
+            float w = parent.getWidth(), h = parent.getHeight();
+            float start = w * c.edgeSwipeOffset / 100f, end = start + w * c.edgeSwipeWidth / 100f;
+            boolean left = x >= start && x < end;
+            edgeDownRight = x <= w - start && x > w - end;
+            boolean top = y < h * c.edgeSwipeTopHeight / 100f;
+            boolean bottom = !top && y > h * (1 - c.edgeSwipeBottomHeight / 100f);
+            edgeAction = left ? (top ? c.edgeLeftTop : bottom ? c.edgeLeftBottom : c.edgeLeftMiddle)
+                    : edgeDownRight ? (top ? c.edgeRightTop : bottom ? c.edgeRightBottom : c.edgeRightMiddle) : "none";
+            if (!"none".equals(edgeAction)) {
                 edgeDown = MotionEvent.obtain(event);
                 return true;
             }
@@ -826,11 +825,13 @@ final class GameTouchInput {
                 edgeDown.recycle();
                 edgeDown = null;
                 panelSwallowsGesture = true;
-                if (edgeDownMiddle) game.showStreamMenu();
-                else if (edgeDownRight && edgeDownTop) game.keyboardInput.showKeyboardBriefly();
-                else if (edgeDownRight) game.keyboardInput.toggleKeyboardFromSwipe();
-                else if (edgeDownTop) game.keyboardInput.togglePcKeyboard();
-                else panel.toggle();
+                switch (edgeAction) {
+                    case "pc_keyboard": game.keyboardInput.togglePcKeyboard(); break;
+                    case "keyboard": game.keyboardInput.toggleKeyboardFromSwipe(); break;
+                    case "brief_keyboard": game.keyboardInput.showKeyboardBriefly(); break;
+                    case "shortcut_bar": panel.toggle(); break;
+                    case "menu": game.showStreamMenu(); break;
+                }
                 return true;
             }
             if (Math.hypot(dx, dy) < PANEL_SWIPE_DP * density) return true;

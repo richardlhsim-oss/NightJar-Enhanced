@@ -448,6 +448,82 @@
             android:dialogMessage="@string/summary_native_touchpad"
             android:defaultValue="false" />
     </PreferenceCategory>
+    <PreferenceCategory android:key="category_edge_swipes" android:title="@string/edge_swipes_title">
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_edge_swipe_width"
+            android:title="@string/edge_swipe_width_title"
+            android:dialogMessage="@string/edge_swipe_width_hint"
+            android:defaultValue="12"
+            seekbar:min="3"
+            android:max="40"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_edge_swipe_offset"
+            android:title="@string/edge_swipe_offset_title"
+            android:dialogMessage="@string/edge_swipe_offset_hint"
+            android:defaultValue="0"
+            seekbar:min="0"
+            android:max="25"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_edge_swipe_top_height"
+            android:title="@string/edge_swipe_top_height_title"
+            android:dialogMessage="@string/edge_swipe_top_height_hint"
+            android:defaultValue="40"
+            seekbar:min="10"
+            android:max="50"
+            android:text="%" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_edge_swipe_bottom_height"
+            android:title="@string/edge_swipe_bottom_height_title"
+            android:dialogMessage="@string/edge_swipe_bottom_height_hint"
+            android:defaultValue="40"
+            seekbar:min="10"
+            android:max="50"
+            android:text="%" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_left_top"
+            android:title="@string/edge_swipe_left_top_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="pc_keyboard" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_left_middle"
+            android:title="@string/edge_swipe_left_middle_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="menu" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_left_bottom"
+            android:title="@string/edge_swipe_left_bottom_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="shortcut_bar" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_right_top"
+            android:title="@string/edge_swipe_right_top_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="brief_keyboard" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_right_middle"
+            android:title="@string/edge_swipe_right_middle_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="menu" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_edge_swipe_right_bottom"
+            android:title="@string/edge_swipe_right_bottom_title"
+            android:dialogMessage="@string/edge_swipe_action_hint"
+            android:entries="@array/edge_swipe_action_names"
+            android:entryValues="@array/edge_swipe_action_values"
+            android:defaultValue="keyboard" />
+    </PreferenceCategory>
     <PreferenceCategory android:key="category_keyboard_shortcuts" android:title="@string/settings_category_keyboard">
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_keyboard_follows_text_fields"

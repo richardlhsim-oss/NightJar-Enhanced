@@ -1,5 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="edge_swipes_title" translatable="false">Edge swipes</string>
+    <string name="edge_swipe_width_title" translatable="false">Zone width</string>
+    <string name="edge_swipe_width_hint" translatable="false">How far in from the edge a swipe can start, as a share of the screen width.</string>
+    <string name="edge_swipe_offset_title" translatable="false">Distance from the edge</string>
+    <string name="edge_swipe_offset_hint" translatable="false">Leave this much of the screen width at the very edge for Android, so the zones start further in.</string>
+    <string name="edge_swipe_top_height_title" translatable="false">Top zones height</string>
+    <string name="edge_swipe_top_height_hint" translatable="false">How far down from the top the top zones reach, as a share of the screen height.</string>
+    <string name="edge_swipe_bottom_height_title" translatable="false">Bottom zones height</string>
+    <string name="edge_swipe_bottom_height_hint" translatable="false">How far up from the bottom the bottom zones reach, as a share of the screen height.</string>
+    <string name="edge_swipe_left_top_title" translatable="false">Left edge, top</string>
+    <string name="edge_swipe_left_middle_title" translatable="false">Left edge, middle</string>
+    <string name="edge_swipe_left_bottom_title" translatable="false">Left edge, bottom</string>
+    <string name="edge_swipe_right_top_title" translatable="false">Right edge, top</string>
+    <string name="edge_swipe_right_middle_title" translatable="false">Right edge, middle</string>
+    <string name="edge_swipe_right_bottom_title" translatable="false">Right edge, bottom</string>
+    <string name="edge_swipe_action_hint" translatable="false">What a swipe in from this part of the edge opens while streaming.</string>
+    <string-array name="edge_swipe_action_names" translatable="false">
+        <item>Nothing</item>
+        <item>Full-size PC keyboard</item>
+        <item>Android keyboard</item>
+        <item>Android keyboard for 5 seconds</item>
+        <item>Shortcut bar</item>
+        <item>Stream menu</item>
+    </string-array>
+    <string-array name="edge_swipe_action_values" translatable="false">
+        <item>none</item>
+        <item>pc_keyboard</item>
+        <item>keyboard</item>
+        <item>brief_keyboard</item>
+        <item>shortcut_bar</item>
+        <item>menu</item>
+    </string-array>
     <string name="title_two_finger_scroll_speed" translatable="false">Two-finger scroll speed</string>
     <string name="hint_two_finger_scroll_speed" translatable="false">How far a two-finger swipe scrolls the PC. 100% is the default; raise it to scroll faster.</string>
     <string name="shortcut_panel_title" translatable="false">Shortcuts</string>

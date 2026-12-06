@@ -66,6 +66,10 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public int remoteBitrate;
     // How far a two-finger swipe scrolls, in percent of the default.
     public int twoFingerScrollSpeed = 100;
+    // Edge swipes: the zones' width, distance from the edge and heights in percent, and what each zone opens.
+    public int edgeSwipeWidth = 12, edgeSwipeOffset = 0, edgeSwipeTopHeight = 40, edgeSwipeBottomHeight = 40;
+    public String edgeLeftTop = "pc_keyboard", edgeLeftMiddle = "menu", edgeLeftBottom = "shortcut_bar",
+            edgeRightTop = "brief_keyboard", edgeRightMiddle = "menu", edgeRightBottom = "keyboard";
     public String micEcho = MicProcessing.Echo.AUTO.key;
     public String micEchoEngine = MicProcessing.EchoEngine.OWN.key;
     public boolean micNoiseSuppression = true, micAutoGain;

@@ -215,7 +215,7 @@ public class SettingsStructureTest {
             assertEquals(Arrays.asList("touch_mode", "checkbox_absolute_mouse_mode",
                     "checkbox_show_onscreen_controls"),
                     keys((PreferenceGroup) controls.getPreference(0)));
-            assertEquals(Arrays.asList("category_input_main", "category_more_input", "category_input_settings",
+            assertEquals(Arrays.asList("category_input_main", "category_more_input", "category_input_settings", "category_edge_swipes",
                     "category_keyboard_shortcuts", "category_onscreen_controls"), Arrays.asList(StreamSettings.SECTIONS.get("input")));
             // The controller editor: every controller setting in one place, its main rows first.
             PreferenceScreen controller = open(screen, StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();

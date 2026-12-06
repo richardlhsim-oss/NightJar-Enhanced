@@ -273,6 +273,16 @@ public class SettingsKeysTest {
         reads.put("list_mobile_bitrate_kbps", new Read("0", "10000", c -> c.mobileBitrateLimit));
         reads.put("seekbar_remote_bitrate_kbps", new Read(1000, 3000, c -> c.remoteBitrate));
         reads.put("seekbar_two_finger_scroll_speed", new Read(100, 250, c -> c.twoFingerScrollSpeed));
+        reads.put("seekbar_edge_swipe_width", new Read(12, 20, c -> c.edgeSwipeWidth));
+        reads.put("seekbar_edge_swipe_offset", new Read(0, 5, c -> c.edgeSwipeOffset));
+        reads.put("seekbar_edge_swipe_top_height", new Read(40, 30, c -> c.edgeSwipeTopHeight));
+        reads.put("seekbar_edge_swipe_bottom_height", new Read(40, 30, c -> c.edgeSwipeBottomHeight));
+        reads.put("list_edge_swipe_left_top", new Read("pc_keyboard", "none", c -> c.edgeLeftTop));
+        reads.put("list_edge_swipe_left_middle", new Read("menu", "none", c -> c.edgeLeftMiddle));
+        reads.put("list_edge_swipe_left_bottom", new Read("shortcut_bar", "none", c -> c.edgeLeftBottom));
+        reads.put("list_edge_swipe_right_top", new Read("brief_keyboard", "none", c -> c.edgeRightTop));
+        reads.put("list_edge_swipe_right_middle", new Read("menu", "none", c -> c.edgeRightMiddle));
+        reads.put("list_edge_swipe_right_bottom", new Read("keyboard", "none", c -> c.edgeRightBottom));
         reads.put("video_format", new Read("auto", "neverh265", c -> c.videoFormat));
         reads.put("adaptive_quality_mode", new Read("off", "motion", c -> c.adaptiveQualityMode));
         reads.put("adaptive_quality_min_resolution", new Read("720", "360", c -> c.qualityMinShortEdge));
