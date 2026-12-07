@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="edge_swipes_title" translatable="false">Edge swipes</string>
+    <string name="shortcut_mic_unavailable" translatable="false">The microphone is not available on this stream.</string>
+    <string name="edge_swipe_preview_title" translatable="false">Show swipe areas</string>
+    <string name="edge_swipe_preview_summary" translatable="false">Draws the zones on the whole screen as they are set below. Tap to close.</string>
+    <string name="edge_swipe_preview_hint" translatable="false">Tap to close</string>
     <string name="edge_swipe_width_title" translatable="false">Zone width</string>
     <string name="edge_swipe_width_hint" translatable="false">How far in from the edge a swipe can start, as a share of the screen width.</string>
     <string name="edge_swipe_offset_title" translatable="false">Distance from the edge</string>

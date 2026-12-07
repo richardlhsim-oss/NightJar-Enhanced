@@ -436,6 +436,10 @@ final class StreamSettingsRowBindings {
             showAbout(fragment.getActivity());
             return true;
         });
+        fragment.findPreference("edge_swipe_preview").setOnPreferenceClickListener(preference -> {
+            com.limelight.ui.EdgeSwipeZones.showPreview(fragment.getActivity(), fragment.getPreferenceManager().getSharedPreferences());
+            return true;
+        });
         bindGameInfoKey(fragment, "game_info_steamgriddb", com.limelight.console.GameInfo.KEY_STEAMGRIDDB, R.string.game_info_sgdb_title);
         bindGameInfoKey(fragment, "game_info_igdb_client_id", com.limelight.console.GameInfo.KEY_IGDB_ID, R.string.game_info_igdb_id_title);
         bindGameInfoKey(fragment, "game_info_igdb_client_secret", com.limelight.console.GameInfo.KEY_IGDB_SECRET, R.string.game_info_igdb_secret_title);

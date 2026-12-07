@@ -449,6 +449,11 @@
             android:defaultValue="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_edge_swipes" android:title="@string/edge_swipes_title">
+        <Preference
+            android:key="edge_swipe_preview"
+            android:title="@string/edge_swipe_preview_title"
+            android:summary="@string/edge_swipe_preview_summary"
+            android:persistent="false" />
         <com.limelight.preferences.SeekBarPreference
             android:key="seekbar_edge_swipe_width"
             android:title="@string/edge_swipe_width_title"

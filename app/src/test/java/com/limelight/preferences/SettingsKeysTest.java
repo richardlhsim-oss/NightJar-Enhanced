@@ -67,7 +67,7 @@ public class SettingsKeysTest {
             "controller_test", "gyro_mapping_profiles", "stream_profiles", "reset_osc", "check_updates_now", "help", "latency_benchmark", "report_problem", "about_app", "reset_all", "export_latency_csv",
             "pin_lock",
             "game_info_steamgriddb", "game_info_igdb_client_id", "game_info_igdb_client_secret",
-            "network_tests",
+            "network_tests", "edge_swipe_preview",
             StreamSettings.PACE_CALIBRATION_KEY,
             StreamSettings.SHARP_COLOR_KEY, StreamSettings.CONTROLLERS_KEY,
             "simple_screen", "simple_back_to_recommended",

@@ -2706,6 +2706,14 @@ shown_only = "on a device with a touch screen (in every touch mode: an external 
 advice = "Adjust how far a swipe moves the pointer in the Trackpad touch modes and on the on-screen touchpad, and how far it turns the camera in that touchpad’s Camera mode; 100% is normal speed."
 
 [[android_setting]]
+key = "edge_swipe_preview"
+category = "category_edge_swipes"
+tier = "more"
+kind = "action"
+scope = "global"
+advice = "NightJar Enhanced: draws the edge swipe zones on the whole screen as they are set. Stores nothing."
+
+[[android_setting]]
 key = "seekbar_edge_swipe_width"
 category = "category_edge_swipes"
 tier = "more"

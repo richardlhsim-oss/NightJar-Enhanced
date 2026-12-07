@@ -33,12 +33,18 @@ public final class ShortcutPanel {
         void toggleKeyboard();
         void layoutChanged();
         void modifiersHeld(boolean any);
+        /** Whether the microphone reaches the PC now (not muted). */
+        default boolean microphoneOn() { return false; }
+        /** Mutes or unmutes the microphone; returns whether it now reaches the PC. */
+        default boolean toggleMicrophone() { return false; }
     }
 
     private static final int TILE_MIN_WIDTH_DP = 44, TILE_HEIGHT_DP = 32, ICON_DP = 16, GAP_DP = 2, ROWS = 2, SWIPE_DP = 24;
     private static final int EXCLUSION_WIDTH_DP = 48, EXCLUSION_HEIGHT_DP = 200, EXCLUSION_RIGHT_TOP_DP = 100;
 
     private final Context context;
+    // Lit while the microphone reaches the PC.
+    private TileGrid.Tile micTile;
     private final Host host;
     private final ViewGroup parent;
     private final View stream;
@@ -111,6 +117,9 @@ public final class ShortcutPanel {
         addChord(first, R.drawable.ic_monitor, "Desktop", win, KeyEvent.KEYCODE_D);
         addChord(first, R.drawable.ic_folder, "Explorer", win, KeyEvent.KEYCODE_E);
         addChord(first, R.drawable.ic_terminal, "Run", win, KeyEvent.KEYCODE_R);
+        micTile = tile(first, R.drawable.ic_mic, "Mic");
+        micTile.setOn(false);
+        micTile.setOnClickListener(v -> micTile.setOn(host.toggleMicrophone()));
 
         LinearLayout second = row();
         addChord(second, R.drawable.ic_copy, "Copy", ctrl, KeyEvent.KEYCODE_C);
@@ -244,6 +253,7 @@ public final class ShortcutPanel {
     public void open() {
         if (open) return;
         open = true;
+        micTile.setOn(host.microphoneOn());
         panel.setVisibility(View.VISIBLE);
         panel.bringToFront();
         applyLayout();

@@ -508,6 +508,18 @@ final class GameStreamUiSetup {
                     @Override public void modifiersHeld(boolean any) {
                         game.streamView.setVoiceTyping(!any);
                     }
+                    @Override public boolean microphoneOn() {
+                        return game.conn != null && game.conn.getMicrophoneStatus().canMute() && !game.conn.isMicrophoneMuted();
+                    }
+                    @Override public boolean toggleMicrophone() {
+                        if (game.conn == null || !game.conn.getMicrophoneStatus().canMute()) {
+                            game.messages.alert(R.string.shortcut_mic_unavailable, android.widget.Toast.LENGTH_SHORT);
+                            return false;
+                        }
+                        game.conn.setMicrophoneMuted(!game.conn.isMicrophoneMuted());
+                        if (game.micButton != null) game.micButton.refresh();
+                        return microphoneOn();
+                    }
                     @Override public void layoutChanged() {
                         game.keyboardPanHandler.removeCallbacks(game.keyboardPan);
                         game.keyboardPanHandler.post(game.keyboardPan);

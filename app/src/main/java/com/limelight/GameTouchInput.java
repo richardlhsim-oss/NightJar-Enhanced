@@ -799,20 +799,16 @@ final class GameTouchInput {
         if (panel == null || !game.foreground || !game.connected || game.streamMenu != null) return false;
         float density = game.getResources().getDisplayMetrics().density;
         if (action == MotionEvent.ACTION_DOWN) {
-            View parent = area;
+            // The device's own screen edges, not the picture's: zoom, letterboxing and the keyboard never move the zones.
+            View parent = external ? area : game.getWindow().getDecorView();
             int[] at = new int[2];
             parent.getLocationOnScreen(at);
             float x = event.getRawX() - at[0], y = event.getRawY() - at[1];
-            com.limelight.preferences.PreferenceConfiguration c = game.prefConfig;
-            float w = parent.getWidth(), h = parent.getHeight();
-            float start = w * c.edgeSwipeOffset / 100f, end = start + w * c.edgeSwipeWidth / 100f;
-            boolean left = x >= start && x < end;
-            edgeDownRight = x <= w - start && x > w - end;
-            boolean top = y < h * c.edgeSwipeTopHeight / 100f;
-            boolean bottom = !top && y > h * (1 - c.edgeSwipeBottomHeight / 100f);
-            edgeAction = left ? (top ? c.edgeLeftTop : bottom ? c.edgeLeftBottom : c.edgeLeftMiddle)
-                    : edgeDownRight ? (top ? c.edgeRightTop : bottom ? c.edgeRightBottom : c.edgeRightMiddle) : "none";
-            if (!"none".equals(edgeAction)) {
+            com.limelight.ui.EdgeSwipeZones zones = com.limelight.ui.EdgeSwipeZones.of(game.prefConfig);
+            int zone = zones.zoneAt(x, y, parent.getWidth(), parent.getHeight());
+            edgeDownRight = com.limelight.ui.EdgeSwipeZones.isRight(zone);
+            edgeAction = zones.actionAt(x, y, parent.getWidth(), parent.getHeight());
+            if (!com.limelight.ui.EdgeSwipeZones.NONE.equals(edgeAction)) {
                 edgeDown = MotionEvent.obtain(event);
                 return true;
             }
