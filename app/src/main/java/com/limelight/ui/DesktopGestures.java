@@ -40,8 +40,6 @@ public final class DesktopGestures {
     private long lastFrameNanos;
     private float pointerX, pointerY, pointerMargin;
     private Runnable pointerMoved;
-    private boolean wasZoomed;
-    private java.util.function.Consumer<Boolean> zoomListener;
     private final StreamView view;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable cancelInput;
@@ -90,16 +88,6 @@ public final class DesktopGestures {
         flushClicks();
     }
     public void reset() { viewport.reset(); apply(); }
-
-    /** Pans so a point on the view, as zoomed, stays at least margin inside its edges: a mouse at an edge moves the view. */
-    public void follow(float x, float y, float margin) {
-        float w = viewport.width(), h = viewport.height(), dx = 0, dy = 0;
-        if (x < margin) dx = margin - x; else if (x > w - margin) dx = w - margin - x;
-        if (y < margin) dy = margin - y; else if (y > h - margin) dy = h - margin - y;
-        if (dx == 0 && dy == 0) return;
-        viewport.pan(dx, dy);
-        applyNextFrame();
-    }
 
     /**
      * Android stops a visible pointer at the screen's edge and stops reporting it there, so a pointer resting within
@@ -151,15 +139,7 @@ public final class DesktopGestures {
     private void apply() {
         view.setVideoTransform(viewport.scale(), viewport.x(), viewport.y());
         if (onTransformChanged != null) onTransformChanged.run();
-        boolean zoomed = viewport.scale() > 1;
-        if (zoomed != wasZoomed) {
-            wasZoomed = zoomed;
-            if (zoomListener != null) zoomListener.accept(zoomed);
-        }
     }
-
-    /** Told when the view zooms in from full size or returns to it. */
-    public void setZoomListener(java.util.function.Consumer<Boolean> listener) { zoomListener = listener; }
 
     public boolean onTouch(MotionEvent event, boolean allowRightClick) {
         return onTouch(event, allowRightClick, false);

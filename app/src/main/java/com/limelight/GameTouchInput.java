@@ -70,8 +70,10 @@ final class GameTouchInput {
         game.conn.sendMousePosition((short) v.inputX(edgePointerX), (short) v.inputY(edgePointerY),
                 (short) game.streamView.getWidth(), (short) game.streamView.getHeight());
     }
-    // Where a captured mouse's cursor is on the host while zoomed, in stream pixels; NaN until it moves there.
+    // Where a captured mouse points while zoomed, in the stream view's pixels; NaN until it moves there.
     private float zoomedMouseX = Float.NaN, zoomedMouseY = Float.NaN;
+    // The pointer drawn here while zoomed: Android's own would bring up its taskbar at the screen's bottom edge.
+    private com.limelight.ui.LocalCursorView zoomCursor;
 
     // A mouse or a touchpad driving a pointer, whatever tool type the device gives its events.
     private static boolean isMouse(MotionEvent event) {
@@ -84,7 +86,10 @@ final class GameTouchInput {
     private boolean zoomedDesktop() {
         boolean zoomed = game.desktopGestures != null && game.desktopGestures.enabled() &&
                 game.desktopGestures.viewport().scale() > 1 && game.streamView.getWidth() > 0 && game.streamView.getHeight() > 0;
-        if (!zoomed) zoomedMouseX = zoomedMouseY = Float.NaN;
+        if (!zoomed) {
+            zoomedMouseX = zoomedMouseY = Float.NaN;
+            if (zoomCursor != null) zoomCursor.setVisibility(View.GONE);
+        }
         return zoomed;
     }
 
@@ -93,19 +98,28 @@ final class GameTouchInput {
      * goes to a position kept here instead, starting at the view's centre, and the view follows it to the edges.
      */
     private void moveZoomedMouse(short dx, short dy) {
-        com.limelight.ui.DesktopViewport viewport = game.desktopGestures.viewport();
         float viewWidth = game.streamView.getWidth(), viewHeight = game.streamView.getHeight();
-        int width = game.prefConfig.width, height = game.prefConfig.height;
         if (Float.isNaN(zoomedMouseX)) {
-            zoomedMouseX = viewport.inputX(viewWidth / 2) / viewWidth * width;
-            zoomedMouseY = viewport.inputY(viewHeight / 2) / viewHeight * height;
+            zoomedMouseX = viewWidth / 2;
+            zoomedMouseY = viewHeight / 2;
         }
-        zoomedMouseX = Math.max(0, Math.min(width - 1, zoomedMouseX + dx));
-        zoomedMouseY = Math.max(0, Math.min(height - 1, zoomedMouseY + dy));
-        game.conn.sendMousePosition((short) zoomedMouseX, (short) zoomedMouseY, (short) width, (short) height);
-        game.desktopGestures.follow(zoomedMouseX / width * viewWidth * viewport.scale() + viewport.x(),
-                zoomedMouseY / height * viewHeight * viewport.scale() + viewport.y(),
-                MOUSE_EDGE_DP * game.getResources().getDisplayMetrics().density);
+        zoomedMouseX = Math.max(0, Math.min(viewWidth - 1, zoomedMouseX + dx));
+        zoomedMouseY = Math.max(0, Math.min(viewHeight - 1, zoomedMouseY + dy));
+        // As a hovering pointer: the host's cursor goes under it, and resting near an edge keeps the view panning.
+        edgePointerX = zoomedMouseX;
+        edgePointerY = zoomedMouseY;
+        sendEdgePointer();
+        game.desktopGestures.pointerAt(zoomedMouseX, zoomedMouseY, MOUSE_EDGE_DP * game.getResources().getDisplayMetrics().density,
+                sendEdgePointer);
+        if (zoomCursor == null) {
+            zoomCursor = new com.limelight.ui.LocalCursorView(game);
+            zoomCursor.setDefaultCursor();
+            ((android.view.ViewGroup) game.streamView.getParent()).addView(zoomCursor, new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        zoomCursor.setVisibility(View.VISIBLE);
+        zoomCursor.bringToFront();
+        zoomCursor.moveTo(game.streamView.getX() + zoomedMouseX, game.streamView.getY() + zoomedMouseY);
     }
     private boolean panelSwallowsGesture;
 
@@ -181,9 +195,7 @@ final class GameTouchInput {
     void syncCursorVisibility() {
         boolean keyboardVisible = game.keyboardInput != null && (game.keyboardInput.isKeyboardOverlayVisible()
                 || game.keyboardInput.isPcKeyboardVisible());
-        // Zoomed in, the device's own pointer shows so a mouse can point and pan.
-        boolean zoomed = game.desktopGestures != null && game.desktopGestures.viewport().scale() > 1;
-        boolean showSystem = !game.grabbedInput || game.cursorVisible || keyboardVisible || zoomed;
+        boolean showSystem = !game.grabbedInput || game.cursorVisible || keyboardVisible;
         if (game.trackpadPointer != null) {
             // Only hide the drawn local cursor for Android's system pointer when a physical mouse
             // is active or a keyboard overlay is open; touch-only streams never have a system cursor.

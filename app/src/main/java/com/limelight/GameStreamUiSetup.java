@@ -487,13 +487,8 @@ final class GameStreamUiSetup {
             if (game.trackpadPointer != null) game.trackpadPointer.syncCursor();
         });
         game.desktopGestures.setPointer(game.touchInput.gesturePointer);
-        // Zoomed in, the device's own pointer shows and points: it pans the view at the edges and the host's cursor
-        // goes where it points. Back at full size the mouse is captured again.
-        game.desktopGestures.setZoomListener(zoomed -> {
-            if (game.inputCaptureProvider == null || !game.grabbedInput || game.cursorVisible) return;
-            if (zoomed) game.inputCaptureProvider.showCursor();
-            else game.inputCaptureProvider.hideCursor();
-        });
+        // Zoomed in, a captured mouse moves a pointer drawn by the stream (GameTouchInput.moveZoomedMouse), which pans
+        // the view at the edges without bringing up Android's taskbar as its own pointer would.
         android.content.SharedPreferences enhancedPrefs = PreferenceManager.getDefaultSharedPreferences(game);
         game.desktopGestures.setEnabled(enhancedPrefs.getBoolean(com.limelight.GameVideoOutput.ZOOM_PREF, true));
         game.desktopGestures.setScrollScale(game.prefConfig.twoFingerScrollSpeed / 100f);
