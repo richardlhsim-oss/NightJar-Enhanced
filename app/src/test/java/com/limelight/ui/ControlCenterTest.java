@@ -290,7 +290,7 @@ public class ControlCenterTest {
             }
             for (int i = 0; i < menu.grid().getChildCount(); i++) {
                 View card = menu.grid().getChildAt(i);
-                assertTrue(card.getHeight() >= res.getDimensionPixelSize(R.dimen.nj_size_control_center_card));
+                assertTrue(card.getHeight() >= res.getDimensionPixelSize(R.dimen.control_center_card_compact));
                 assertTrue(card.getWidth() >= touch);
             }
             menu.sheet().dismiss();

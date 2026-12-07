@@ -326,7 +326,7 @@ final class ControlCenterCards {
             return res.getDimensionPixelSize(R.dimen.control_center_card_tv);
         }
         return res.getDimensionPixelSize(isLowWindow(context, windowHeightDp)
-                ? R.dimen.control_center_card_low : R.dimen.nj_size_control_center_card);
+                ? R.dimen.control_center_card_low : R.dimen.control_center_card_compact);
     }
 
     /** A card's name and, under it, its state; also what a screen reader says for it. */
