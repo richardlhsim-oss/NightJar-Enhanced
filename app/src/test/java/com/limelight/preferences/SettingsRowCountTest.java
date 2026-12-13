@@ -44,7 +44,7 @@ public class SettingsRowCountTest {
     }
 
     /** Settings' rows at the defaults, every More row open, after Tier 2D simplification. */
-    static final int ROWS_AT_DEFAULTS = 132;
+    static final int ROWS_AT_DEFAULTS = 133;
 
     @Test
     public void rowCountsAtTheDefaults() {

@@ -240,6 +240,7 @@ final class PreferenceReader {
         config.enableMic = prefs.getBoolean(ENABLE_MIC_PREF_STRING, DEFAULT_ENABLE_MIC);
         config.remoteBitrate = RemoteConnection.bitrateKbps(prefs);
         config.twoFingerScrollSpeed = prefs.getInt("seekbar_two_finger_scroll_speed", 100);
+        config.poorConnection = prefs.getString("list_poor_connection", "remote");
         config.edgeSwipeWidth = prefs.getInt("seekbar_edge_swipe_width", 12);
         config.edgeSwipeOffset = prefs.getInt("seekbar_edge_swipe_offset", 0);
         config.edgeSwipeTopHeight = prefs.getInt("seekbar_edge_swipe_top_height", 40);

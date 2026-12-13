@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="edge_swipes_title" translatable="false">Edge swipes</string>
+    <string name="title_poor_connection" translatable="false">Poor connection handling</string>
+    <string name="summary_poor_connection" translatable="false">For a lossy or jittery link: rebuilds lost packets with extra error correction, lowers the bitrate when packets go missing and raises it again after, smooths out uneven frame arrival, steps resolution and frame rate down under sustained loss, and caps the frame rate at 60. Costs a little latency. Remote only applies it to a PC outside your home network.</string>
+    <string-array name="poor_connection_names" translatable="false">
+        <item>Off</item>
+        <item>Remote connections only</item>
+        <item>Always</item>
+    </string-array>
+    <string-array name="poor_connection_values" translatable="false">
+        <item>off</item>
+        <item>remote</item>
+        <item>always</item>
+    </string-array>
     <string name="shortcut_mic_unavailable" translatable="false">The microphone is not available on this stream.</string>
     <string name="edge_swipe_preview_title" translatable="false">Show swipe areas</string>
     <string name="edge_swipe_preview_summary" translatable="false">Draws the zones on the whole screen as they are set below. Tap to close.</string>

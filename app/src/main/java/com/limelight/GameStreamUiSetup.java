@@ -168,10 +168,15 @@ final class GameStreamUiSetup {
         LimeLog.info("Stream request: " + game.prefConfig.width + "x" + game.prefConfig.height + " at "
                 + game.prefConfig.fps + " fps (resolution " + game.prefConfig.resolutionSource()
                 + (game.prefConfig.vrr ? ", VRR at the panel's " + game.vrrRefreshRate + " Hz" : "") + ")");
-        if (com.limelight.preferences.RemoteConnection.isRemote(game.getIntent().getStringExtra(Game.EXTRA_HOST))) {
+        boolean remote = com.limelight.preferences.RemoteConnection.isRemote(game.getIntent().getStringExtra(Game.EXTRA_HOST));
+        if (remote) {
             game.prefConfig.bitrate = game.prefConfig.remoteBitrate;
             LimeLog.info("Remote connection: " + game.prefConfig.bitrate + " kbps");
             game.messages.alert(game.getString(R.string.remote_connection_bitrate, game.prefConfig.bitrate / 1000f), android.widget.Toast.LENGTH_LONG);
+        }
+        if (com.limelight.preferences.PoorConnection.applies(game.prefConfig.poorConnection, remote)) {
+            com.limelight.preferences.PoorConnection.apply(game.prefConfig);
+            LimeLog.info("Poor connection handling: FEC auto, rate changes, smoothness pacing, motion quality, " + game.prefConfig.fps + " fps");
         }
         LimeLog.info("PC's own stream values: "
                 + (game.prefConfig.pcSettings == null ? "none" : game.prefConfig.pcSettings));

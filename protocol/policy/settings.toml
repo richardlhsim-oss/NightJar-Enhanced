@@ -2804,6 +2804,15 @@ scope = "global"
 advice = "NightJar Enhanced: what a swipe in from the right edge, bottom opens."
 
 [[android_setting]]
+key = "list_poor_connection"
+category = "category_streaming_connection"
+tier = "more"
+kind = "list"
+xml_default = "remote"
+scope = "global"
+advice = "NightJar Enhanced: for a lossy or jittery link, turns on automatic error correction, automatic bitrate, smoothness pacing and automatic quality, and caps the frame rate at 60. Remote only applies it to a PC outside this network."
+
+[[android_setting]]
 key = "seekbar_two_finger_scroll_speed"
 category = "category_input_settings"
 tier = "more"

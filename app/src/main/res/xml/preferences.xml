@@ -982,6 +982,13 @@
         <Preference android:key="more_streaming" android:title="@string/settings_more" android:persistent="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_streaming_connection" android:title="@string/settings_category_connection">
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_poor_connection"
+            android:title="@string/title_poor_connection"
+            android:dialogMessage="@string/summary_poor_connection"
+            android:entries="@array/poor_connection_names"
+            android:entryValues="@array/poor_connection_values"
+            android:defaultValue="remote" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_auto_reconnect"
             android:title="@string/title_auto_reconnect"
