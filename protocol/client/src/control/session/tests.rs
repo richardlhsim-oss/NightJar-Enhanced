@@ -112,24 +112,26 @@ fn rfi_batches_ranges_and_idr_supersedes_them() {
 
     // A genuinely reversed range still falls back to IDR.
     s.frame_loss(5, 4);
-    s.poll(t0);
+    let t1 = t0 + IDR_REQUEST_INTERVAL;
+    s.poll(t1);
     assert_eq!(
-        host_reads(&mut s).iter().map(|m| m.2).collect::<Vec<_>>(),
+        host_reads(&mut s).iter().map(|m| m.2).filter(|&k| k != 0x0200).collect::<Vec<_>>(),
         [0x0302]
     );
 
     s.frame_loss(20, 21);
     s.request_idr_frame();
-    s.poll(t0);
+    let t2 = t1 + IDR_REQUEST_INTERVAL;
+    s.poll(t2);
     let sent = host_reads(&mut s);
-    assert_eq!(sent.iter().map(|m| m.2).collect::<Vec<_>>(), [0x0302]);
+    assert_eq!(sent.iter().map(|m| m.2).filter(|&k| k != 0x0200).collect::<Vec<_>>(), [0x0302]);
 
     for frame in 0..REFERENCE_FRAME_QUEUE_BOUND as u32 + 1 {
         s.frame_loss(frame, frame);
     }
-    s.poll(t0);
+    s.poll(t2 + IDR_REQUEST_INTERVAL);
     assert_eq!(
-        host_reads(&mut s).iter().map(|m| m.2).collect::<Vec<_>>(),
+        host_reads(&mut s).iter().map(|m| m.2).filter(|&k| k != 0x0200).collect::<Vec<_>>(),
         [0x0302]
     );
 }
@@ -152,6 +154,33 @@ fn without_rfi_loss_requests_idr_and_ltr_acks_are_refused() {
         s.send(ClientMessage::LtrFrameAck { frame: 1 }),
         Err(SendError::Unsupported)
     );
+}
+
+#[test]
+fn idr_requests_wait_for_the_last_key_frame_to_arrive() {
+    let mut s = session(SessionOptions::default());
+    let t0 = Instant::now();
+    s.start(t0);
+    s.poll(t0);
+    host_reads(&mut s);
+    let idrs = |s: &mut ControlSession| host_reads(s).iter().filter(|m| m.2 == 0x0302).count();
+
+    s.frame_loss(1, 1);
+    s.poll(t0);
+    assert_eq!(idrs(&mut s), 1, "the first loss asks at once");
+
+    // Losses while that key frame is on its way ask nothing more, however many there are.
+    for frame in 2..30 {
+        s.frame_loss(frame, frame);
+        s.poll(t0 + Duration::from_millis(frame as u64 * 20));
+    }
+    assert_eq!(idrs(&mut s), 0, "no burst of key frames on a lossy link");
+
+    // A loss still unrepaired once the interval has passed asks again, and poll wakes for it.
+    let due = s.poll(t0 + Duration::from_millis(900)).unwrap();
+    assert!(due <= t0 + IDR_REQUEST_INTERVAL);
+    s.poll(t0 + IDR_REQUEST_INTERVAL);
+    assert_eq!(idrs(&mut s), 1);
 }
 
 #[test]

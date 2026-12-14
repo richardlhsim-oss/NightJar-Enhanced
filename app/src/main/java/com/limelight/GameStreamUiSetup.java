@@ -445,7 +445,11 @@ final class GameStreamUiSetup {
                 .setHdrStaticOnly(game.prefConfig.hdrFormat == HdrFormatChoice.HDR10)
                 .setEnableSops(false)
                 .enableLocalAudioPlayback(smallStream || game.prefConfig.playHostAudio)
-                .setMaxPacketSize(1392).setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO)
+                // Poor connection handling: smaller packets cross VPNs and mobile links without being split or dropped.
+                .setMaxPacketSize(com.limelight.preferences.PoorConnection.applies(game.prefConfig.poorConnection,
+                        com.limelight.preferences.RemoteConnection.isRemote(game.getIntent().getStringExtra(Game.EXTRA_HOST)))
+                        ? com.limelight.preferences.PoorConnection.PACKET_SIZE : 1392)
+                .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO)
                 .setSupportedVideoFormats(supportedVideoFormats).setSdr10Bit(game.streamSdr10)
                 .setPacked444(mediaStream && game.prefConfig.packed444)
                 .setSharpColor(mediaStream && game.prefConfig.enableYuv444,

@@ -21,6 +21,8 @@ use fec::{FecReports, FecSummaries};
 
 /// How often the periodic ping goes out.
 pub const PERIODIC_PING_INTERVAL: Duration = Duration::from_millis(100);
+/// The least time between two IDR requests: about the time a key frame takes to cross a slow link.
+pub const IDR_REQUEST_INTERVAL: Duration = Duration::from_millis(1000);
 /// Queued datagrams past which arrival feedback is dropped rather than queued.
 const TRANSPORT_FEEDBACK_BACKLOG: usize = 32;
 
@@ -94,6 +96,9 @@ pub struct ControlSession {
     events: Vec<ControlEvent>,
 
     idr_requested: bool,
+    /// When the last IDR request went out. A key frame is large: asking again before it can arrive only
+    /// bursts the link with more of them, which loses more packets and asks again (a spiral on a poor link).
+    last_idr_sent: Option<Instant>,
     reference_frames: VecDeque<ReferenceFrameControl>,
     fec_statuses: VecDeque<FrameFecStatus>,
     fec_reports: FecReports,
@@ -141,6 +146,7 @@ impl ControlSession {
             transmit: VecDeque::new(),
             events: Vec::new(),
             idr_requested: false,
+            last_idr_sent: None,
             reference_frames: VecDeque::new(),
             fec_statuses: VecDeque::new(),
             fec_reports: FecReports::default(),
@@ -397,10 +403,15 @@ impl ControlSession {
         if !self.started || self.is_stopped() {
             return None;
         }
-        if self.idr_requested {
+        let idr_held = self.idr_requested
+            && self.last_idr_sent.is_some_and(|sent| now < sent + IDR_REQUEST_INTERVAL);
+        if self.idr_requested && !idr_held {
             self.idr_requested = false;
+            self.last_idr_sent = Some(now);
             self.reference_frames.clear();
             self.queue(&ClientMessage::RequestIdrFrame);
+        } else if idr_held {
+            // The key frame already asked for repairs this loss too; invalidations wait with it.
         } else if !self.reference_frames.is_empty() {
             let mut range: Option<(u32, u32)> = None;
             while let Some(control) = self.reference_frames.pop_front() {
@@ -439,9 +450,13 @@ impl ControlSession {
         } else {
             self.flush_fec_report(now, false);
         }
-        match (self.next_ping, self.lost_report_due(now)) {
+        let due = match (self.next_ping, self.lost_report_due(now)) {
             (Some(ping), Some(report)) => Some(ping.min(report)),
             (ping, report) => ping.or(report),
+        };
+        match (due, idr_held.then(|| self.last_idr_sent.map(|sent| sent + IDR_REQUEST_INTERVAL)).flatten()) {
+            (Some(due), Some(idr)) => Some(due.min(idr)),
+            (due, idr) => due.or(idr),
         }
     }
 

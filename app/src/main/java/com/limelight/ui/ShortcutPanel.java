@@ -39,6 +39,7 @@ public final class ShortcutPanel {
         default boolean toggleMicrophone() { return false; }
     }
 
+    private static final int FLASHES = 2, FLASH_MS = 110;
     private static final int TILE_MIN_WIDTH_DP = 44, TILE_HEIGHT_DP = 32, ICON_DP = 16, GAP_DP = 2, ROWS = 2, SWIPE_DP = 24;
     private static final int EXCLUSION_WIDTH_DP = 48, EXCLUSION_HEIGHT_DP = 200, EXCLUSION_RIGHT_TOP_DP = 100;
 
@@ -104,7 +105,11 @@ public final class ShortcutPanel {
         addModifier(first, d, R.string.shortcut_key_ctrl, ctrl);
         addModifier(first, d, R.string.shortcut_key_alt, alt);
         addModifier(first, d, R.string.shortcut_key_shift, shift);
-        tile(first, R.drawable.ic_keyboard, context.getString(R.string.shortcut_keyboard)).setOnClickListener(v -> host.toggleKeyboard());
+        TileGrid.Tile keyboard = tile(first, R.drawable.ic_keyboard, context.getString(R.string.shortcut_keyboard));
+        keyboard.setOnClickListener(v -> {
+            host.toggleKeyboard();
+            flash(keyboard);
+        });
         addChord(first, d, "Esc", KeyEvent.KEYCODE_ESCAPE);
         addChord(first, d, "Tab", KeyEvent.KEYCODE_TAB);
         addChord(first, R.drawable.ic_glass_right, "Enter", KeyEvent.KEYCODE_ENTER);
@@ -223,7 +228,20 @@ public final class ShortcutPanel {
     }
 
     private void addChord(LinearLayout row, int icon, String label, int... keys) {
-        tile(row, icon, label).setOnClickListener(v -> press(keys));
+        TileGrid.Tile button = tile(row, icon, label);
+        button.setOnClickListener(v -> {
+            press(keys);
+            flash(button);
+        });
+    }
+
+    // Lights a tapped button twice, so the tap visibly went through.
+    private static void flash(TileGrid.Tile button) {
+        for (int i = 0; i < FLASHES * 2; i++) {
+            boolean on = i % 2 == 0;
+            button.postDelayed(() -> button.setOn(on), (long) i * FLASH_MS);
+        }
+        button.postDelayed(() -> button.setOn(false), (long) FLASHES * 2 * FLASH_MS);
     }
 
     private void press(int... keys) {

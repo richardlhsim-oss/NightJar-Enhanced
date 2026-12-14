@@ -10,6 +10,8 @@ import com.limelight.nvstream.http.FecChoice;
  */
 public final class PoorConnection {
     static final int MAX_FPS = 60;
+    /** The video packet size on a poor connection, as Moonlight uses for remote streams: below VPN and mobile MTUs. */
+    public static final int PACKET_SIZE = 1024;
 
     private PoorConnection() { }
 

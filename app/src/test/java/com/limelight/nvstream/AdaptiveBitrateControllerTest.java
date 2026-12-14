@@ -103,10 +103,13 @@ public class AdaptiveBitrateControllerTest {
     public void fixedDecoderLatencyAllowsRecoveryAfterCongestionCutsBelowHalf() {
         AdaptiveBitrateController controller = new AdaptiveBitrateController(10000, 10000, 120, 0);
         int bitrate = 10000;
+        // Congestion: each cut lowers the loss, so every cut is judged to have helped.
+        float[] loss = {12, 9, 6.5f, 4.6f, 3.2f};
         for (long now = 3000; now <= 15000; now += 3000) {
-            assertEquals(0, controller.sample(now - 1000, true, true, 5, 10));
+            float l = loss[(int) (now / 3000) - 1];
+            assertEquals(0, controller.sample(now - 1000, true, true, l, 10));
             bitrate = bitrate * 80 / 100;
-            assertEquals(bitrate, controller.sample(now, true, true, 5, 10));
+            assertEquals(bitrate, controller.sample(now, true, true, l, 10));
             controller.applied(bitrate, bitrate, now);
         }
         assertEquals(0, controller.sample(30000, true, false, 0, 10));
@@ -424,7 +427,7 @@ public class AdaptiveBitrateControllerTest {
     public void recoveryFromTheFloorToTheStableRateTakesUnderHalfAMinute() {
         Run run = new Run(new AdaptiveBitrateController(50000, 50000, 60, 0), 50000);
         run.seconds(20, CALM_NETWORK);
-        run.seconds(120, LOSS);
+        run.seconds(240, LOSS);
         assertEquals(AdaptiveBitrateController.DEFAULT_FLOOR_KBPS, run.kbps);
         int seconds = run.secondsUntil(50000, 120, CALM_NETWORK);
         assertTrue("took " + seconds + " s", seconds > 0 && seconds < 35);
@@ -447,7 +450,7 @@ public class AdaptiveBitrateControllerTest {
     @Test
     public void troubleBeforeAnyStableRateRecoversSlowlyAsBefore() {
         Run run = new Run(new AdaptiveBitrateController(10000, 10000, 60, 0), 10000);
-        run.seconds(30, LOSS);
+        run.seconds(120, LOSS);
         assertEquals(AdaptiveBitrateController.DEFAULT_FLOOR_KBPS, run.kbps);
         run.seconds(30, CALM_NETWORK);
         // Only the old 5% (at least 250 kbps) every 15 seconds.
@@ -468,7 +471,8 @@ public class AdaptiveBitrateControllerTest {
         Run run = new Run(new AdaptiveBitrateController(40000, 40000, 60, 0), 40000);
         run.suspendBeforeApply = suspendBeforeApply;
         run.seconds(20, CALM_NETWORK);
-        run.seconds(18, LOSS);
+        // Loss that cuts do not lower pauses between cuts (bitrate.rs LOSS_HOLD_MS).
+        run.seconds(60, LOSS);
         int working = run.kbps;
         assertTrue("cut to " + working, working < 15000);
         // The link now carries only a little more than the working rate.

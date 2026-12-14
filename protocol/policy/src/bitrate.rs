@@ -36,6 +36,12 @@ const CUT_HELPED_RATIO: f32 = 0.85;
 // This many cuts in a row that did not help stop further cuts for jitter and queueing.
 const INEFFECTIVE_CUTS_TO_HOLD: u32 = 2;
 const INSENSITIVE_CLEAR_MS: u64 = 5000;
+// Loss that this many cuts in a row did not lower to CUT_HELPED_RATIO of itself is not the bitrate's: key
+// frame bursts and a lossy route lose packets at any rate, and cutting for them ratchets the picture down.
+const INEFFECTIVE_LOSS_CUTS_TO_HOLD: u32 = 2;
+// How long such loss holds the rate before one more cut is tried: real congestion still reaches the floor, a
+// few cuts a minute instead of one a second.
+const LOSS_HOLD_MS: u64 = 10_000;
 // The last few poor samples of the current run are judged together.
 const RUN_SAMPLES: usize = 3;
 // A queue rising by this much per sample over the run is bitrate-caused growth, never held.
@@ -122,6 +128,11 @@ pub struct AdaptiveBitrateController {
     last_cut_severity: Option<f32>,
     ineffective_cuts: u32,
     network_bitrate_insensitive: bool,
+    // The packet loss of the sample that cut last, how many cuts in a row did not lower it, and the loss now.
+    last_cut_loss: Option<f32>,
+    ineffective_loss_cuts: u32,
+    loss_hold_since_ms: Option<u64>,
+    sample_loss: Option<f32>,
     calm_since_ms: Option<u64>,
     stable_kbps: u32,
     // The rate a step back asked for; applied() with this request is that step back. Kept across suspend().
@@ -175,6 +186,10 @@ impl AdaptiveBitrateController {
             last_cut_severity: None,
             ineffective_cuts: 0,
             network_bitrate_insensitive: false,
+            last_cut_loss: None,
+            ineffective_loss_cuts: 0,
+            loss_hold_since_ms: None,
+            sample_loss: None,
             calm_since_ms: None,
             stable_kbps: 0,
             step_back_target_kbps: None,
@@ -245,7 +260,12 @@ impl AdaptiveBitrateController {
             || (recent && s.jitter_ms.is_some_and(|j| j >= jitter_limit));
         if hard_poor {
             self.network_bitrate_insensitive = false;
+        } else {
+            self.last_cut_loss = None;
+            self.ineffective_loss_cuts = 0;
+            self.loss_hold_since_ms = None;
         }
+        self.sample_loss = if recent { s.loss_percent } else { None };
         if recent && s.decode_ms.is_some_and(|d| d < frame_ms * 0.75) {
             self.decode_bitrate_insensitive = false;
             self.decode_before_reduction_ms = None;
@@ -406,6 +426,21 @@ impl AdaptiveBitrateController {
         if hard_poor {
             self.last_cut_severity = None;
             self.ineffective_cuts = 0;
+            if let (Some(loss), Some(last)) = (self.sample_loss, self.last_cut_loss) {
+                self.ineffective_loss_cuts =
+                    if loss > last * CUT_HELPED_RATIO { self.ineffective_loss_cuts + 1 } else { 0 };
+            }
+            if self.ineffective_loss_cuts >= INEFFECTIVE_LOSS_CUTS_TO_HOLD {
+                let since = *self.loss_hold_since_ms.get_or_insert(now_ms);
+                if now_ms.saturating_sub(since) < LOSS_HOLD_MS {
+                    self.last_reason = "loss not helped by cuts: holding".to_owned();
+                    return current;
+                }
+                // Held long enough: try one more cut, and judge it afresh.
+                self.loss_hold_since_ms = None;
+                self.ineffective_loss_cuts = INEFFECTIVE_LOSS_CUTS_TO_HOLD - 1;
+            }
+            self.last_cut_loss = self.sample_loss;
             return cut;
         }
         let severity = self.run_severity();
@@ -717,6 +752,31 @@ mod tests {
                 controller.sample(&stats)
             })
             .max()
+    }
+
+    #[test]
+    fn loss_that_cuts_do_not_lower_stops_the_ratchet() {
+        // A lossy route loses the same share of packets at any rate: after cuts that do not help, the rate holds
+        // instead of falling to the floor.
+        let mut controller = AdaptiveBitrateController::new(20_000, 20_000, 60, 0);
+        let mut lowest = 20_000;
+        for second in 1..=30u64 {
+            let stats = Stats {
+                now_ms: second * 1000,
+                recent_video: true,
+                loss_percent: Some(8.0),
+                decode_ms: Some(2.0),
+                jitter_ms: Some(1.0),
+                queue_ms: Some(0.0),
+                ..Stats::default()
+            };
+            if let Some(kbps) = controller.sample(&stats) {
+                controller.applied(kbps, kbps, second * 1000);
+                lowest = lowest.min(kbps);
+            }
+        }
+        // Unpaused it would cut every second and reach the floor within a minute; held, it is still well above.
+        assert!(lowest >= 20_000 / 2, "cuts that did not help were paused: {lowest}");
     }
 
     #[test]
