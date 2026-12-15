@@ -39,7 +39,8 @@ public final class ShortcutPanel {
         default boolean toggleMicrophone() { return false; }
     }
 
-    private static final int FLASHES = 2, FLASH_MS = 110;
+    // Two quick flashes, then lit until FLASH_HOLD_MS has passed since the tap.
+    private static final int FLASHES = 2, FLASH_MS = 110, FLASH_HOLD_MS = 1500;
     private static final int TILE_MIN_WIDTH_DP = 44, TILE_HEIGHT_DP = 32, ICON_DP = 16, GAP_DP = 2, ROWS = 2, SWIPE_DP = 24;
     private static final int EXCLUSION_WIDTH_DP = 48, EXCLUSION_HEIGHT_DP = 200, EXCLUSION_RIGHT_TOP_DP = 100;
 
@@ -235,13 +236,14 @@ public final class ShortcutPanel {
         });
     }
 
-    // Lights a tapped button twice, so the tap visibly went through.
+    // Flashes a tapped button twice and keeps it lit briefly, so the tap visibly went through.
     private static void flash(TileGrid.Tile button) {
         for (int i = 0; i < FLASHES * 2; i++) {
             boolean on = i % 2 == 0;
             button.postDelayed(() -> button.setOn(on), (long) i * FLASH_MS);
         }
-        button.postDelayed(() -> button.setOn(false), (long) FLASHES * 2 * FLASH_MS);
+        button.postDelayed(() -> button.setOn(true), (long) FLASHES * 2 * FLASH_MS);
+        button.postDelayed(() -> button.setOn(false), FLASH_HOLD_MS);
     }
 
     private void press(int... keys) {
