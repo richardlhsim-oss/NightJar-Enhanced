@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="stream_clipboard_image_send">Send clipboard image to PC</string>
-    <string name="stream_clipboard_image_receive">Copy PC clipboard image</string>
+    <string name="stream_clipboard_image_send">Send picture to PC</string>
+    <string name="stream_clipboard_image_receive">Get picture from PC</string>
     <string name="stream_clipboard_image_empty">The clipboard has no image</string>
-    <string name="stream_clipboard_image_sent">Clipboard image sent to PC</string>
+    <string name="stream_clipboard_image_sent">Picture sent: paste it on the PC with Ctrl+V</string>
     <string name="stream_clipboard_image_none">The PC clipboard has no image</string>
-    <string name="stream_clipboard_image_received">PC image copied to clipboard</string>
+    <string name="stream_clipboard_image_received">PC picture copied: paste it into an Android app</string>
     <string name="clipboard_image_too_large">The image is too large for the PC clipboard</string>
     <string name="clipboard_image_too_large_here">The PC’s image is too large to copy to this device</string>
     <string name="clipboard_image_not_png">The image could not be read</string>

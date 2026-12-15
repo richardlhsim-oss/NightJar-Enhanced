@@ -155,7 +155,7 @@ fn every_tile_in_the_grid_or_under_it_has_one_short_label() {
     assert_eq!(label("close_game").map(|l| l.en), label("quit_game").map(|l| l.en));
     assert_eq!(label("controller_mouse").map(|l| l.en), Some("Mouse"));
     assert_eq!(label("server_commands").map(|l| l.en), Some("PC commands"));
-    assert_eq!(label("clipboard_receive").map(|l| l.en), Some("Get clipboard"));
+    assert_eq!(label("image_clipboard_receive").map(|l| l.en), Some("Get picture"));
     assert_eq!(label("reconnect"), None);
     assert_eq!(label("teleport"), None);
     let all = labels();

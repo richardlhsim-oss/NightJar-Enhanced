@@ -284,7 +284,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     com.limelight.ui.StreamPresentation externalPresentation;
     com.limelight.ui.DesktopGestures desktopGestures;
     com.limelight.ui.ShortcutPanel shortcutPanel;
-    static final int MIC_PERMISSION_REQUEST = 7301;
+    static final int MIC_PERMISSION_REQUEST = 7301, PICTURE_PERMISSION_REQUEST = 7302;
     // A permission prompt pauses the stream without leaving it: no picture-in-picture for that pause.
     boolean askingPermission;
     com.limelight.ui.GameTouchControls gameTouchControls;
@@ -626,6 +626,10 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
                 && !isFinishing()
                 && !isDestroyed()) {
             steamControllerBleManager.start();
+        }
+        if (requestCode == PICTURE_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && connected) {
+            menuActions.pickPictureToSend();
         }
         // The microphone opens with a connection, so the stream joins again to use it.
         if (requestCode == MIC_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&

@@ -145,6 +145,8 @@ public final class StreamMenu {
         public boolean sessionGuests;
         /** The host's native API carries clipboard images ({@code clipboard.image}). */
         public boolean imageClipboard;
+        /** Text clipboard sync runs for this stream, so its manual buttons are left out. */
+        public boolean clipboardSynced;
         /** The host offers night mode and headphone surround for this device's stream ({@code audio.*}). */
         public boolean nightModeOffered, headphoneSurroundOffered;
         /** The host offers Couch Party Audio ({@code HostCapabilities.Feature.PARTY_AUDIO}). */

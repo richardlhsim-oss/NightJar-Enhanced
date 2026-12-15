@@ -228,6 +228,7 @@ final class GameMenuActions {
         options.hostMenu = game.conn.hasNativeCouchMenu();
         options.usbForwarding = game.prefConfig.usbForwarding && game.conn.offersUsbForwarding();
         options.imageClipboard = game.conn.hasImageClipboard();
+        options.clipboardSynced = game.clipboardSync != null || game.httpClipboardSync != null;
         options.sessionGuests = game.streamGuests != null && game.streamGuests.manages();
         options.microphoneOffered = game.conn.getMicrophoneStatus().canMute();
         options.microphoneMuted = game.conn.isMicrophoneMuted();
@@ -359,7 +360,7 @@ final class GameMenuActions {
             case USB_DEVICES: action = hostActions::showUsbDevices; break;
             case CONTROLLER_SETTINGS: action = hostActions::showControllerSettings; break;
             case GUESTS: action = () -> { if (game.streamGuests != null) game.streamGuests.showGuests(); }; break;
-            case IMAGE_CLIPBOARD_SEND: action = () -> transferClipboardImage(true); break;
+            case IMAGE_CLIPBOARD_SEND: action = this::pickPictureToSend; break;
             case IMAGE_CLIPBOARD_RECEIVE: action = () -> transferClipboardImage(false); break;
             case FILES: action = hostActions::showFiles; break;
             case HOST_WEB_UI: action = hostActions::showHostWebUi; break;
@@ -481,6 +482,20 @@ final class GameMenuActions {
     private void transferClipboard(boolean send) { hostActions.transferClipboard(send); }
 
     private void transferClipboardImage(boolean send) { hostActions.transferClipboardImage(send); }
+
+    /** Send picture: the newest pictures in a grid over the stream; the tapped one goes to the PC's clipboard. */
+    void pickPictureToSend() {
+        if (!game.foreground || !game.connected) return;
+        String permission = com.limelight.ui.PicturePicker.permission();
+        if (game.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            game.askingPermission = true;
+            game.requestPermissions(new String[] {permission}, Game.PICTURE_PERMISSION_REQUEST);
+            return;
+        }
+        android.app.Dialog picker = com.limelight.ui.PicturePicker.show(game, hostActions::sendPicture);
+        if (picker == null) game.messages.alert(R.string.picture_picker_empty, Toast.LENGTH_LONG);
+        else showStreamDialog(picker);
+    }
 
     private void confirmQuitApp() {
         confirmHostExit(R.string.stream_quit_game, R.string.stream_quit_game_confirm, this::quitStreamApp);

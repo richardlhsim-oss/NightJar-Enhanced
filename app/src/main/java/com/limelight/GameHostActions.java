@@ -668,6 +668,31 @@ final class GameHostActions {
      * Sends the image on this device's clipboard to the host as a PNG, or puts the host's PNG on this device's
      * clipboard as a content URI. Android 13 and later confirm a copy themselves, so only older ones get a toast.
      */
+    /** Sends one picture from this device to the PC's clipboard, as Send clipboard image does with the clipboard's. */
+    void sendPicture(android.net.Uri picture) {
+        if (game.hostActionInProgress || !game.foreground || !game.connected) return;
+        final int generation = game.foregroundGeneration;
+        final Object actionToken = GameAdaptation.beginHostAction(game);
+        new Thread(() -> {
+            java.io.File staged = null;
+            try {
+                staged = ClipboardImages.readPng(game, picture);
+                game.conn.sendClipboardImage(staged);
+                showClipboardImageResult(R.string.stream_clipboard_image_sent, generation);
+            } catch (ClipboardImageException e) {
+                LimeLog.warning("Picture refused: " + e.getMessage());
+                showClipboardImageResult(ClipboardImages.message(e.reason, true), generation);
+            } catch (OutOfMemoryError e) {
+                showClipboardImageResult(ClipboardImages.message(ClipboardImageException.Reason.TOO_LARGE, true), generation);
+            } catch (IOException | XmlPullParserException | RuntimeException e) {
+                game.adaptation.showHostActionError(e, generation);
+            } finally {
+                if (staged != null) ClipboardImages.discard(staged);
+                GameAdaptation.endHostAction(game, actionToken);
+            }
+        }, "Picture transfer").start();
+    }
+
     void transferClipboardImage(boolean send) {
         if (game.hostActionInProgress || !game.foreground || !game.connected) {
             return;

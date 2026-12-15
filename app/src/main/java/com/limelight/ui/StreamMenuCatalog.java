@@ -171,10 +171,11 @@ final class StreamMenuCatalog {
         if (o.role != NvApp.Role.REMOTE_MONITOR && host.canRunServerCommand(0)) {
             entries.add(action(Section.HOST, Item.SERVER_COMMANDS, R.string.stream_server_commands, R.drawable.ic_terminal));
         }
-        if (o.role != NvApp.Role.REMOTE_MONITOR && host.canWriteClipboard()) {
+        // Text goes both ways by itself while clipboard sync runs: its buttons only while it does not.
+        if (!o.clipboardSynced && o.role != NvApp.Role.REMOTE_MONITOR && host.canWriteClipboard()) {
             entries.add(action(Section.HOST, Item.CLIPBOARD_SEND, R.string.stream_clipboard_send, R.drawable.ic_clipboard_send));
         }
-        if (host.canReadClipboard()) {
+        if (!o.clipboardSynced && host.canReadClipboard()) {
             entries.add(action(Section.HOST, Item.CLIPBOARD_RECEIVE, R.string.stream_clipboard_receive, R.drawable.ic_clipboard_receive));
         }
         // Images ride the same permissions as text, on a host that offers them.
@@ -368,6 +369,8 @@ final class StreamMenuCatalog {
             case "zoom": return R.string.stream_tile_zoom;
             case "send_clipboard": return R.string.stream_tile_send_clipboard;
             case "get_clipboard": return R.string.stream_tile_get_clipboard;
+            case "send_picture": return R.string.stream_tile_send_picture;
+            case "get_picture": return R.string.stream_tile_get_picture;
             case "pc_commands": return R.string.stream_tile_pc_commands;
             case "diagnostics": return R.string.stream_tile_diagnostics;
             case "session_graphics": return R.string.stream_tile_session_graphics;

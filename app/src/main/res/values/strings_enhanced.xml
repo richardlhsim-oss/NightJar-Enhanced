@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="edge_swipes_title" translatable="false">Edge swipes</string>
+    <string name="stream_tile_send_picture" translatable="false">Send picture</string>
+    <string name="stream_tile_get_picture" translatable="false">Get picture</string>
+    <string name="picture_picker_title" translatable="false">Send a picture to the PC</string>
+    <string name="picture_picker_empty" translatable="false">No pictures on this device</string>
+    <string name="picture_picker_permission" translatable="false">Allow access to photos to pick one to send</string>
     <string name="title_poor_connection" translatable="false">Poor connection handling</string>
     <string name="summary_poor_connection" translatable="false">For a lossy or jittery link: rebuilds lost packets with extra error correction, lowers the bitrate when packets go missing and raises it again after, smooths out uneven frame arrival, steps resolution and frame rate down under sustained loss, and caps the frame rate at 60. Costs a little latency. Remote only applies it to a PC outside your home network.</string>
     <string-array name="poor_connection_names" translatable="false">

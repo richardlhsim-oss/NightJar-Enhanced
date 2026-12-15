@@ -21,6 +21,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only requested when the user taps Scan QR code in Add PC, to read the PC's pairing code. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Only requested when the user taps Send picture during a stream, to list recent pictures. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- Steam Controller (2026) over Bluetooth LE: requested only when a Bluetooth Steam Controller is detected. -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
