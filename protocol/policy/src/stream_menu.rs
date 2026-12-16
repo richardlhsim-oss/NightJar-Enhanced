@@ -123,6 +123,7 @@ pub const TILES: &[Tile] = &[
     more("picture_position"),
     more("flip_screen"),
     more("zoom_reset"),
+    more("pan_lock"),
     more("picture_in_picture"),
     more("automatic_quality"),
     more("automatic_bitrate"),

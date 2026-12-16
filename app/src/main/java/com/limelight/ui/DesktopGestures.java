@@ -67,10 +67,20 @@ public final class DesktopGestures {
         this.view = view; this.cancelInput = cancelInput; this.rightClick = rightClick;
         density = context.getResources().getDisplayMetrics().density;
         view.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            viewport.resize(r - l, b - t); apply();
+            viewport.resize(r - l, b - t); applyScreenLock(); apply();
         });
     }
     public void setPointer(Pointer pointer) { this.pointer = pointer; }
+    private boolean screenLocked;
+    public boolean screenLocked() { return screenLocked; }
+    /** Lock to screen: panning stops where the picture's edge meets the screen's. */
+    public void setScreenLocked(boolean locked) { screenLocked = locked; applyScreenLock(); apply(); }
+    private void applyScreenLock() {
+        android.view.ViewParent parent = view.getParent();
+        if (!(parent instanceof android.view.View)) return;
+        android.view.View screen = (android.view.View) parent;
+        viewport.lockToScreen(screenLocked, view.getLeft(), view.getTop(), screen.getWidth(), screen.getHeight());
+    }
     private Runnable onTransformChanged;
     public void setOnTransformChanged(Runnable listener) { this.onTransformChanged = listener; }
     // The soft keyboard moved the stream: the transform is redrawn for where it now is.

@@ -23,4 +23,19 @@ public class DesktopViewportTest {
         view.reset(); assertEquals(1, view.scale(), 0); assertEquals(0, view.y(), 0);
         view.zoom(.1f, 300, 100); assertEquals(1, view.scale(), 0);
     }
+
+    @Test
+    public void lockedPanningStopsWhereThePictureMeetsTheScreensEdges() {
+        // A 1600x900 picture letterboxed 200 px in from each side of a 2000x900 screen, zoomed 2x.
+        DesktopViewport view = new DesktopViewport();
+        view.resize(1600, 900);
+        view.zoom(2, 0, 0);
+        view.pan(10_000, 0);
+        assertEquals("unlocked, the picture's left edge stops at the view's", 0, view.x(), 0.01f);
+        view.lockToScreen(true, 200, 0, 2000, 900);
+        view.pan(10_000, 0);
+        assertEquals("locked, it stops at the screen's", -200, view.x(), 0.01f);
+        view.pan(-10_000, 0);
+        assertEquals("and on the right too", 2000 - 200 - 3200, view.x(), 0.01f);
+    }
 }

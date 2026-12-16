@@ -268,6 +268,7 @@ final class GameMenuActions {
         options.picturePositionAvailable = game.safeArea.applies();
         options.flipAvailable = game.safeArea.canFlip();
         options.zoomEnabled = game.desktopGestures != null && game.desktopGestures.enabled();
+        options.panLocked = game.desktopGestures != null && game.desktopGestures.screenLocked();
         options.zoomed = game.desktopGestures != null && game.desktopGestures.viewport().isTransformed();
         options.pictureInPicture = game.videoOutput.canEnterPictureInPicture();
         options.externalDisplays = game.videoOutput.hasPresentationDisplays();
@@ -344,6 +345,11 @@ final class GameMenuActions {
             case PICTURE_POSITION: action = () -> showStreamDialog(game.safeArea.createPositionDialog()); break;
             case FLIP_SCREEN: action = () -> game.safeArea.flip(game.externalPresentation != null); break;
             case ZOOM: action = game.videoOutput::toggleDesktopZoom; break;
+            case PAN_LOCK: action = () -> {
+                boolean locked = !game.desktopGestures.screenLocked();
+                game.desktopGestures.setScreenLocked(locked);
+                DualScreen.saveSettings(game, editor -> editor.putBoolean(GameVideoOutput.PAN_LOCK_PREF, locked));
+            }; break;
             case ZOOM_RESET: action = () -> {
                 game.desktopGestures.reset();
                 if (game.trackpadPointer != null) game.trackpadPointer.syncCursor();

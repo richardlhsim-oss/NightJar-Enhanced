@@ -15,6 +15,13 @@ public final class DesktopViewport {
         this.width = width; this.height = height; clamp();
     }
     public void reset() { scale = 1; x = y = 0; }
+    // Lock to screen: where this view sits in the screen (left, top) and the screen's size; NaN while unlocked.
+    private float screenLeft, screenTop, screenWidth = Float.NaN, screenHeight;
+    /** Locked, the zoomed picture's edges stop at the screen's edges, so no black shows beside it while it is large enough. */
+    public void lockToScreen(boolean locked, float left, float top, float width, float height) {
+        screenLeft = left; screenTop = top; screenWidth = locked && width > 0 ? width : Float.NaN; screenHeight = height;
+        clamp();
+    }
     public void zoom(float factor, float focusX, float focusY) {
         if (!Float.isFinite(factor) || factor <= 0 || !Float.isFinite(focusX) || !Float.isFinite(focusY)) return;
         float next = Math.max(1, Math.min(4, scale * factor));
@@ -32,5 +39,14 @@ public final class DesktopViewport {
     private void clamp() {
         x = Math.max(width * (1 - scale), Math.min(0, x));
         y = Math.max(height * (1 - scale), Math.min(0, y));
+        if (Float.isNaN(screenWidth)) return;
+        x = lockAxis(x, screenLeft, screenWidth, width * scale);
+        y = lockAxis(y, screenTop, screenHeight, height * scale);
+    }
+
+    // The picture spans offset + v .. offset + v + size on a screen of extent: keep it covering the screen.
+    private static float lockAxis(float v, float offset, float extent, float size) {
+        float low = extent - offset - size, high = -offset;
+        return low <= high ? Math.max(low, Math.min(high, v)) : v;
     }
 }

@@ -263,6 +263,7 @@ final class GameVideoOutput {
     }
 
     static final String ZOOM_PREF = "enhanced_desktop_zoom";
+    static final String PAN_LOCK_PREF = "enhanced_pan_lock";
 
     void toggleDesktopZoom() {
         game.desktopGestures.setEnabled(!game.desktopGestures.enabled());

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="edge_swipes_title" translatable="false">Edge swipes</string>
+    <string name="stream_pan_lock" translatable="false">Lock to screen</string>
     <string name="title_edge_pan_speed" translatable="false">Mouse pan speed</string>
     <string name="hint_edge_pan_speed" translatable="false">While zoomed in, how fast the view pans when the mouse rests near an edge. 100% is the default; raise it to pan faster.</string>
     <string name="stream_tile_send_picture" translatable="false">Send picture</string>
