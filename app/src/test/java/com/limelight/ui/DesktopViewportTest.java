@@ -40,6 +40,22 @@ public class DesktopViewportTest {
     }
 
     @Test
+    public void lockedThePointerReachesTheScreensEdgesWhereTheDesktopsEdgesStop() {
+        DesktopViewport view = new DesktopViewport();
+        view.resize(1600, 900);
+        view.zoom(2, 0, 0);
+        assertEquals(0, view.pointerLeft(), 0.01f);
+        assertEquals(1600, view.pointerRight(), 0.01f);
+        view.lockToScreen(true, 200, 0, 2000, 900);
+        assertEquals(-200, view.pointerLeft(), 0.01f);
+        assertEquals(1800, view.pointerRight(), 0.01f);
+        view.pan(10_000, 0);
+        assertEquals("the screen's left edge is the desktop's", 0, view.inputX(view.pointerLeft()), 0.01f);
+        view.pan(-10_000, 0);
+        assertEquals("and its right edge too", 1600, view.inputX(view.pointerRight()), 0.01f);
+    }
+
+    @Test
     public void lockedPanningKeepsASmallerPictureInsideTheSpaceAboveTheBar() {
         // The bar open: a 1000x500 picture at (500, 50) in the 2000x700 above the bar, zoomed 1.2x to 1200x600.
         DesktopViewport view = new DesktopViewport();

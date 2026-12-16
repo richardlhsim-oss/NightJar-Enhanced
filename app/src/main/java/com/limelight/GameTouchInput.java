@@ -103,8 +103,10 @@ final class GameTouchInput {
             zoomedMouseX = viewWidth / 2;
             zoomedMouseY = viewHeight / 2;
         }
-        zoomedMouseX = Math.max(0, Math.min(viewWidth - 1, zoomedMouseX + dx));
-        zoomedMouseY = Math.max(0, Math.min(viewHeight - 1, zoomedMouseY + dy));
+        // Locked to the screen, the desktop's edges can lie past the view's, so the pointer goes to the screen's.
+        com.limelight.ui.DesktopViewport area = game.desktopGestures.viewport();
+        zoomedMouseX = Math.max(area.pointerLeft(), Math.min(area.pointerRight() - 1, zoomedMouseX + dx));
+        zoomedMouseY = Math.max(area.pointerTop(), Math.min(area.pointerBottom() - 1, zoomedMouseY + dy));
         // As a hovering pointer: the host's cursor goes under it, and resting near an edge keeps the view panning.
         edgePointerX = zoomedMouseX;
         edgePointerY = zoomedMouseY;

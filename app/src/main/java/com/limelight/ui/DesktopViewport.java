@@ -22,6 +22,11 @@ public final class DesktopViewport {
         screenLeft = left; screenTop = top; screenWidth = locked && width > 0 ? width : Float.NaN; screenHeight = height;
         clamp();
     }
+    /** Where the pointer may go, in this view's pixels: the whole screen while locked, else the view. */
+    public float pointerLeft() { return Float.isNaN(screenWidth) ? 0 : -screenLeft; }
+    public float pointerTop() { return Float.isNaN(screenWidth) ? 0 : -screenTop; }
+    public float pointerRight() { return Float.isNaN(screenWidth) ? width : screenWidth - screenLeft; }
+    public float pointerBottom() { return Float.isNaN(screenWidth) ? height : screenHeight - screenTop; }
     public void zoom(float factor, float focusX, float focusY) {
         if (!Float.isFinite(factor) || factor <= 0 || !Float.isFinite(focusX) || !Float.isFinite(focusY)) return;
         float next = Math.max(1, Math.min(4, scale * factor));

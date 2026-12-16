@@ -133,8 +133,9 @@ public final class DesktopGestures {
         lastFrameNanos = nanos;
         boolean panning = false;
         if (pointerMoved != null && viewport.scale() > 1) {
-            float w = viewport.width(), h = viewport.height(), step = EDGE_PAN_DP_PER_S * edgePanScale * density * elapsed;
-            float dx = depth(pointerX, w) * step, dy = depth(pointerY, h) * step;
+            float step = EDGE_PAN_DP_PER_S * edgePanScale * density * elapsed;
+            float dx = depth(pointerX, viewport.pointerLeft(), viewport.pointerRight()) * step;
+            float dy = depth(pointerY, viewport.pointerTop(), viewport.pointerBottom()) * step;
             float beforeX = viewport.x(), beforeY = viewport.y();
             viewport.pan(dx, dy);
             panning = viewport.x() != beforeX || viewport.y() != beforeY;
@@ -148,9 +149,9 @@ public final class DesktopGestures {
     }
 
     // How far into the margin the pointer is, 0 to 1, positive to reveal what lies before the start edge.
-    private float depth(float at, float size) {
-        if (at < pointerMargin) return Math.min(1, (pointerMargin - at) / pointerMargin);
-        if (at > size - pointerMargin) return -Math.min(1, (at - (size - pointerMargin)) / pointerMargin);
+    private float depth(float at, float start, float end) {
+        if (at < start + pointerMargin) return Math.min(1, (start + pointerMargin - at) / pointerMargin);
+        if (at > end - pointerMargin) return -Math.min(1, (at - (end - pointerMargin)) / pointerMargin);
         return 0;
     }
     private void apply() {
