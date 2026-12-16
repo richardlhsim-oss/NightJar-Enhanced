@@ -102,6 +102,7 @@ pub const TILES: &[Tile] = &[
     grid("rate_change", None, l("quality", "Quality")),
     grid("video_output", None, l("video_output", "Video output")),
     grid("zoom", None, l("zoom", "Zoom")),
+    grid("pan_lock", None, l("pan_lock", "Lock to screen")),
     // NightJar Enhanced: pictures take the top; text is synced automatically and its tiles wait under More.
     grid("image_clipboard_send", None, l("send_picture", "Send picture")),
     grid("image_clipboard_receive", None, l("get_picture", "Get picture")),
@@ -123,7 +124,6 @@ pub const TILES: &[Tile] = &[
     more("picture_position"),
     more("flip_screen"),
     more("zoom_reset"),
-    more("pan_lock"),
     more("picture_in_picture"),
     more("automatic_quality"),
     more("automatic_bitrate"),

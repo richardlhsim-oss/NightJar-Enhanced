@@ -22,6 +22,7 @@
         <item>@string/stream_tile_quality</item>
         <item>@string/stream_tile_video_output</item>
         <item>@string/stream_tile_zoom</item>
+        <item>@string/stream_tile_pan_lock</item>
         <item>@string/stream_tile_send_picture</item>
         <item>@string/stream_tile_get_picture</item>
         <item>@string/stream_tile_pc_commands</item>
@@ -44,6 +45,7 @@
         <item>bitrate</item>
         <item>video_output</item>
         <item>zoom</item>
+        <item>pan_lock</item>
         <item>image_clipboard_send</item>
         <item>image_clipboard_receive</item>
         <item>server_commands</item>

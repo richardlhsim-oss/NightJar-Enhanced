@@ -38,4 +38,20 @@ public class DesktopViewportTest {
         view.pan(-10_000, 0);
         assertEquals("and on the right too", 2000 - 200 - 3200, view.x(), 0.01f);
     }
+
+    @Test
+    public void lockedPanningKeepsASmallerPictureInsideTheSpaceAboveTheBar() {
+        // The bar open: a 1000x500 picture at (500, 50) in the 2000x700 above the bar, zoomed 1.2x to 1200x600.
+        DesktopViewport view = new DesktopViewport();
+        view.resize(1000, 500);
+        view.zoom(1.2f, 0, 0);
+        view.lockToScreen(true, 500, 50, 2000, 700);
+        view.pan(0, -10_000);
+        assertEquals("the top stays on screen", -50, view.y(), 0.01f);
+        view.pan(0, 10_000);
+        assertEquals("the bottom stops at the bar's top, inside the view's own limit", 0, view.y(), 0.01f);
+        view.lockToScreen(true, 500, 50, 2000, 580);
+        view.pan(0, -10_000);
+        assertEquals("a higher bar stops it sooner", 580 - 50 - 600, view.y(), 0.01f);
+    }
 }

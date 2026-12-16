@@ -265,6 +265,12 @@ public final class ShortcutPanel {
         return open ? barHeight : 0;
     }
 
+    /** The bar's top edge in the window (see {@link #place}), or the window's bottom while it is closed. */
+    public int top() {
+        if (!open) return parent.getHeight();
+        return Math.min(parent.getHeight() - barHeight - keyboardInset, stream.getBottom());
+    }
+
     public void toggle() {
         if (open) close(); else open();
     }

@@ -506,6 +506,7 @@ final class GameStreamUiSetup {
         com.limelight.binding.input.touch.AbsoluteTouchContext.twoFingerScrollScale = game.prefConfig.twoFingerScrollSpeed / 100f;
         // Always on: the keyboard's voice and swipe typing need a text field to edit.
         game.streamView.setVoiceTyping(true);
+        game.desktopGestures.setScreenBottom(() -> game.shortcutPanel != null ? game.shortcutPanel.top() : Integer.MAX_VALUE);
         game.shortcutPanel = new com.limelight.ui.ShortcutPanel(game, (android.view.ViewGroup) game.streamView.getParent(), game.streamView,
                 new com.limelight.ui.ShortcutPanel.Host() {
                     @Override public void key(int keyCode, boolean down) { game.keyboardInput.sendCustomKey(keyCode, down); }

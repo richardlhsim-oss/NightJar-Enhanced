@@ -44,9 +44,10 @@ public final class DesktopViewport {
         y = lockAxis(y, screenTop, screenHeight, height * scale);
     }
 
-    // The picture spans offset + v .. offset + v + size on a screen of extent: keep it covering the screen.
+    // The picture spans offset + v .. offset + v + size on a screen of extent: larger, it keeps covering the
+    // screen; smaller, it stays inside it. Either way its edge stops at the screen's edge.
     private static float lockAxis(float v, float offset, float extent, float size) {
-        float low = extent - offset - size, high = -offset;
-        return low <= high ? Math.max(low, Math.min(high, v)) : v;
+        float a = extent - offset - size, b = -offset;
+        return Math.max(Math.min(a, b), Math.min(Math.max(a, b), v));
     }
 }

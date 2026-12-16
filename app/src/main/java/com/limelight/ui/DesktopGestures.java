@@ -79,8 +79,12 @@ public final class DesktopGestures {
         android.view.ViewParent parent = view.getParent();
         if (!(parent instanceof android.view.View)) return;
         android.view.View screen = (android.view.View) parent;
-        viewport.lockToScreen(screenLocked, view.getLeft(), view.getTop(), screen.getWidth(), screen.getHeight());
+        int bottom = screenBottom != null ? Math.min(screen.getHeight(), screenBottom.getAsInt()) : screen.getHeight();
+        viewport.lockToScreen(screenLocked, view.getLeft(), view.getTop(), screen.getWidth(), bottom);
     }
+    private java.util.function.IntSupplier screenBottom;
+    /** Where the visible screen ends, above the shortcut bar while it is open. */
+    public void setScreenBottom(java.util.function.IntSupplier bottom) { screenBottom = bottom; }
     private Runnable onTransformChanged;
     public void setOnTransformChanged(Runnable listener) { this.onTransformChanged = listener; }
     // The soft keyboard moved the stream: the transform is redrawn for where it now is.

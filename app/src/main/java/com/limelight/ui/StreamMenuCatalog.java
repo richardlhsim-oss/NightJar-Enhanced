@@ -370,6 +370,7 @@ final class StreamMenuCatalog {
             case "zoom": return R.string.stream_tile_zoom;
             case "send_clipboard": return R.string.stream_tile_send_clipboard;
             case "get_clipboard": return R.string.stream_tile_get_clipboard;
+            case "pan_lock": return R.string.stream_tile_pan_lock;
             case "send_picture": return R.string.stream_tile_send_picture;
             case "get_picture": return R.string.stream_tile_get_picture;
             case "pc_commands": return R.string.stream_tile_pc_commands;
