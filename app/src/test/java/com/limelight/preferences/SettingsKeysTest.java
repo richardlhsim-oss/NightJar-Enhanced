@@ -273,6 +273,7 @@ public class SettingsKeysTest {
         reads.put("list_mobile_bitrate_kbps", new Read("0", "10000", c -> c.mobileBitrateLimit));
         reads.put("seekbar_remote_bitrate_kbps", new Read(1000, 3000, c -> c.remoteBitrate));
         reads.put("seekbar_two_finger_scroll_speed", new Read(100, 250, c -> c.twoFingerScrollSpeed));
+        reads.put("seekbar_edge_pan_speed", new Read(100, 300, c -> c.edgePanSpeed));
         reads.put("list_poor_connection", new Read("remote", "always", c -> c.poorConnection));
         reads.put("seekbar_edge_swipe_width", new Read(12, 20, c -> c.edgeSwipeWidth));
         reads.put("seekbar_edge_swipe_offset", new Read(0, 5, c -> c.edgeSwipeOffset));

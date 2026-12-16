@@ -66,6 +66,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public int remoteBitrate;
     // How far a two-finger swipe scrolls, in percent of the default.
     public int twoFingerScrollSpeed = 100;
+    // How fast a mouse resting at an edge pans the zoomed view, in percent of the default.
+    public int edgePanSpeed = 100;
     // Poor connection handling: off, remote (only for a PC outside this network) or always.
     public String poorConnection = "remote";
     // Edge swipes: the zones' width, distance from the edge and heights in percent, and what each zone opens.

@@ -2813,6 +2813,15 @@ scope = "global"
 advice = "NightJar Enhanced: for a lossy or jittery link, turns on automatic error correction, automatic bitrate, smoothness pacing and automatic quality, and caps the frame rate at 60. Remote only applies it to a PC outside this network."
 
 [[android_setting]]
+key = "seekbar_edge_pan_speed"
+category = "category_input_settings"
+tier = "more"
+kind = "int"
+xml_default = "100"
+scope = "global"
+advice = "NightJar Enhanced: how fast the zoomed view pans while a mouse rests near its edge; 100% is the default speed."
+
+[[android_setting]]
 key = "seekbar_two_finger_scroll_speed"
 category = "category_input_settings"
 tier = "more"

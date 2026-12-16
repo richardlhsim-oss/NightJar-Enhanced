@@ -31,6 +31,9 @@ public final class DesktopGestures {
     // The Two-finger scroll speed setting, 1 at 100%.
     private float scrollScale = 1;
     public void setScrollScale(float scale) { scrollScale = scale; }
+    // The Mouse edge pan speed setting, 1 at 100%.
+    private float edgePanScale = 1;
+    public void setEdgePanScale(float scale) { edgePanScale = scale; }
     private static final int DOUBLE_TAP_MS = 350, DOUBLE_CLICK_WAIT_MS = 500, LONG_PRESS_MS = 650;
 
     private final DesktopViewport viewport = new DesktopViewport();
@@ -116,7 +119,7 @@ public final class DesktopGestures {
         lastFrameNanos = nanos;
         boolean panning = false;
         if (pointerMoved != null && viewport.scale() > 1) {
-            float w = viewport.width(), h = viewport.height(), step = EDGE_PAN_DP_PER_S * density * elapsed;
+            float w = viewport.width(), h = viewport.height(), step = EDGE_PAN_DP_PER_S * edgePanScale * density * elapsed;
             float dx = depth(pointerX, w) * step, dy = depth(pointerY, h) * step;
             float beforeX = viewport.x(), beforeY = viewport.y();
             viewport.pan(dx, dy);

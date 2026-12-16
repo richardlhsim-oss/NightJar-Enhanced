@@ -501,6 +501,7 @@ final class GameStreamUiSetup {
         android.content.SharedPreferences enhancedPrefs = PreferenceManager.getDefaultSharedPreferences(game);
         game.desktopGestures.setEnabled(enhancedPrefs.getBoolean(com.limelight.GameVideoOutput.ZOOM_PREF, true));
         game.desktopGestures.setScrollScale(game.prefConfig.twoFingerScrollSpeed / 100f);
+        game.desktopGestures.setEdgePanScale(game.prefConfig.edgePanSpeed / 100f);
         com.limelight.binding.input.touch.AbsoluteTouchContext.twoFingerScrollScale = game.prefConfig.twoFingerScrollSpeed / 100f;
         // Always on: the keyboard's voice and swipe typing need a text field to edit.
         game.streamView.setVoiceTyping(true);
