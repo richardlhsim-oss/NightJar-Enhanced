@@ -309,6 +309,24 @@ final class PreferenceReader {
         config.micAutoGain = prefs.getBoolean(MIC_AUTO_GAIN_PREF_STRING, false);
         config.micGainPercent = MicGain.clampPercent(prefs.getInt(MIC_GAIN_PREF_STRING, MicGain.DEFAULT_PERCENT));
         config.micButton = prefs.getBoolean(MIC_BUTTON_PREF_STRING, false);
+        config.micInputDevice = com.limelight.binding.audio.MicRoute.InputMode
+                .fromKey(prefs.getString(MIC_INPUT_DEVICE_PREF_STRING, "auto")).key;
+        config.micAllowBluetooth = prefs.getBoolean(MIC_ALLOW_BLUETOOTH_PREF_STRING, false);
+        config.audioHaptics = prefs.getBoolean(AUDIO_HAPTICS_PREF_STRING, false);
+        config.audioHapticsScene = com.limelight.binding.audio.AudioHapticsEngine.normalizeScene(
+                prefs.getString(AUDIO_HAPTICS_SCENE_PREF_STRING, com.limelight.binding.audio.AudioHapticsEngine.SCENE_AUTO));
+        config.audioHapticsTarget = com.limelight.binding.audio.AudioHapticsEngine.normalizeTarget(
+                prefs.getString(AUDIO_HAPTICS_TARGET_PREF_STRING, com.limelight.binding.audio.AudioHapticsEngine.TARGET_DEVICE));
+        config.audioHapticsIntensity = Math.max(
+                com.limelight.binding.audio.AudioHapticsEngine.MIN_INTENSITY_PCT,
+                Math.min(com.limelight.binding.audio.AudioHapticsEngine.MAX_INTENSITY_PCT,
+                        prefs.getInt(AUDIO_HAPTICS_INTENSITY_PREF_STRING,
+                                com.limelight.binding.audio.AudioHapticsEngine.DEFAULT_INTENSITY_PCT)));
+        config.audioHapticsNoiseGate = Math.max(
+                com.limelight.binding.audio.AudioHapticsEngine.MIN_NOISE_GATE_PCT,
+                Math.min(com.limelight.binding.audio.AudioHapticsEngine.MAX_NOISE_GATE_PCT,
+                        prefs.getInt(AUDIO_HAPTICS_NOISE_GATE_PREF_STRING,
+                                com.limelight.binding.audio.AudioHapticsEngine.DEFAULT_NOISE_GATE_PCT)));
         config.floatingMenuButton = prefs.getBoolean(FLOATING_MENU_BUTTON_PREF_STRING, false);
         config.oscFloatingSticks = !OSC_STICK_FIXED.equals(prefs.getString(OSC_STICK_MODE_PREF_STRING, null));
         config.oscStickDeadzone = Math.max(0, Math.min(MAX_OSC_STICK_DEADZONE,

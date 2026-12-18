@@ -118,6 +118,9 @@ final class StreamMenuCatalog {
 
         if (o.mediaStream()) {
             entries.add(action(Section.DISPLAY, Item.PC_AUDIO, o.pcAudioOn ? R.string.stream_pc_audio_off : R.string.stream_pc_audio_on, R.drawable.ic_speaker));
+            if (o.colorLutAvailable) {
+                entries.add(entry(Section.DISPLAY, Item.COLOR_LUT, R.string.stream_color_lut, R.drawable.ic_tune, o.colorLutEnabled));
+            }
             if (o.scalingAvailable && o.localOutput) {
                 entries.add(action(Section.DISPLAY, Item.VIDEO_SCALING, R.string.video_scaling_title, R.drawable.ic_stretch));
             }

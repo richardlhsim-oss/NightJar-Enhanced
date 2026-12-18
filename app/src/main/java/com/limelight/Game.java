@@ -505,6 +505,27 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     /** Split screen, a freeform window or picture-in-picture: the stream does not fill the screen. */
     boolean inWindow() { return isInMultiWindowMode() || isInPictureInPictureMode(); }
 
+    /** Whether the device screen is interactive; defaults to true if PowerManager is unavailable. */
+    boolean isScreenInteractive() {
+        if (getBaseContext() == null) return true;
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        return pm == null || pm.isInteractive();
+    }
+
+    /** Whether the lock screen is currently active; defaults to false if KeyguardManager is unavailable. */
+    boolean isKeyguardLocked() {
+        if (getBaseContext() == null) return false;
+        KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isKeyguardLocked();
+    }
+
+    /** Returns and clears any in-flight sleep-suspend completion latch. */
+    java.util.concurrent.CountDownLatch takePendingSleepSuspend() {
+        java.util.concurrent.CountDownLatch latch = pendingSleepSuspend;
+        pendingSleepSuspend = null;
+        return latch;
+    }
+
     // This window is on an external monitor (desktop mode), where the taskbar and edge gestures must stay usable.
     boolean onExternalDisplay() {
         return getWindowManager().getDefaultDisplay().getDisplayId() != android.view.Display.DEFAULT_DISPLAY;

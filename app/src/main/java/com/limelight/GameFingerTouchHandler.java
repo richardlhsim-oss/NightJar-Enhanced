@@ -205,6 +205,10 @@ final class GameFingerTouchHandler {
 
     /** Own the whole multi-finger sequence so lifting in any order cannot leak mouse events. */
     boolean handleFingerTapGesture(MotionEvent event) {
+        return handleFingerTapGesture(event, 1, 0, 0);
+    }
+
+    private boolean handleFingerTapGesture(MotionEvent event, float coordScale, float coordOffsetX, float coordOffsetY) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) fingerTap.reset();
         if (!fingerTap.isStarted() && action == MotionEvent.ACTION_POINTER_DOWN &&

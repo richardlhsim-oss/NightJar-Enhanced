@@ -733,6 +733,11 @@ final class GameLifecycle {
                 LimeLog.warning("Picture-in-picture unavailable on pause");
             }
         }
+        game.radialWheel.dismiss(false);
+        if (game.streamView != null) {
+            game.streamView.setTextInputEnabled(false);
+        }
+        game.stylusButtons.releaseAll();
         game.touchInput.releaseDesktopInput();
         if (game.trackpadPointer != null) game.trackpadPointer.stopMomentum();
         if (game.gameTouchControls != null) game.gameTouchControls.releaseInput();

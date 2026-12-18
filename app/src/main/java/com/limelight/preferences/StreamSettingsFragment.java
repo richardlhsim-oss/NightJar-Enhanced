@@ -459,6 +459,7 @@ public abstract class StreamSettingsFragment extends PreferenceFragment {
         // Microphone access can be withdrawn in Android settings; the switch follows it. NightJar Enhanced: the
         // microphone is on by default and the first stream asks for it, so only after that ask does a missing grant count.
         SwitchPreference mic = (SwitchPreference) findPreference(PreferenceConfiguration.ENABLE_MIC_PREF_STRING);
+        boolean micRevoked = false;
         if (mic != null && mic.isChecked() && !hasMicPermission() &&
                 getPreferenceManager().getSharedPreferences().getBoolean("enhanced_mic_asked", false)) {
             mic.setChecked(false);

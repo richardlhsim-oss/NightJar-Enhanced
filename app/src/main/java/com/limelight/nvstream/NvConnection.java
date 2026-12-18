@@ -745,7 +745,7 @@ public class NvConnection {
     public String hostFailureReason() { return NvConnectionActions.hostFailureReason(this); }
     public int startFoundationAbr(int maxKbps) throws IOException { return NvConnectionActions.startFoundationAbr(this, maxKbps); }
     public void stopFoundationAbr() throws IOException { NvConnectionActions.stopFoundationAbr(this); }
-    public JSONObject sendFoundationAbrFeedback(JSONObject feedback) throws IOException { return http.sendFoundationAbrFeedback(feedback); }
+    public JSONObject sendFoundationAbrFeedback(JSONObject feedback) throws IOException { return NvConnectionActions.sendFoundationAbrFeedback(this, feedback); }
     /**
      * The host's clipboard text for a check repeated every few seconds: the read permission is the one the host last
      * stated rather than a new serverinfo request each time.
