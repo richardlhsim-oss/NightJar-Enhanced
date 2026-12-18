@@ -179,9 +179,47 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
         openPlay.stopAutoLimit();
     }
 
+    @VisibleForTesting
+    void bindFactsForTest(org.json.JSONObject facts) {
+        views.applyFacts(facts);
+    }
+
+    @VisibleForTesting
+    com.limelight.ui.HeroStageView heroStageForTest() {
+        return views.heroStage();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
+            views.onInput(com.limelight.ui.InputSource.of(event), 0);
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            views.onInput(com.limelight.ui.InputSource.of(event), com.limelight.ui.InputSource.vendorOf(event));
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        com.limelight.ui.InputSource source = com.limelight.ui.InputSource.of(event);
+        if (source != null) {
+            int vendor = source == com.limelight.ui.InputSource.PAD && event.getDevice() != null
+                    ? event.getDevice().getVendorId() : 0;
+            views.onInput(source, vendor);
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     /** Why Play cannot start the game on this page. */
     String whyNot(GameDetailModel m) {
         if (m.blockedNote() != 0) return getString(m.blockedNote(), m.hostName);
+        if (m.canWake() && !WakeOnLanSender.isEnabled(this)) return getString(R.string.wol_disabled);
         return getString(m.canWake() ? R.string.wol_no_mac : R.string.error_pc_offline);
     }
 
@@ -233,6 +271,7 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
 
     @Override
     protected void onDestroy() {
+        views.dismissDialogs();
         com.limelight.utils.Dialog.closeDialogs(this);
         handler.removeCallbacksAndMessages(null);
         if (feed != null) {
@@ -411,6 +450,7 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
 
     @VisibleForTesting
     void render(GameDetailModel m, ComputerDetails computer) {
+        this.model = m;
         // A wake or a start that ended is drawn here: a turn it kept waiting is followed now.
         if (heldNow != laidOutFor) followTurnSoon();
         views.render(m, computer);
@@ -424,9 +464,9 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
         return GameDetailView.chipsDescription(chips);
     }
 
-    /** The PC is away and a wake packet can be sent to it (it has a MAC address); otherwise Play stays greyed out. */
+    /** The PC is away and a wake packet can be sent to it (Wake-on-LAN is on and it has a MAC address); otherwise Play stays greyed out. */
     boolean wakeable(GameDetailModel m) {
-        return m.canWake() && HostWaker.canWake(this, currentHost());
+        return m.canWake() && WakeOnLanSender.isEnabled(this) && HostWaker.canWake(this, currentHost());
     }
 
     /** Draws the page again from what it has, so notes that depended on the wait (waiting for the PC) clear. */
@@ -466,6 +506,10 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
             modelLive = false;
             loadedSignature = null;
             scheduleReload();
+            return;
+        }
+        if (!WakeOnLanSender.isEnabled(this)) {
+            openPlay.wakeFailed(R.string.wol_disabled, null);
             return;
         }
         if (!HostWaker.canWake(this, computer)) {

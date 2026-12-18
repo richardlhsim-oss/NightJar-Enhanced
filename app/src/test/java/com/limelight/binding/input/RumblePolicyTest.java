@@ -360,6 +360,90 @@ public class RumblePolicyTest {
         }
     }
 
+    @Test
+    public void companionRumbleSinkDrivesInputSlotSuppressesPhoneFallbackHandlesPauseAndStops() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            PreferenceConfiguration config = new PreferenceConfiguration();
+            config.vibrateFallbackToDevice = true;
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, config);
+            ControllerHandler.InputDeviceContext context = handler.new InputDeviceContext();
+            context.assignedControllerNumber = true;
+            context.controllerNumber = 0;
+            context.vendorId = 0x3537;
+            context.productId = 0x0112;
+            noShieldRumble(handler, activity.get());
+            inputContexts(handler).put(1, context);
+            java.util.List<String> sinkEvents = new java.util.ArrayList<>();
+            com.limelight.binding.input.haptics.UsbRumbleSink fakeSink =
+                    new com.limelight.binding.input.haptics.UsbRumbleSink() {
+                        @Override public void rumble(short lowFreqMotor, short highFreqMotor) {
+                            sinkEvents.add(String.format(java.util.Locale.ROOT,
+                                    "rumble:%04x:%04x", lowFreqMotor & 0xFFFF, highFreqMotor & 0xFFFF));
+                        }
+                        @Override public void stop() {
+                            sinkEvents.add("stop");
+                        }
+                    };
+            try {
+                assertFalse("slot without motors or companion sink should not report rumble-capable",
+                        handler.hasRumbleCapableController());
+
+                handler.registerCompanionRumbleSink((short) 0, fakeSink);
+                assertTrue("companion rumble sink makes input slot rumble-capable",
+                        handler.hasRumbleCapableController());
+                assertEquals((short) 0, handler.findUniqueInputSlotForUsb(0x3537, 0x0112));
+
+                // Audio-to-haptics routes to the companion sink via applyDirectMotorsToInputDevice.
+                handler.submitAudioHapticsRumble((short) 0x3000, (short) 0x2000);
+                assertEquals(java.util.List.of("rumble:3000:2000"), sinkEvents);
+                sinkEvents.clear();
+
+                // Host rumble routes to companion sink and must NOT fall back to phone vibrator.
+                handler.handleRumble((short) 0, (short) 0xABCD, (short) 0x1234);
+                assertEquals(java.util.List.of("rumble:abcd:1234"), sinkEvents);
+                assertFalse("phone vibrator fallback must not run when companion rumble sink handles slot",
+                        org.robolectric.Shadows.shadowOf(handler.deviceVibrator).isVibrating());
+
+                // Focus loss zeroes companion sink; focus return restores latest host rumble.
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod(handler, "pauseRumble",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, true));
+                assertEquals(java.util.List.of("rumble:abcd:1234", "rumble:0000:0000"), sinkEvents);
+
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod(handler, "pauseRumble",
+                        org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false));
+                assertEquals(java.util.List.of("rumble:abcd:1234", "rumble:0000:0000", "rumble:abcd:1234"), sinkEvents);
+
+                // Explicit host stop zeroes the companion sink.
+                handler.handleRumble((short) 0, (short) 0, (short) 0);
+                assertEquals("rumble:0000:0000", sinkEvents.get(sinkEvents.size() - 1));
+
+                // Multiple slot topology listeners can coexist without overwriting each other.
+                int[] listenerHits = new int[2];
+                Runnable firstListener = () -> listenerHits[0]++;
+                Runnable secondListener = () -> listenerHits[1]++;
+                handler.addSlotTopologyListener(firstListener);
+                handler.addSlotTopologyListener(secondListener);
+                handler.notifySlotTopologyChanged();
+                assertEquals(1, listenerHits[0]);
+                assertEquals(1, listenerHits[1]);
+                handler.removeSlotTopologyListener(firstListener);
+                handler.notifySlotTopologyChanged();
+                assertEquals(1, listenerHits[0]);
+                assertEquals(2, listenerHits[1]);
+
+                // Handler stop must stop and clear registered companion rumble sinks.
+                handler.stop();
+                assertEquals("stop", sinkEvents.get(sinkEvents.size() - 1));
+                assertTrue(handler.companionRumbleSinks.isEmpty());
+            } finally {
+                handler.destroy();
+            }
+        }
+    }
+
     /** Replaces the Shield controller extension, which has no device here and would throw on a null one. */
     private static void noShieldRumble(ControllerHandler handler, Activity activity) {
         org.robolectric.util.ReflectionHelpers.setField(handler, "sceManager",
@@ -432,5 +516,21 @@ public class RumblePolicyTest {
         @Override public void rumble(short low, short high) { calls++; }
         @Override public void rumbleTriggers(short left, short right) { calls++; }
         @Override public void controllerHaptics(int sequence, byte[] pcm) { calls++; }
+    }
+
+    @Test
+    public void pureJavaRumblePolicyZeroAllocOverloadMatchesAndHasNoJniDependency() {
+        long[] out = new long[2];
+        for (RumblePolicy.Feel feel : RumblePolicy.Feel.values()) {
+            long[] expected = RumblePolicy.pwmTimings(128, feel);
+            RumblePolicy.pwmTimings(128, feel, out);
+            assertArrayEquals("pwmTimings zero-alloc mismatch for " + feel, expected, out);
+        }
+        assertEquals(RumblePolicy.Feel.STRONG, RumblePolicy.Feel.fromKey("strong"));
+        assertEquals(RumblePolicy.Feel.SUBTLE, RumblePolicy.Feel.fromKey("subtle"));
+        assertEquals(RumblePolicy.Feel.STANDARD, RumblePolicy.Feel.fromKey(null));
+        assertEquals(0, RumblePolicy.singleMotorAmplitude((short) 0, (short) 0, RumblePolicy.Feel.STANDARD, 100));
+        assertEquals(255, RumblePolicy.singleMotorAmplitude(
+                (short) 0xffff, (short) 0xffff, RumblePolicy.Feel.STANDARD, 100));
     }
 }

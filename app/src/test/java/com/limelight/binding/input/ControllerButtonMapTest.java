@@ -168,7 +168,14 @@ public class ControllerButtonMapTest {
         assertTrue(pinnedOnly.isEmpty());
         assertEquals("", pinnedOnly.serialize());
 
-        assertThrows(IllegalArgumentException.class, () -> map.setConnectAs(4));
+        // Steam Controller (LI_CTYPE_STEAM = 4) is a supported connect-as choice too.
+        ControllerButtonMap steam = new ControllerButtonMap();
+        steam.setConnectAs(ControllerButtonMap.CONNECT_AS_STEAM);
+        assertEquals("131072:4", steam.serialize());
+        assertEquals(ControllerButtonMap.CONNECT_AS_STEAM, ControllerButtonMap.deserialize(steam.serialize()).connectAs());
+        assertEquals(5, ControllerButtonMap.CONNECT_AS_CHOICES.length);
+
+        assertThrows(IllegalArgumentException.class, () -> map.setConnectAs(5));
         assertThrows(IllegalArgumentException.class, () -> map.setConnectAs(-1));
     }
 
@@ -194,7 +201,7 @@ public class ControllerButtonMapTest {
         assertEquals("98:96", olderLoad.serialize());
 
         // Unknown or malformed types load as Automatic without losing the buttons.
-        ControllerButtonMap future = ControllerButtonMap.deserialize("98:96,131072:4,131072:x");
+        ControllerButtonMap future = ControllerButtonMap.deserialize("98:96,131072:5,131072:x");
         assertEquals(ControllerButtonMap.CONNECT_AS_AUTOMATIC, future.connectAs());
         assertEquals(A, future.map(C));
     }
@@ -205,6 +212,7 @@ public class ControllerButtonMapTest {
         assertEquals(com.limelight.nvstream.jni.MoonBridge.LI_CTYPE_XBOX, ControllerButtonMap.CONNECT_AS_XBOX);
         assertEquals(com.limelight.nvstream.jni.MoonBridge.LI_CTYPE_PS, ControllerButtonMap.CONNECT_AS_PLAYSTATION);
         assertEquals(com.limelight.nvstream.jni.MoonBridge.LI_CTYPE_NINTENDO, ControllerButtonMap.CONNECT_AS_NINTENDO);
+        assertEquals(com.limelight.nvstream.jni.MoonBridge.LI_CTYPE_STEAM, ControllerButtonMap.CONNECT_AS_STEAM);
     }
 
     @Test

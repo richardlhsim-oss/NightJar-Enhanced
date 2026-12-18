@@ -1,7 +1,12 @@
-// macOS `CADisplayLink` latch timing for phase lock (#116).
-// Compiled with `-fobjc-arc -Wall -Werror -mmacosx-version-min=13.0`.
+// Apple `CADisplayLink` latch timing for phase lock (#116) on macOS 14+ and iOS 16+.
+// Compiled with `-fobjc-arc -Wall -Werror`.
 
+#import <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#else
 #import <AppKit/AppKit.h>
+#endif
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #include <os/lock.h>
@@ -15,6 +20,7 @@ typedef struct {
     bool valid;
 } NJDisplayLatch;
 
+#if !TARGET_OS_IPHONE
 // Avoid `@available(macOS 14.0, *)`: Rust links the final binary without Clang's
 // `libclang_rt.osx.a`, leaving Clang's `___isPlatformVersionAtLeast` symbol undefined
 // when targeting `-mmacosx-version-min=13.0`.
@@ -22,6 +28,7 @@ static bool nj_macos_14_or_newer(void) {
     NSOperatingSystemVersion version = { 14, 0, 0 };
     return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:version];
 }
+#endif
 
 // --- CADisplayLink Latch Timing (macOS 14+, phase lock #116) ---
 
@@ -72,13 +79,32 @@ static bool nj_macos_14_or_newer(void) {
 }
 @end
 
-void *nj_display_link_new(void *cocoa_window) {
+void *nj_display_link_new(void *native_window) {
     @autoreleasepool {
-        if (!cocoa_window) {
+        if (!native_window) {
             return NULL;
         }
+#if TARGET_OS_IPHONE
+        UIWindow *window = (__bridge UIWindow *)native_window;
+        UIScreen *screen = window.windowScene.screen ?: window.screen;
+        NJDisplayLink *holder = [NJDisplayLink new];
+        CADisplayLink *link = screen
+            ? [screen displayLinkWithTarget:holder selector:@selector(onDisplayLink:)]
+            : [CADisplayLink displayLinkWithTarget:holder selector:@selector(onDisplayLink:)];
+        if (!link) {
+            return NULL;
+        }
+        NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+        if (maxFps > 60) {
+            float maxF = (float)maxFps;
+            link.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, maxF, maxF);
+        }
+        [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        holder.link = link;
+        return (__bridge_retained void *)holder;
+#else
         if (nj_macos_14_or_newer()) {
-            NSWindow *window = (__bridge NSWindow *)cocoa_window;
+            NSWindow *window = (__bridge NSWindow *)native_window;
             if (![window respondsToSelector:@selector(displayLinkWithTarget:selector:)]) {
                 return NULL;
             }
@@ -87,11 +113,18 @@ void *nj_display_link_new(void *cocoa_window) {
             if (!link) {
                 return NULL;
             }
+            NSScreen *screen = window.screen ?: [NSScreen mainScreen];
+            NSInteger maxFps = screen ? screen.maximumFramesPerSecond : 60;
+            if (maxFps > 60) {
+                float maxF = (float)maxFps;
+                link.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, maxF, maxF);
+            }
             [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
             holder.link = link;
             return (__bridge_retained void *)holder;
         }
         return NULL;
+#endif
     }
 }
 

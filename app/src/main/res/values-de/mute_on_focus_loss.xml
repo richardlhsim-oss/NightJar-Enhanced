@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">Im Hintergrund stummschalten</string>
+    <string name="summary_checkbox_mute_on_focus_loss">Schaltet den Stream-Ton stumm, solange eine andere App oder ein anderes Fenster im Vordergrund ist; der Ton kehrt zurück, sobald du zurückwechselst. Schalte es ein, wenn ein Stream weiterläuft, während du etwas anderes machst.</string>
+</resources>

@@ -12,6 +12,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarInputJni;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.ui.StreamMessages;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,6 +24,11 @@ import java.util.List;
  */
 final class ControllerGamepadRouter {
     private final ControllerHandler handler;
+    /** Last normalized touchpad position per (device, pointer), stored without boxing/array allocation. */
+    private long[] touchKeys = new long[16];
+    private float[] touchX = new float[16];
+    private float[] touchY = new float[16];
+    private int touchCount;
     private final int[] axisSetOut = new int[8];
     private int[] fuseScratch = new int[ControllerHandler.MAX_GAMEPADS * 6];
     private final int[] fuseOut = new int[7];
@@ -108,6 +114,12 @@ final class ControllerGamepadRouter {
             context.guideTapEnd = null;
         }
         context.guideTapping = false;
+        if (context.startTapEnd != null) {
+            handler.mainThreadHandler.removeCallbacks(context.startTapEnd);
+            context.startTapEnd = null;
+        }
+        context.startTapping = false;
+        context.startHeldDown = null;
         if (context instanceof ControllerHandler.InputDeviceContext) {
             ControllerHandler.InputDeviceContext inputContext = (ControllerHandler.InputDeviceContext) context;
             inputContext.pressedButtons.clear();
@@ -272,16 +284,8 @@ final class ControllerGamepadRouter {
                 leftBtn = originalContext.mousePacketOut[3];
                 rightBtn = originalContext.mousePacketOut[4];
             }
-            if ((flags & (1 << 1)) != 0) {
-                int step = mouseStep;
-                Runnable showStep = () -> Toast.makeText(handler.activityContext,
-                        handler.activityContext.getString(R.string.stream_mouse_step, step), Toast.LENGTH_SHORT).show();
-                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-                    showStep.run();
-                } else {
-                    handler.mainThreadHandler.post(showStep);
-                }
-            }
+            // The step size itself gets no toast per step event: it changed on every stick tick and
+            // stormed the screen. The mouse-mode toggle below says it at the edges instead.
             if (leftBtn > 0) handler.conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
             else if (leftBtn < 0) handler.conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
             if (rightBtn > 0) handler.conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
@@ -301,12 +305,14 @@ final class ControllerGamepadRouter {
                     leftStickX, leftStickY,
                     rightStickX, rightStickY);
         }
-        if (handler.conn.canSendControllerInput() && (activeControllerMask & (1 << controllerNumber)) != 0) {
+        if ((activeControllerMask & (1 << controllerNumber)) != 0) {
             if (controllerNumber >= 0 && controllerNumber < ControllerHandler.MAX_GAMEPADS) {
-                if (handler.controllerSlotsWithInput.compareAndSet(controllerNumber, 0, 1)) {
+                if (handler.controllerSlotsWithInput.get(controllerNumber) == 0
+                        && handler.conn.canSendControllerInput()
+                        && handler.controllerSlotsWithInput.compareAndSet(controllerNumber, 0, 1)) {
                     NightjarInputJni.markSlotHasInput(handler.slotStateHandle, controllerNumber);
                 }
-            } else {
+            } else if (handler.conn.canSendControllerInput()) {
                 NightjarInputJni.markSlotHasInput(handler.slotStateHandle, controllerNumber);
             }
         }
@@ -314,11 +320,14 @@ final class ControllerGamepadRouter {
 
     private void handleAxisSet(ControllerHandler.InputDeviceContext context, float lsX, float lsY, float rsX,
                                float rsY, float lt, float rt, float hatX, float hatY) {
-        NightjarInputJni.normalizeAxisSet(
+        boolean hasLeftStick = context.leftStickXAxis != -1 && context.leftStickYAxis != -1;
+        boolean hasRightStick = context.rightStickXAxis != -1 && context.rightStickYAxis != -1;
+        boolean hasTriggers = context.leftTriggerAxis != -1 && context.rightTriggerAxis != -1;
+        StickMath.normalizeAxisSet(
                 lsX, lsY, rsX, rsY, lt, rt, hatX, hatY,
-                context.leftStickXAxis != -1 && context.leftStickYAxis != -1,
-                context.rightStickXAxis != -1 && context.rightStickYAxis != -1,
-                context.leftTriggerAxis != -1 && context.rightTriggerAxis != -1,
+                hasLeftStick,
+                hasRightStick,
+                hasTriggers,
                 context.hatXAxis != -1 && context.hatYAxis != -1,
                 context.leftStickDeadzoneRadius,
                 context.rightStickDeadzoneRadius,
@@ -332,12 +341,22 @@ final class ControllerGamepadRouter {
                 context.inputMap,
                 axisSetOut);
         context.inputMap = axisSetOut[0];
-        context.leftTrigger = (byte) axisSetOut[1];
-        context.rightTrigger = (byte) axisSetOut[2];
-        context.leftStickX = (short) axisSetOut[3];
-        context.leftStickY = (short) axisSetOut[4];
-        context.rightStickX = (short) axisSetOut[5];
-        context.rightStickY = (short) axisSetOut[6];
+        // The native call starts from zeroed triggers and sticks and only fills the axes this
+        // device has. Keep the current values for the rest, as the Java code before 6.4.0 did:
+        // a pad with digital ZL/ZR (no trigger axes) otherwise has its held trigger cleared by
+        // every stick event until the key repeat sets it again.
+        if (hasTriggers) {
+            context.leftTrigger = (byte) axisSetOut[1];
+            context.rightTrigger = (byte) axisSetOut[2];
+        }
+        if (hasLeftStick) {
+            context.leftStickX = (short) axisSetOut[3];
+            context.leftStickY = (short) axisSetOut[4];
+        }
+        if (hasRightStick) {
+            context.rightStickX = (short) axisSetOut[5];
+            context.rightStickY = (short) axisSetOut[6];
+        }
         int usedBits = axisSetOut[7];
         context.leftTriggerAxisUsed = (usedBits & 1) != 0;
         context.rightTriggerAxisUsed = (usedBits & 2) != 0;
@@ -363,6 +382,23 @@ final class ControllerGamepadRouter {
         float normalizedPressure = context.touchpadPressureRange != null ?
                 normalizeRawValueWithRange(event.getPressure(pointerIndex), context.touchpadPressureRange)
                 : 0;
+
+        // A release event's coordinates are whatever the driver last reported, often zeroed
+        // or at a corner once the finger has left the pad. Forwarded as-is, the host reads
+        // the touch teleporting there and flings the cursor (nightjar#298). Releases carry
+        // the last known position instead; a release with no known position keeps its own.
+        long touchKey = ((long) event.getDeviceId() << 32) | (event.getPointerId(pointerIndex) & 0xffffffffL);
+        if (touchType == MoonBridge.LI_TOUCH_EVENT_UP
+                || touchType == MoonBridge.LI_TOUCH_EVENT_CANCEL) {
+            int idx = findTouchKey(touchKey);
+            if (idx >= 0) {
+                normalizedX = touchX[idx];
+                normalizedY = touchY[idx];
+                removeTouchAt(idx);
+            }
+        } else {
+            putTouchPosition(touchKey, normalizedX, normalizedY);
+        }
 
         if (handler.steamControlsSession && context.controllerNumber == 0) handler.steamPadTouchX = normalizedX;
         return handler.conn.sendControllerTouchEvent((byte) context.controllerNumber, touchType,
@@ -457,7 +493,7 @@ final class ControllerGamepadRouter {
         }
 
         // A pad pinned as Xbox told the host it has no touchpad
-        if (ControllerHandler.dropsMotionAndTouchpad(context.buttonMap) || !handler.prefConfig.sendControllers) {
+        if (handler.dropsMotionAndTouchpadFor(context.buttonMap) || !handler.prefConfig.sendControllers) {
             return true;
         }
 
@@ -475,6 +511,7 @@ final class ControllerGamepadRouter {
             return true;
         }
         else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+            clearTouchDevice(event.getDeviceId());
             return handler.conn.sendControllerTouchEvent((byte) context.controllerNumber, MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL,
                     0, 0, 0, 0) != MoonBridge.LI_ERR_UNSUPPORTED;
         }
@@ -501,6 +538,14 @@ final class ControllerGamepadRouter {
             rsY = event.getAxisValue(context.rightStickYAxis);
         }
 
+        // Apply per-controller hardware stick calibration before deadzone math (zero overhead when uncalibrated).
+        if (context.stickCalibration.isCalibrated()) {
+            lsX = context.stickCalibration.normalizeLeftX(lsX);
+            lsY = context.stickCalibration.normalizeLeftY(lsY);
+            rsX = context.stickCalibration.normalizeRightX(rsX);
+            rsY = context.stickCalibration.normalizeRightY(rsY);
+        }
+
         if (context.leftTriggerAxis != -1 && context.rightTriggerAxis != -1) {
             lt = event.getAxisValue(context.leftTriggerAxis);
             rt = event.getAxisValue(context.rightTriggerAxis);
@@ -509,6 +554,24 @@ final class ControllerGamepadRouter {
         if (context.hatXAxis != -1 && context.hatYAxis != -1) {
             hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
             hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        }
+
+        ControllerHandler.RadialWheelHost wheel = handler.radialWheelHost;
+        if (wheel != null && wheel.isOverlayVisible()) {
+            if (wheel.isWheelOpen()) {
+                if (hatX != 0f || hatY != 0f) {
+                    wheel.onHatInput(hatX, hatY);
+                } else {
+                    float leftMag = lsX * lsX + lsY * lsY;
+                    float rightMag = rsX * rsX + rsY * rsY;
+                    if (rightMag > leftMag) {
+                        wheel.onStickInput(rsX, rsY);
+                    } else {
+                        wheel.onStickInput(lsX, lsY);
+                    }
+                }
+            }
+            return true;
         }
 
         if (hatX != 0 || hatY != 0) {
@@ -570,6 +633,52 @@ final class ControllerGamepadRouter {
     }
 
     private java.util.function.LongSupplier nanoClock = System::nanoTime;
+
+    private int findTouchKey(long touchKey) {
+        for (int i = 0; i < touchCount; i++) {
+            if (touchKeys[i] == touchKey) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void putTouchPosition(long touchKey, float x, float y) {
+        int idx = findTouchKey(touchKey);
+        if (idx >= 0) {
+            touchX[idx] = x;
+            touchY[idx] = y;
+            return;
+        }
+        if (touchCount == touchKeys.length) {
+            int grown = touchKeys.length * 2;
+            touchKeys = java.util.Arrays.copyOf(touchKeys, grown);
+            touchX = java.util.Arrays.copyOf(touchX, grown);
+            touchY = java.util.Arrays.copyOf(touchY, grown);
+        }
+        touchKeys[touchCount] = touchKey;
+        touchX[touchCount] = x;
+        touchY[touchCount] = y;
+        touchCount++;
+    }
+
+    private void removeTouchAt(int idx) {
+        int last = touchCount - 1;
+        if (idx != last) {
+            touchKeys[idx] = touchKeys[last];
+            touchX[idx] = touchX[last];
+            touchY[idx] = touchY[last];
+        }
+        touchCount = last;
+    }
+
+    void clearTouchDevice(int deviceId) {
+        for (int i = touchCount - 1; i >= 0; i--) {
+            if ((int) (touchKeys[i] >> 32) == deviceId) {
+                removeTouchAt(i);
+            }
+        }
+    }
 
     void setNanoClockForTest(java.util.function.LongSupplier clock) {
         this.nanoClock = clock != null ? clock : System::nanoTime;
@@ -649,8 +758,17 @@ final class ControllerGamepadRouter {
         context.mouseEmulationActive = active;
         context.resetMouseEmulationState();
         releaseMouseButtons(context);
-        Toast.makeText(handler.activityContext, active ? R.string.stream_mouse_mode_on :
-                R.string.stream_mouse_mode_off, Toast.LENGTH_SHORT).show();
+        {
+            String text = handler.activityContext.getString(active ? R.string.stream_mouse_mode_on :
+                    R.string.stream_mouse_mode_off);
+            StreamMessages messages = StreamMessages.activeFor(handler.activityContext);
+            if (messages != null) {
+                if (handler.prefConfig.disableWarnings) messages.note(text);
+                else messages.alert(text, Toast.LENGTH_SHORT);
+            } else {
+                Toast.makeText(handler.activityContext, text, Toast.LENGTH_SHORT).show();
+            }
+        }
 
         if (active) {
             synchronized (context.mousePacketLock) {

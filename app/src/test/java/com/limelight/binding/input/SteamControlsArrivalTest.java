@@ -94,6 +94,8 @@ public class SteamControlsArrivalTest {
         assertEquals(SteamControls.CAPABILITIES, connection.arrivalCaps & SteamControls.CAPABILITIES);
         // Their clicks are explicit (SC26): the pad's taps and full pulls carry its click flags.
         assertEquals(SteamControls.LI_CCAP_SC26_BUTTONS, connection.arrivalCaps & SteamControls.LI_CCAP_SC26_BUTTONS);
+        // Raw 0x5504 Steam haptics are advertised so Android owns haptic routing.
+        assertEquals(SteamControls.LI_CCAP_STEAM_HAPTIC, connection.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC);
         // No touchpad of the controls' own, which would make a PC pick a PlayStation controller;
         // their trackpad touches are sent all the same (arrive checks one).
         assertEquals(0, connection.arrivalCaps & MoonBridge.LI_CCAP_TOUCHPAD);
@@ -106,7 +108,45 @@ public class SteamControlsArrivalTest {
         assertEquals(0, connection.arrivalCaps & SteamControls.CAPABILITIES);
         // No SC26 buttons either: nothing on the pad claims to send its clicks.
         assertEquals(0, connection.arrivalCaps & SteamControls.LI_CCAP_SC26_BUTTONS);
+        assertEquals(0, connection.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC);
         assertEquals(ControllerPacket.A_FLAG | ControllerPacket.B_FLAG, connection.arrivalButtons);
+    }
+
+    @Test
+    public void forcedNonSteamConnectAsOmitsSteamHapticWhilePinnedSteamAdvertisesIt() {
+        short autoCaps = com.limelight.nvstream.jni.NightjarInputJni.withSteamControlsCapabilities(
+                true, false, (short) 0, (short) 0, MoonBridge.LI_CTYPE_UNKNOWN);
+        assertEquals(SteamControls.LI_CCAP_STEAM_HAPTIC, autoCaps & SteamControls.LI_CCAP_STEAM_HAPTIC);
+
+        for (byte forced : new byte[] {MoonBridge.LI_CTYPE_XBOX, MoonBridge.LI_CTYPE_PS, MoonBridge.LI_CTYPE_NINTENDO}) {
+            short forcedCaps = com.limelight.nvstream.jni.NightjarInputJni.withSteamControlsCapabilities(
+                    true, false, (short) 0, (short) 0, forced);
+            assertEquals("forced type " + forced + " must omit LI_CCAP_STEAM_HAPTIC",
+                    0, forcedCaps & SteamControls.LI_CCAP_STEAM_HAPTIC);
+        }
+
+        // A non-SC26 controller pinned to LI_CTYPE_STEAM advertises LI_CCAP_STEAM_HAPTIC even without OSC Steam Controls.
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            Connection connection = new Connection();
+            PreferenceConfiguration preferences = new PreferenceConfiguration();
+            preferences.multiController = true;
+            preferences.oscSteamControls = false;
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, preferences);
+            try {
+                PlainPad pad = new PlainPad();
+                ControllerHandler.UsbDeviceContext ctx = handler.new UsbDeviceContext();
+                ctx.device = pad;
+                ctx.assignedControllerNumber = true;
+                ctx.controllerNumber = 0;
+                ctx.buttonMap.setConnectAs(MoonBridge.LI_CTYPE_STEAM);
+                ctx.sendControllerArrival();
+                assertEquals(SteamControls.LI_CCAP_STEAM_HAPTIC,
+                        connection.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC);
+                ctx.destroy();
+            } finally {
+                handler.destroy();
+            }
+        }
     }
 
     private static Connection arrive(boolean steamControls) {

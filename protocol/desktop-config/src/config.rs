@@ -74,6 +74,9 @@ pub struct Settings {
     pub prefer_yuv444: bool,
     /// "10-bit color (SDR)" (Experimental): offers Main10 without asking for HDR.
     pub sdr_10bit: bool,
+    /// "Native decoders": decode with the built-in hardware decoders instead of
+    /// FFmpeg where available (the native rungs in `stream::pipeline`).
+    pub native_decoders: bool,
     pub audio: AudioChannels,
     /// Preferred SDL playback device name; empty uses the OS default audio output.
     pub audio_output_device: String,
@@ -81,6 +84,9 @@ pub struct Settings {
     /// "Mute audio": the stream's audio is received and never opened on an output
     /// (`pipeline::audio_renderer`).
     pub mute_audio: bool,
+    /// "Mute in background": the stream's sound is silenced while the window is not focused
+    /// (`Streaming::audio_follows_focus`); the stream and its timing go on.
+    pub mute_on_focus_loss: bool,
     /// Ask the PC for PCM audio instead of Opus (`pipeline::passthrough_codecs`).
     pub audio_passthrough: bool,
     pub window_mode: WindowMode,
@@ -89,9 +95,13 @@ pub struct Settings {
     pub windowed_launcher: bool,
     pub video_scaling: VideoScaling,
     pub align_video_top: bool,
-    /// The display has variable refresh (G-Sync, FreeSync, HDMI VRR); enables Real VRR and
-    /// tear-free pacing automatically.
+    /// The display has variable refresh (G-Sync, FreeSync, HDMI VRR).
     pub vrr: bool,
+    /// Tear-free VRR (Windows and Linux, with `vrr`): On (`true`, default) waits out a scan
+    /// under way on Windows, commits synchronized flips on Linux KMS, and keeps `MAILBOX` on
+    /// Wayland; Fastest (`false`) presents immediately (`IMMEDIATE` on Wayland, async flips on
+    /// KMS, no scan-wait on Windows) for lowest latency and may tear.
+    pub vrr_tear_free: bool,
     /// Without VRR: wait for the display's refresh (no tearing).
     pub vsync: bool,
     /// Without VRR: how pictures wait for the display (Android's `frame_pacing`).
@@ -101,6 +111,9 @@ pub struct Settings {
     /// refreshes (`nightjar_policy::vsync::refreshes_per_frame`). The client holds each picture until
     /// the refresh that opens its turn and keeps the swap chain's sync interval at 1.
     pub fractional_vsync: bool,
+    /// Display phase lock (Android's `checkbox_phase_lock`): send display-latch timing reports
+    /// (`0x5530`) to compatible hosts so captures land right before scanout.
+    pub phase_lock: bool,
     /// The performance overlay is on (Android's `checkbox_enable_perf_overlay`), showing
     /// `overlay_mode` in the `overlay_position` corner. The stream menu and its shortcut change
     /// these and keep them.
@@ -120,6 +133,9 @@ pub struct Settings {
     /// on Linux, the trackpad's touches on macOS.
     pub native_touchpad: bool,
     pub right_alt_as_meta: bool,
+    /// macOS only: swap Command (`LGUI`/`RGUI`) with Alt (`LALT`/`RALT`) so Command sends Alt and
+    /// Option sends the Windows key (when Send system keys is enabled).
+    pub swap_macos_modifiers: bool,
     /// Send Alt+Tab, the Windows key and similar to the host while the stream has focus.
     pub capture_system_keys: bool,
     /// With `capture_system_keys`: only while the stream's window is full screen (the Fullscreen
@@ -130,6 +146,9 @@ pub struct Settings {
     /// "Controllers" A player each: every controller is its own player; off sends them all as
     /// player 1. Kept while `controllers` is off. On by default, as before it was a choice.
     pub multi_controller: bool,
+    /// Layered emulated controller override (`"auto"`, `"xbox"`, `"playstation"`, `"nintendo"`,
+    /// `"steam"`, or a Rubylight-specific `rlGamepad` token such as `"vhf_xbox_one"`).
+    pub emulated_controller: String,
     /// Nintendo layout: swap A/B and X/Y.
     pub swap_face_buttons: bool,
     pub controller_motion: bool,
@@ -176,6 +195,9 @@ pub struct Settings {
     pub graphics_card: GraphicsCard,
     /// Where Nightjar shows itself on Linux ([`DisplayOutput`]); for the whole app, read at start.
     pub display_output: DisplayOutput,
+    /// Opt-in SteamOS pre-stream recovery for BenQ GR10 docks when a VRR-capable display loses its
+    /// DRM `vrr_capable` state. Off by default; has zero effect on non-Steam-Deck / non-GR10 hardware.
+    pub steamos_dock_vrr_recovery: bool,
     pub microphone: bool,
     /// Echo cancellation on the microphone (`stream::microphone`), automatic by default.
     pub mic_echo_cancel: MicEcho,
@@ -208,6 +230,10 @@ pub struct Settings {
     /// up to the offer (8192 at most). Fewer, larger packets save CPU and interrupts at high
     /// bitrates; every hop must carry 9000-byte frames. Off by default.
     pub jumbo_frames: bool,
+    /// Keep Wi-Fi awake (Android's `checkbox_wifi_keepawake`): on Wi-Fi with a Rubylight PC that
+    /// offers it, asks the host to send tiny 4-byte keep-awake datagrams during silent video gaps
+    /// so aggressive Wi-Fi power saving does not batch frames into stutters. Off by default.
+    pub wifi_keepawake: bool,
     /// `--packet-size`: a video packet size for this run only, including the encryption header
     /// (0 follows the stream's route and the setting). Never above the PC's per-stream offer.
     #[serde(skip)]
@@ -216,12 +242,18 @@ pub struct Settings {
     /// IPv6 and a forwarded port, reach a PC that offers it through a punched path
     /// (`nightjar_core::internet`). On by default: at home the local network answers first.
     pub internet_play: bool,
+    /// Wake-on-LAN (Android's `checkbox_wake_on_lan`): allow Nightjar to send Wake-on-LAN
+    /// magic packets when waking a sleeping PC. On by default.
+    pub wake_on_lan: bool,
     /// USB forwarding (Experimental): attach USB devices plugged in here to the PC from the
     /// stream controls (src/usb.rs). Off by default.
     pub usb_forwarding: bool,
     /// The USB devices (vendor:product, `usb::auto_key`) attached to the PC whenever they are
     /// plugged in during a stream; ticked per device in the stream controls. Empty by default.
     pub usb_auto: Vec<String>,
+    /// USB devices (vendor:product, `usb::auto_key`) hidden from the stream controls and never
+    /// offered or auto-forwarded (e.g. built-in cameras or network adapters, nightjar#369).
+    pub usb_ignored: Vec<String>,
     /// Clipboard sync: what is copied here goes on the PC's clipboard and the PC's copies come
     /// here, as text, with a Rubylight PC that allows this device its clipboard (0x5508,
     /// stream/clipboard_sync.rs). Off by default.
@@ -281,6 +313,8 @@ pub struct Settings {
     /// A click on a PC that runs a game goes straight back into it instead of opening its
     /// library (Android's `checkbox_quick_resume`). Not a per-PC or per-game override.
     pub quick_resume: bool,
+    /// Subtle interface sounds on menu focus, confirm, back, and launch (muted while streaming).
+    pub ui_sounds: bool,
     /// Offer Input-only in a game's menu on PCs whose host has no Input-only mode of its own: a
     /// small ordinary stream whose video and audio are not shown or played (Android's
     /// `checkbox_input_only_any_host`). Not a per-PC or per-game override.
@@ -289,6 +323,8 @@ pub struct Settings {
     pub home_layout: HomeLayout,
     pub home_group: HomeGroup,
     pub home_card_size: CardSize,
+    /// iPhone Duo open: the launcher's side bar stands at the right edge, not the left.
+    pub duo_rail_right: bool,
     /// What Home's rows and All games sort by, and which way.
     pub home_sort: HomeSort,
     pub home_order: HomeOrder,
@@ -310,6 +346,9 @@ pub struct Settings {
     pub control_center_scale: u32,
     /// Brighter text, black surfaces and thicker outlines and focus rings.
     pub high_contrast: bool,
+    /// Show the featured game's hero artwork and ambient backdrop behind Home (Android's
+    /// `checkbox_home_artwork`). Does not affect tile covers or game detail pages.
+    pub home_artwork: bool,
     /// "Show debug settings" (Android's `checkbox_show_debug_settings`): the settings list shows the
     /// Debug section. It shows anyway while a Debug setting is not at its default. Not a per-PC or
     /// per-game override.
@@ -325,6 +364,68 @@ pub struct Settings {
     /// Desktop-only: act as a wake relay on this local network so paired devices away from home
     /// can wake PCs on this LAN. Off by default; paused while streaming.
     pub wake_relay: bool,
+    /// Desktop-only: hide Nightjar to the system tray when closing the window instead of quitting,
+    /// keeping background features like the LAN wake relay running. Off by default.
+    pub minimize_to_tray: bool,
+    /// Desktop-only: confine the mouse cursor to the stream video rectangle while focused in
+    /// windowed or multi-monitor play. Releases on Alt+Tab, Control Center, or input release.
+    pub pointer_region_lock: bool,
+    /// Desktop-only: disable controller navigation of the launcher UI while preserving full
+    /// in-stream gamepad passthrough. Off by default.
+    pub disable_ui_gamepad: bool,
+    /// Show a draggable translucent ruby button inside the stream window to open the Control
+    /// Center on tap or click. Defaults on on iOS; auto-hides in desktop Captured mouse mode.
+    pub floating_stream_button: bool,
+    /// Mobile / touchscreen stream input mode (Android's `touch_mode`).
+    pub touch_mode: nightjar_policy::touch_modes::TouchMode,
+    /// Action for a 3-finger quick tap during a stream (Android's `list_three_finger_tap`).
+    pub three_finger_tap: nightjar_policy::touch_modes::FingerTapAction,
+    /// Action for a 4-finger quick tap during a stream (Android's `list_four_finger_tap`).
+    pub four_finger_tap: nightjar_policy::touch_modes::FingerTapAction,
+    /// Allow two-finger pinch to zoom and pan the stream picture (Android's `checkbox_pinch_to_zoom`).
+    pub pinch_to_zoom: bool,
+    /// Show the virtual on-screen touch gamepad during a stream (Android's `checkbox_show_onscreen_controls`).
+    pub show_onscreen_controls: bool,
+    /// Automatically hide on-screen controls while a physical gamepad is connected.
+    pub osc_auto_hide: bool,
+    /// Show only L3 and R3 touch buttons (for mobile grips lacking clickable sticks).
+    pub osc_only_l3_r3: bool,
+    /// On-screen controller opacity in percent (10 to 100).
+    pub osc_opacity: u32,
+    /// Global on-screen controller scale in percent (60 to 160).
+    pub osc_scale: u32,
+    /// On-screen analog stick anchor behavior (Floating or Fixed).
+    pub osc_stick_mode: nightjar_policy::onscreen_pad::OscStickMode,
+    /// Trigger subtle Taptic Engine feedback when pressing on-screen controls.
+    pub osc_haptics: bool,
+    /// Preferred screen orientation during a mobile stream.
+    pub stream_orientation: nightjar_policy::touch_modes::StreamOrientation,
+    /// Keep the stream picture clear of notch, Dynamic Island, and rounded corners.
+    pub safe_area_fit: bool,
+    /// Manual picture horizontal offset in thousandths of the screen side (`-150..=150`).
+    pub picture_position_x: i32,
+    /// Manual picture vertical offset in thousandths of the screen side (`-150..=150`).
+    pub picture_position_y: i32,
+    /// Flip the stream display orientation 180 degrees.
+    pub flip_screen: bool,
+    /// Route game rumble to the device Taptic Engine when no rumble gamepad is active.
+    pub device_haptics_fallback: bool,
+    /// Synthesize real-time tactile feedback from stream audio (`nightjar_policy::audio_haptics`).
+    pub audio_haptics: bool,
+    /// Audio-to-haptics scene profile (Auto, Game, Music).
+    pub audio_haptics_scene: nightjar_policy::audio_haptics::SceneMode,
+    /// Audio-to-haptics output target (Device, Controller, Both).
+    pub audio_haptics_target: nightjar_policy::audio_haptics::OutputTarget,
+    /// Audio-to-haptics intensity in percent (25 to 200).
+    pub audio_haptics_intensity: u32,
+    /// Optional bitrate cap in kbps when streaming on cellular or metered networks (0 = auto).
+    pub mobile_bitrate_kbps: u32,
+    /// Boost display brightness to maximum while streaming HDR on mobile.
+    pub hdr_max_brightness: bool,
+    /// Use the device's built-in gyroscope and accelerometer when the gamepad lacks motion sensors.
+    pub gamepad_motion_fallback: bool,
+    /// Allow Bluetooth HFP microphone routing on mobile (may lower Bluetooth audio quality).
+    pub mic_allow_bluetooth: bool,
 }
 
 impl Default for Settings {
@@ -367,7 +468,28 @@ pub fn step_zoom(percent: u32, direction: i32) -> u32 {
     UI_ZOOM_STEPS[at as usize]
 }
 
+/// iPhone Duo: offered right after Native there, and what it starts with. As wide as the open
+/// screen, and low enough that a maximised window's close sign clears the round corner when Fit draws
+/// it pixel for pixel; under Native the corner hides most of it. Only the picture's outermost corners
+/// are still cut.
+pub const DUO_RESOLUTION: (u32, u32) = (2670, 1808);
+
+/// The bitrate an iPhone Duo starts with.
+pub const DUO_BITRATE_KBPS: u32 = 80_000;
+
 impl Settings {
+    /// What a new install starts with on an iPhone Duo instead of the usual defaults; an install
+    /// that has settings keeps them. Multi-touch, the glass being the size of a small tablet's. The
+    /// keyboard stays down when a text field on the PC takes the focus, as it covers half of the
+    /// picture; the Control Center opens it. The picture has the size made for the open screen
+    /// ([`DUO_RESOLUTION`]) at [`DUO_BITRATE_KBPS`].
+    pub fn start_on_duo(&mut self) {
+        self.touch_mode = nightjar_policy::touch_modes::TouchMode::MultiTouch;
+        self.keyboard_follows_text_fields = false;
+        (self.width, self.height) = DUO_RESOLUTION;
+        self.bitrate_kbps = DUO_BITRATE_KBPS;
+    }
+
     /// Whether these settings draw through the GPU renderer, which Linux picks at start: SDL's
     /// "gpu" renderer runs the shader passes (packed full chroma, HDR, PyroWave, upscaling, and
     /// the plane pass that 4:4:4 and 10-bit pictures need).
@@ -401,6 +523,7 @@ pub fn gpu_need_label(need: &'static str) -> &'static str {
         "upscaling" => en("Upscaling"),
         "4:4:4" => en("4:4:4 full color"),
         "10-bit SDR" => en("10-bit SDR color"),
+        "color LUT" => en("3D LUT color calibration"),
         other => other,
     }
 }

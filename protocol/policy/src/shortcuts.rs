@@ -10,6 +10,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::http::HostPlatform;
+
 pub const MAX_SHORTCUTS: usize = 32;
 pub const MAX_KEYS: usize = 8;
 pub const MAX_BYTES: usize = 64 * 1024;
@@ -288,15 +290,45 @@ pub fn key_code(name: &str) -> Option<u16> {
     })
 }
 
-/// How a key shows on a key cap and in a chord's text: `Ctrl`, `Esc`, `←`, `F4`, `A`.
+/// How a key shows on a key cap and in a chord's text for a Windows host: `Ctrl`, `Esc`, `←`, `F4`, `A`.
 pub fn key_label(name: &str) -> String {
+    key_label_for_platform(name, HostPlatform::Windows)
+}
+
+/// How a key shows on a key cap and in a chord's text for `platform` (`Win` on Windows/unknown,
+/// `Super` on Linux, `Cmd`/`Option`/`Return`/`Delete`/`Fwd Del` on macOS).
+pub fn key_label_for_platform(name: &str, platform: HostPlatform) -> String {
     let Some(code) = key_code(name) else { return name.to_string() };
-    let label = match code {
-        0xA2 | 0xA3 => "Ctrl", 0xA0 | 0xA1 => "Shift", 0xA4 | 0xA5 => "Alt", 0x5B | 0x5C => "Win",
-        0x1B => "Esc", 0x09 => "Tab", 0x0D => "Enter", 0x20 => "Space", 0x08 => "Backspace",
-        0x2E => "Del", 0x2D => "Ins", 0x24 => "Home", 0x23 => "End", 0x21 => "PgUp", 0x22 => "PgDn",
-        0x25 => "←", 0x27 => "→", 0x26 => "↑", 0x28 => "↓", 0x2C => "PrtSc", 0x14 => "Caps Lock",
-        0x5D => "Menu", 0x13 => "Pause",
+    let label = match (platform, code) {
+        (HostPlatform::MacOs, 0x5B | 0x5C) => "Cmd",
+        (HostPlatform::MacOs, 0xA4 | 0xA5) => "Option",
+        (HostPlatform::MacOs, 0x0D) => "Return",
+        (HostPlatform::MacOs, 0x08) => "Delete",
+        (HostPlatform::MacOs, 0x2E) => "Fwd Del",
+        (HostPlatform::Linux, 0x5B | 0x5C) => "Super",
+        (_, 0xA2 | 0xA3) => "Ctrl",
+        (_, 0xA0 | 0xA1) => "Shift",
+        (_, 0xA4 | 0xA5) => "Alt",
+        (_, 0x5B | 0x5C) => "Win",
+        (_, 0x1B) => "Esc",
+        (_, 0x09) => "Tab",
+        (_, 0x0D) => "Enter",
+        (_, 0x20) => "Space",
+        (_, 0x08) => "Backspace",
+        (_, 0x2E) => "Del",
+        (_, 0x2D) => "Ins",
+        (_, 0x24) => "Home",
+        (_, 0x23) => "End",
+        (_, 0x21) => "PgUp",
+        (_, 0x22) => "PgDn",
+        (_, 0x25) => "←",
+        (_, 0x27) => "→",
+        (_, 0x26) => "↑",
+        (_, 0x28) => "↓",
+        (_, 0x2C) => "PrtSc",
+        (_, 0x14) => "Caps Lock",
+        (_, 0x5D) => "Menu",
+        (_, 0x13) => "Pause",
         _ => return key_name(code).replace("NUMPAD_", "Num "),
     };
     label.to_string()
@@ -306,8 +338,13 @@ pub fn key_label(name: &str) -> String {
 /// draft picked Caps Lock then Shift was named `Caps Lock + Shift` though it is saved and sent
 /// as Shift + Caps Lock.
 pub fn chord_label(keys: &[String]) -> String {
+    chord_label_for_platform(keys, HostPlatform::Windows)
+}
+
+/// Platform-aware chord text (`Cmd + Tab` on macOS, `Super + D` on Linux, `Win + D` on Windows).
+pub fn chord_label_for_platform(keys: &[String], platform: HostPlatform) -> String {
     let (modifiers, others): (Vec<&String>, Vec<&String>) = keys.iter().partition(|key| is_modifier(key));
-    modifiers.into_iter().chain(others).map(|key| key_label(key)).collect::<Vec<_>>().join(" + ")
+    modifiers.into_iter().chain(others).map(|key| key_label_for_platform(key, platform)).collect::<Vec<_>>().join(" + ")
 }
 
 /// A chord the stream menu offers without the user saving it.
@@ -330,17 +367,42 @@ pub const BUILT_INS: &[BuiltIn] = &[
     BuiltIn { id: "record_that", keys: &["WIN", "ALT", "G"] },
 ];
 
+/// Built-in chords tailored to Linux desktops (uses `Super` labels via [`key_label_for_platform`]).
+pub const BUILT_INS_LINUX: &[BuiltIn] = &[
+    BuiltIn { id: "switch_window", keys: &["ALT", "TAB"] },
+    BuiltIn { id: "close_window", keys: &["ALT", "F4"] },
+    BuiltIn { id: "show_desktop", keys: &["WIN", "D"] },
+];
+
+/// Built-in chords tailored to macOS hosts (`Cmd`/`Option` labels via [`key_label_for_platform`]).
+pub const BUILT_INS_MACOS: &[BuiltIn] = &[
+    BuiltIn { id: "task_manager", keys: &["WIN", "ALT", "ESC"] },
+    BuiltIn { id: "switch_window", keys: &["WIN", "TAB"] },
+    BuiltIn { id: "close_window", keys: &["WIN", "Q"] },
+    BuiltIn { id: "show_desktop", keys: &["WIN", "F3"] },
+];
+
 /// The built-ins the user has not saved under a name of their own: a saved chord with the same
 /// keys, in any order, replaces the built-in instead of showing twice. A key without a portable
 /// name (an old Android shortcut's media key) still counts, so that chord matches no built-in.
 pub fn built_ins(saved: &[Shortcut]) -> Vec<BuiltIn> {
+    built_ins_for_platform(saved, HostPlatform::Windows)
+}
+
+/// Platform-aware built-ins not already present in `saved`.
+pub fn built_ins_for_platform(saved: &[Shortcut], platform: HostPlatform) -> Vec<BuiltIn> {
+    let catalog = match platform {
+        HostPlatform::Linux => BUILT_INS_LINUX,
+        HostPlatform::MacOs => BUILT_INS_MACOS,
+        HostPlatform::Windows | HostPlatform::Unknown => BUILT_INS,
+    };
     let chord = |keys: &mut dyn Iterator<Item = &str>| {
         let mut codes: Vec<Result<u16, String>> = keys.map(|key| key_code(key).ok_or_else(|| key.trim().to_uppercase())).collect();
         codes.sort_unstable();
         codes
     };
     let saved: Vec<_> = saved.iter().map(|s| chord(&mut s.keys.iter().map(String::as_str))).collect();
-    BUILT_INS.iter().copied().filter(|b| !saved.contains(&chord(&mut b.keys.iter().copied()))).collect()
+    catalog.iter().copied().filter(|b| !saved.contains(&chord(&mut b.keys.iter().copied()))).collect()
 }
 
 /// How long a sent chord stays held before its keys go up, in milliseconds. Pressed and released in
@@ -427,8 +489,8 @@ pub const HOTKEYS: &[Hotkey] = &[
     hotkey("mouse_mode", On::Both, &["CTRL", "ALT", "SHIFT", "M"]),
     hotkey("mouse_mode_lock", On::Both, &["CTRL", "ALT", "SHIFT", "A"]),
     hotkey("overlay", On::Both, &["CTRL", "ALT", "SHIFT", "S"]),
-    hotkey("send_clipboard", On::Only(Client::Desktop), &["CTRL", "ALT", "SHIFT", "V"]),
-    hotkey("fetch_clipboard", On::Only(Client::Desktop), &["CTRL", "ALT", "SHIFT", "C"]),
+    hotkey("send_clipboard", On::Both, &["CTRL", "ALT", "SHIFT", "V"]),
+    hotkey("fetch_clipboard", On::Both, &["CTRL", "ALT", "SHIFT", "C"]),
     hotkey("fullscreen", On::Only(Client::Desktop), &["CTRL", "ALT", "SHIFT", "X"]),
     hotkey("minimize", On::Only(Client::Desktop), &["CTRL", "ALT", "SHIFT", "D"]),
     hotkey("pc_keyboard", On::Only(Client::Android), &["CTRL", "ALT", "SHIFT", "K"]),

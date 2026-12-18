@@ -18,6 +18,14 @@
 
 use alloc::vec::Vec;
 
+pub mod offers;
+pub use offers::{
+    BlobRef, DEFAULT_FILE_CHUNK_BYTES, FileChunkRequest, FileOffer, FileOfferEntry,
+    INLINE_THRESHOLD_BYTES, MAX_BLOB_BYTES, MAX_CLIPBOARD_FILE_TOTAL_BYTES, MAX_CLIPBOARD_FILES,
+    MAX_FILE_CHUNK_BYTES, MIME_FILE_OFFER, MIME_PNG, content_hash_bytes, content_hash_file_offer,
+    content_hash_rgba, content_hash_text, is_hex_id, is_safe_id, validate_relative_path,
+};
+
 /// Control-stream message type of both directions.
 pub const CLIPBOARD_SYNC_MESSAGE_TYPE: u16 = 0x5508;
 /// `/launch` and `/resume` query parameter; `1` asks for clipboard sync.
@@ -35,8 +43,12 @@ pub const MAX_PAYLOAD_BYTES: usize = MAX_FRAME_BYTES - HEADER_BYTES;
 pub const KIND_TEXT: u8 = 1;
 /// A PNG image.
 pub const KIND_PNG: u8 = 2;
-/// V+'s reference to a blob uploaded over HTTPS, as JSON; not served by Rubylight.
+/// Out-of-band HTTPS blob reference JSON (`{"id","mime","size"}`) for PNGs > 60 KiB or large offers.
 pub const KIND_REF: u8 = 3;
+/// Bidirectional OS clipboard file offer JSON (`FileOffer`).
+pub const KIND_FILES: u8 = 4;
+/// Host-to-client on-demand file chunk pull request JSON (`FileChunkRequest`).
+pub const KIND_FILE_CHUNK_REQ: u8 = 5;
 
 /// Whether a launch parameter value asks for clipboard sync: exactly `1`.
 pub fn requested(value: Option<&str>) -> bool {
@@ -165,12 +177,149 @@ mod tests {
         let hello = Frame::hello(5);
         assert!(hello.is_hello());
         assert_eq!(Frame::decode(&hello.encode().unwrap()), Some(hello));
-        assert!(!Frame::decode(&[1, KIND_PNG, 0, 0, 0, 0, 0, 0, 0, 0])
-            .unwrap()
-            .is_hello());
+        assert!(
+            !Frame::decode(&[1, KIND_PNG, 0, 0, 0, 0, 0, 0, 0, 0])
+                .unwrap()
+                .is_hello()
+        );
         assert!(requested(Some("1")));
         for value in [None, Some(""), Some("0"), Some("true"), Some(" 1")] {
             assert!(!requested(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn blob_ref_file_offer_and_chunk_req_round_trip_and_enforce_security_bounds() {
+        let blob = BlobRef {
+            id: "a1b2c3d4e5f60718".into(),
+            mime: MIME_PNG.into(),
+            size: 120_000,
+        };
+        let blob_json = blob.encode_json().unwrap();
+        assert_eq!(BlobRef::decode_json(blob_json.as_bytes()), Some(blob));
+        assert_eq!(
+            BlobRef::decode_json(br#"{"id":"../etc/passwd","mime":"image/png","size":10}"#),
+            None
+        );
+        assert_eq!(
+            BlobRef::decode_json(br#"{"id":"abc","mime":"image/png","size":999999999}"#),
+            None
+        );
+
+        let offer = FileOffer {
+            version: FileOffer::VERSION,
+            id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            source: "clipboard".into(),
+            total_size: 1005,
+            expires_in: 3600,
+            files: alloc::vec![
+                FileOfferEntry {
+                    path: "a.txt".into(),
+                    size: 5,
+                    dir: false,
+                    mtime: 1_700_000_000,
+                },
+                FileOfferEntry {
+                    path: "dir".into(),
+                    size: 0,
+                    dir: true,
+                    mtime: 1_700_000_000,
+                },
+                FileOfferEntry {
+                    path: "dir/b.bin".into(),
+                    size: 1000,
+                    dir: false,
+                    mtime: 1_700_000_000,
+                },
+            ],
+        };
+        let offer_json = offer.encode_json().unwrap();
+        assert_eq!(
+            FileOffer::decode_json(offer_json.as_bytes()),
+            Some(offer.clone())
+        );
+
+        // Path traversal, drive letters, ADS, reserved Windows device names, trailing dots/spaces must all fail.
+        for bad in [
+            "",
+            "/abs.txt",
+            "../escape.txt",
+            "a/../b.txt",
+            "a\\b.txt",
+            "C:/windows/win.ini",
+            "foo:stream",
+            "CON",
+            "sub/nul.txt",
+            "com1.log",
+            "trailing.",
+            "trailing ",
+            "bad\0null",
+        ] {
+            assert!(!validate_relative_path(bad), "should reject {bad:?}");
+        }
+
+        // Case-insensitive duplicate path collision rejected.
+        let mut dup = offer.clone();
+        dup.files.push(FileOfferEntry {
+            path: "A.TXT".into(),
+            size: 5,
+            dir: false,
+            mtime: 0,
+        });
+        dup.total_size += 5;
+        assert!(!dup.validate());
+
+        // Chunk request round-trip and cap check.
+        let chunk = FileChunkRequest {
+            ticket: "fedcba9876543210fedcba9876543210".into(),
+            id: "0123456789abcdef0123456789abcdef".into(),
+            index: 2,
+            offset: 1024,
+            length: DEFAULT_FILE_CHUNK_BYTES as u32,
+        };
+        let chunk_json = chunk.encode_json().unwrap();
+        assert_eq!(
+            FileChunkRequest::decode_json(chunk_json.as_bytes()),
+            Some(chunk)
+        );
+        assert_eq!(
+            FileChunkRequest::decode_json(
+                br#"{"ticket":"0123456789abcdef","id":"0123456789abcdef","index":0,"offset":0,"length":99999999}"#
+            ),
+            None
+        );
+
+        // Canonical CRLF/LF text hashing and RGBA pixel hashing.
+        assert_eq!(content_hash_text("a\r\nb\r\n"), content_hash_text("a\nb\n"));
+        assert_ne!(
+            content_hash_rgba(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]),
+            content_hash_rgba(1, 2, &[1, 2, 3, 255, 4, 5, 6, 255])
+        );
+    }
+
+    #[test]
+    fn json_unescape_handles_utf16_surrogate_pairs_and_rejects_lone_surrogates() {
+        let offer_id = "0123456789abcdef0123456789abcdef";
+        let valid_json = alloc::format!(
+            "{{\"version\":2,\"id\":\"{offer_id}\",\"type\":\"files\",\"source\":\"clipboard\",\"total_size\":5,\"expires_in\":3600,\"files\":[{{\"path\":\"notes_\\uD83D\\uDE00_\\u0041.txt\",\"size\":5,\"dir\":false,\"mtime\":0}}]}}"
+        );
+        let parsed = FileOffer::decode_json(valid_json.as_bytes()).unwrap();
+        assert_eq!(parsed.files[0].path, "notes_😀_A.txt");
+
+        // Lone high surrogate, high surrogate followed by non-low escape, and lone low surrogate must fail.
+        for bad_path in [
+            "lone_\\uD83D.txt",
+            "bad_pair_\\uD83D\\u0041.txt",
+            "lone_low_\\uDE00.txt",
+        ] {
+            let bad_json = alloc::format!(
+                "{{\"version\":2,\"id\":\"{offer_id}\",\"type\":\"files\",\"source\":\"clipboard\",\"total_size\":5,\"expires_in\":3600,\"files\":[{{\"path\":\"{bad_path}\",\"size\":5,\"dir\":false,\"mtime\":0}}]}}"
+            );
+            assert_eq!(
+                FileOffer::decode_json(bad_json.as_bytes()),
+                None,
+                "should reject {bad_path}"
+            );
         }
     }
 }

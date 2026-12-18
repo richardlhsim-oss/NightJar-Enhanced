@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_audio_haptics">Sesten titreşim</string>
+    <string name="summary_checkbox_audio_haptics">Çözülen akış sesini bu cihazda veya bağlı kumandalarda gerçek zamanlı titreşime dönüştürür. Tüm sunucularla çalışır; oyunun kendi titreşimi her zaman önceliklidir.</string>
+    <string name="title_list_audio_haptics_scene">Sesten titreşim sahnesi</string>
+    <string name="summary_list_audio_haptics_scene">Oyun sürekli bas ve darbelere odaklanır, Müzik ritmik vuruşları öne çıkarır, Otomatik algılama ise ikisi arasında yumuşak geçiş yapar.</string>
+    <string name="audio_haptics_scene_auto">Otomatik algıla</string>
+    <string name="audio_haptics_scene_game">Oyun</string>
+    <string name="audio_haptics_scene_music">Müzik</string>
+    <string name="title_list_audio_haptics_target">Sesten titreşim çıkışı</string>
+    <string name="summary_list_audio_haptics_target">Bu cihazın, bağlı kumandaların veya her ikisinin birden titreşip titreşmeyeceğini seçin.</string>
+    <string name="audio_haptics_target_device">Cihaz motoru</string>
+    <string name="audio_haptics_target_controller">Kumanda</string>
+    <string name="audio_haptics_target_both">Her ikisi</string>
+    <string name="title_seekbar_audio_haptics_intensity">Sesten titreşim şiddeti</string>
+    <string name="summary_seekbar_audio_haptics_intensity" formatted="false">Titreşim şiddetini %10 ile %200 arasında ölçekler.</string>
+    <string name="title_seekbar_audio_haptics_noise_gate">Sesten titreşim gürültü eşiği</string>
+    <string name="summary_seekbar_audio_haptics_noise_gate">Diyalog ve ortam seslerinin titreşim yapmaması için bu eşiğin altındaki düşük sesleri yok sayar.</string>
+    <string name="stream_audio_haptics_menu">Sesten titreşim</string>
+    <string name="audio_haptics_sheet_toggle">Sesten titreşimi aç</string>
+    <string name="audio_haptics_sheet_scene">Sahne modu</string>
+    <string name="audio_haptics_sheet_detected">Otomatik algılama şu anda %1$s için ayarlı</string>
+    <string name="audio_haptics_sheet_target">Çıkış hedefi</string>
+    <string name="audio_haptics_sheet_tuning">Şiddet ve eşik</string>
+    <string name="audio_haptics_sheet_intensity">Şiddet</string>
+    <string name="audio_haptics_sheet_noise_gate">Gürültü eşiği</string>
+    <string name="audio_haptics_sheet_priority_note">Oyunun kendi titreşimi ve donanım dalga formu dokunsal geri bildirimi her zaman sesten titreşimden önceliklidir.</string>
+    <string name="title_waveform_rumble_fallback">Dalga formundan titreşime geçiş</string>
+    <string name="summary_waveform_rumble_fallback">Donanım dalga formu desteği olmayan kumandalarda gelen DualSense dalga formu verisini yumuşak standart titreşime dönüştürür.</string>
+    <string name="stream_waveform_haptics_menu">Dalga formu dokunsal</string>
+    <string name="waveform_haptics_sheet_routes">USB dalga formu kumandaları</string>
+    <string name="waveform_haptics_sheet_none">USB DualSense veya Razer Kishi Sensa HD kumanda algılanmadı. Donanım dalga formu geri bildirimi için USB ile bağlayın.</string>
+    <string name="waveform_haptics_status_ready">Hazır</string>
+    <string name="waveform_haptics_status_active">Dalga formu oynatılıyor</string>
+    <string name="waveform_haptics_status_initializing">Başlatılıyor</string>
+    <string name="waveform_haptics_status_permission">USB izni gerekiyor</string>
+    <string name="waveform_haptics_status_association">Kumanda yuvası bekleniyor</string>
+    <string name="waveform_haptics_status_busy">USB yönlendirme tarafından kullanılıyor</string>
+    <string name="waveform_haptics_status_unsupported">Desteklenmeyen USB düzeni veya Android sürümü</string>
+    <string name="waveform_haptics_status_failed">USB dokunsal arayüzü açılamadı</string>
+    <string name="waveform_haptics_player_slot">Oyuncu %1$d</string>
+    <string name="waveform_haptics_grant_permission">USB erişimine izin ver</string>
+    <string name="waveform_haptics_test_pulse">Test darbesi (Sol → Sağ)</string>
+    <string name="waveform_haptics_stop_test">Test darbesini durdur</string>
+    <string name="waveform_haptics_fallback_section">Standart titreşim geçişi</string>
+    <string name="waveform_haptics_fallback_note">Donanım dalga formu desteği olmayan kumandalarda DualSense dalga formu paketlerini yumuşak çift motorlu titreşime dönüştürür. Yayın başında anlaşma sağlanmadıysa yeniden bağlanın.</string>
+</resources>

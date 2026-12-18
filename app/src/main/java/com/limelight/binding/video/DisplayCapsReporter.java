@@ -75,6 +75,17 @@ public final class DisplayCapsReporter {
             return new Caps(hdr, max, average, min);
         }
 
+        /**
+         * User-calibrated HDR display volume: bypasses the OS-reported peak plausibility floor
+         * because the user directly measured their display's clip points.
+         */
+        public static Caps calibrated(boolean hdr, float maxNits, float maxAverageNits, float minNits) {
+            float max = Math.max(200f, Math.min(4000f, known(maxNits)));
+            float avg = Math.max(100f, Math.min(Math.min(2000f, max), known(maxAverageNits)));
+            float min = Math.max(0f, Math.min(0.5f, Float.isNaN(minNits) || Float.isInfinite(minNits) ? 0f : minNits));
+            return new Caps(hdr, max, avg, min);
+        }
+
         private static float known(float nits) {
             return Float.isNaN(nits) || Float.isInfinite(nits) || nits <= 0 ? 0 : nits;
         }
@@ -132,11 +143,23 @@ public final class DisplayCapsReporter {
     /** As above, with the output's HDR/SDR ratio (NaN when unknown) for a missing peak. */
     public synchronized Caps update(String display, boolean hdr, float maxNits, float maxAverageNits, float minNits,
                                     float hdrSdrRatio) {
+        return sendIfChanged(display, Caps.of(hdr, maxNits, maxAverageNits, minNits, hdrSdrRatio));
+    }
+
+    /**
+     * Reports user-calibrated luminance values (measured via the in-app HDR calibration patterns),
+     * preserving the full calibrated range up to 4000 nits.
+     */
+    public synchronized Caps updateCalibrated(String display, boolean hdr, float maxNits, float maxAverageNits,
+                                              float minNits) {
+        return sendIfChanged(display, Caps.calibrated(hdr, maxNits, maxAverageNits, minNits));
+    }
+
+    private Caps sendIfChanged(String display, Caps caps) {
         Objects.requireNonNull(display);
         if (display.equals(lastDisplay)) {
             return null;
         }
-        Caps caps = Caps.of(hdr, maxNits, maxAverageNits, minNits, hdrSdrRatio);
         if (caps.equals(lastSent)) {
             lastDisplay = display;
             return null;

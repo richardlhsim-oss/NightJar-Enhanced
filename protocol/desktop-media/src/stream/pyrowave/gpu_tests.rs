@@ -92,7 +92,7 @@ fn setup(width: usize, height: usize, full: bool, ten: bool, range: i32) -> Vide
 }
 
 fn decoded(output: Output, setup: VideoSetup) -> Decoded {
-    Decoded { picture: output.picture, setup, rtp: 0, number: 0, receive_us: 0, enqueue_us: 0, input_us: 0, ready_us: 0, host_latency: 0, early: 0, first_block_us: 0, visible: None }
+    Decoded { picture: output.picture, setup, rtp: 0, number: 0, receive_us: 0, enqueue_us: 0, input_us: 0, ready_us: 0, host_latency: 0, capture_start_host_us: 0, early: 0, first_block_us: 0, visible: None }
 }
 
 fn gpu_decoder(rig: &Rig, case: &Case, slots: usize) -> Pyrowave {
@@ -463,7 +463,7 @@ fn a_pacer_backlog_never_starves_the_decoder() {
     // HostTimes: the presenter's queue is empty and both plane sets wait in the pacer.
     for n in 0..2 {
         let output = gpu.frame(&data, &mut || false).unwrap();
-        crate::stream::pipeline::lock(&shared.pacer_backlog).push_back(Pending { decoded: decoded(output, setup), present_us: n, hold_us: 0, late: false, uploaded: false });
+        crate::stream::pipeline::lock(&shared.pacer_backlog).push_back(Pending { decoded: decoded(output, setup), present_us: n, hold_us: 0, late: false, uploaded: false, phase_sampled: false });
     }
     assert!(crate::stream::pipeline::lock(&shared.frames).is_empty());
     let output = gpu.frame(&data, &mut || shared.evict_oldest()).unwrap_or_else(|e| panic!("the backlog starved the decoder: {e:?}"));

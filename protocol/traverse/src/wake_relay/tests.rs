@@ -31,7 +31,7 @@ fn enrollment() -> Enrollment {
         secret: [42; 32],
         macs: vec![MAC],
         broadcasts: vec![Ipv4Addr::new(192, 168, 1, 255)],
-        address: Some(Ipv4Addr::new(192, 168, 1, 30)),
+        address: Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 30))),
         http_port: 47989,
         devices: vec![device()],
     }
@@ -68,13 +68,15 @@ fn a_paired_devices_request_sends_one_bounded_burst_to_the_registered_mac_on_the
     };
     assert_eq!(reply.status, Status::PacketSent);
     assert_eq!(reply.nonce, sent.nonce);
-    // Three repeats to the subnet's broadcast and the limited broadcast: nothing else.
-    assert_eq!(burst.packets.len(), BURST_REPEATS * 2);
+    // Three repeats to the subnet's broadcast, the limited broadcast, and the PC's own
+    // address as a unicast (the relay shares its subnet): nothing else.
+    assert_eq!(burst.packets.len(), BURST_REPEATS * 3);
     assert!(burst.packets.len() <= MAX_BURST_PACKETS);
     for (destination, packet) in &burst.packets {
         assert!(
             *destination.ip() == Ipv4Addr::new(192, 168, 1, 255)
                 || *destination.ip() == Ipv4Addr::BROADCAST
+                || *destination.ip() == Ipv4Addr::new(192, 168, 1, 30)
         );
         assert_eq!(destination.port(), WOL_PORT);
         assert_eq!(packet, &magic_packet(&MAC));
@@ -198,7 +200,7 @@ fn one_burst_per_ten_seconds_and_ten_per_ten_minutes() {
     let (_, bytes) = request(3, NOW);
     assert_eq!(
         bursts(&relay.handle(&enrollment(), &device(), from(), &bytes, NOW, &lan())),
-        BURST_REPEATS * 2
+        BURST_REPEATS * 3
     );
     let (_, bytes) = request(3, NOW + 4);
     let decision = relay.handle(&enrollment(), &device(), from(), &bytes, NOW + 4, &lan());
@@ -375,7 +377,7 @@ fn a_burst_stays_bounded_and_skips_group_macs() {
     let mut wide = enrollment();
     wide.macs = macs.to_vec();
     wide.broadcasts = vec![Ipv4Addr::new(8, 8, 8, 255), Ipv4Addr::new(192, 168, 1, 255)];
-    wide.address = Some(Ipv4Addr::new(8, 8, 8, 8));
+    wide.address = Some(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)));
     let kept = wide.sanitized();
     assert_eq!(kept.macs, vec![MAC]);
     assert_eq!(kept.broadcasts, vec![Ipv4Addr::new(192, 168, 1, 255)]);
@@ -537,4 +539,180 @@ fn backward_wall_clock_jump_does_not_wedge_or_panic_rate_limits_or_replay_expiry
         ),
         "replay table must expire by monotonic clock after backward wall-clock jump"
     );
+}
+
+#[test]
+fn lan_v6_classifies_unique_local_and_link_local_only() {
+    for lan in ["fd00::30", "fc00::1", "fe80::30", "febf::1"] {
+        assert!(is_lan_v6(lan.parse().unwrap()), "{lan}");
+    }
+    for not_lan in ["2606:4700:4700::1111", "2001:db8::1", "::1", "::"] {
+        assert!(!is_lan_v6(not_lan.parse().unwrap()), "{not_lan}");
+    }
+    // An enrollment keeps a LAN PC address of either family and drops a public one.
+    let mut ula = enrollment();
+    ula.address = Some("fd00::30".parse().unwrap());
+    assert!(ula.clone().sanitized().address.is_some());
+    let mut public = enrollment();
+    public.address = Some("2606:4700:4700::1111".parse().unwrap());
+    assert_eq!(public.sanitized().address, None);
+}
+
+#[test]
+fn a_relay_with_only_a_v6_pc_address_wakes_by_unicast_and_scoped_multicast() {
+    // No IPv4 subnet is shared, but the PC registered a unique-local address and the
+    // relay lists its IPv6 interface: the burst goes to that unicast and to ff02::1
+    // scoped by that interface, and nothing else.
+    let mut enrolled = enrollment();
+    enrolled.address = Some("fd00:1:2::30".parse().unwrap());
+    let interfaces_v6 = [Ipv6Interface {
+        ip: "fd00:1:2::20".parse().unwrap(),
+        prefix: 64,
+        scope_id: 7,
+    }];
+    let mut relay = Relay::new();
+    let (_, bytes) = request(3, NOW);
+    let decision = relay.handle_at_with_v6(
+        &enrolled,
+        &device(),
+        from(),
+        &bytes,
+        NOW,
+        NOW * 1_000,
+        &[],
+        &interfaces_v6,
+    );
+    let Decision::Wake { reply, burst } = &decision else {
+        panic!("{decision:?}");
+    };
+    assert_eq!(reply.status, Status::PacketSent);
+    assert!(burst.packets.is_empty());
+    assert_eq!(burst.packets_v6.len(), BURST_REPEATS * 2);
+    assert!(burst.packets_v6.iter().any(|(destination, _)| {
+        destination.ip() == &"fd00:1:2::30".parse::<Ipv6Addr>().unwrap()
+            && destination.port() == WOL_PORT
+    }));
+    assert!(burst.packets_v6.iter().any(|(destination, _)| {
+        destination.ip() == &Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1)
+            && destination.scope_id() == 7
+    }));
+    assert!(
+        burst.packets.len() + burst.packets_v6.len() <= MAX_BURST_PACKETS
+    );
+    // Without any shared LAN destination at all (and no v6 one here), nothing is sent:
+    // a public PC address sanitizes away and never becomes a destination.
+    let mut public = enrollment();
+    public.address = Some("2606:4700:4700::1111".parse().unwrap());
+    let mut relay = Relay::new();
+    let (_, bytes) = request(3, NOW + BURST_GAP_SECONDS);
+    let decision = relay.handle_at_with_v6(
+        &public,
+        &device(),
+        from(),
+        &bytes,
+        NOW + BURST_GAP_SECONDS,
+        (NOW + BURST_GAP_SECONDS) * 1_000,
+        &[],
+        &[],
+    );
+    assert_eq!(status(&decision), Some(Status::TargetNotOnLan));
+    assert_eq!(bursts(&decision), 0);
+}
+
+#[test]
+fn unicast_on_shared_lan_wakes_with_limited_broadcast_even_without_matching_subnet_broadcast() {
+    let mut enrolled = enrollment();
+    enrolled.broadcasts.clear();
+    let split_mask = [Interface {
+        ip: Ipv4Addr::new(192, 168, 1, 10),
+        prefix: 25,
+    }];
+    let mut relay = Relay::new();
+    let (_, bytes) = request(3, NOW);
+    let decision = relay.handle(&enrolled, &device(), from(), &bytes, NOW, &split_mask);
+    let Decision::Wake { reply, burst } = &decision else {
+        panic!("{decision:?}");
+    };
+    assert_eq!(reply.status, Status::PacketSent);
+    assert_eq!(burst.packets.len(), BURST_REPEATS * 2);
+    assert!(
+        burst
+            .packets
+            .iter()
+            .any(|(d, _)| *d == SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 30), WOL_PORT))
+    );
+    assert!(
+        burst
+            .packets
+            .iter()
+            .any(|(d, _)| *d == SocketAddrV4::new(Ipv4Addr::BROADCAST, WOL_PORT))
+    );
+
+    // A public interface must never match a private PC address even with a wide mask.
+    let public_iface = [Interface {
+        ip: Ipv4Addr::new(203, 0, 113, 20),
+        prefix: 1,
+    }];
+    let (_, bytes) = request(3, NOW + BURST_GAP_SECONDS);
+    let decision = relay.handle(
+        &enrolled,
+        &device(),
+        from(),
+        &bytes,
+        NOW + BURST_GAP_SECONDS,
+        &public_iface,
+    );
+    assert_eq!(status(&decision), Some(Status::TargetNotOnLan));
+    assert_eq!(bursts(&decision), 0);
+}
+
+#[test]
+fn probe_targets_and_destinations_scope_link_local_v6_per_matching_interface() {
+    let link_local: Ipv6Addr = "fe80::30".parse().unwrap();
+    let interfaces_v6 = [
+        Ipv6Interface {
+            ip: "fd00:1:2::20".parse().unwrap(),
+            prefix: 64,
+            scope_id: 12,
+        },
+        Ipv6Interface {
+            ip: "fe80::20".parse().unwrap(),
+            prefix: 64,
+            scope_id: 0,
+        },
+        Ipv6Interface {
+            ip: "fe80::21".parse().unwrap(),
+            prefix: 64,
+            scope_id: 7,
+        },
+        Ipv6Interface {
+            ip: "fe80::22".parse().unwrap(),
+            prefix: 64,
+            scope_id: 9,
+        },
+    ];
+
+    assert_eq!(
+        probe_targets(IpAddr::V6(link_local), 47989, &interfaces_v6),
+        vec![
+            SocketAddr::V6(SocketAddrV6::new(link_local, 47989, 0, 7)),
+            SocketAddr::V6(SocketAddrV6::new(link_local, 47989, 0, 9)),
+        ]
+    );
+    assert!(probe_targets(IpAddr::V6(link_local), 47989, &[]).is_empty());
+
+    let ula: Ipv6Addr = "fd00:1:2::30".parse().unwrap();
+    assert_eq!(
+        probe_targets(IpAddr::V6(ula), 47989, &interfaces_v6),
+        vec![SocketAddr::V6(SocketAddrV6::new(ula, 47989, 0, 12))]
+    );
+    assert_eq!(
+        probe_targets(IpAddr::V6(ula), 47989, &[]),
+        vec![SocketAddr::V6(SocketAddrV6::new(ula, 47989, 0, 0))]
+    );
+
+    let dests = lan_destinations_v6(Some(link_local), &interfaces_v6);
+    assert!(dests.contains(&SocketAddrV6::new(link_local, WOL_PORT, 0, 7)));
+    assert!(dests.contains(&SocketAddrV6::new(link_local, WOL_PORT, 0, 9)));
+    assert!(!dests.contains(&SocketAddrV6::new(link_local, WOL_PORT, 0, 0)));
 }

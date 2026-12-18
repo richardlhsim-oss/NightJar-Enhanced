@@ -309,4 +309,50 @@ public class HostStreamSettingsGatingTest {
             HostCapabilityCache.forget(app, uuid);
         }
     }
+
+    @Test
+    public void globalEmulatedControllerOffersExtendedModelsOnlyWhenAnySavedPcSupportsGamepadOverride() {
+        android.content.SharedPreferences main = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        String uuid = "gamepad-override-pc";
+        com.limelight.nvstream.http.ComputerDetails pc = new com.limelight.nvstream.http.ComputerDetails();
+        pc.uuid = uuid;
+        pc.name = "Rubylight PC";
+        com.limelight.computers.ComputerDatabaseManager db = new com.limelight.computers.ComputerDatabaseManager(app);
+        try {
+            // Without any saved PC supporting GAMEPAD_OVERRIDE, only the 5 base choices are listed.
+            try (ActivityController<StreamSettings> controller = openStreamSettings()) {
+                StreamSettings screen = controller.get();
+                SettingsStructureTest.settle(screen);
+                StreamSettings.SettingsFragment ctrl = SettingsStructureTest.open(screen, StreamSettings.CONTROLLER_SECTION);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertFalse(screen.anyGamepadOverridePc);
+                android.preference.ListPreference pref = (android.preference.ListPreference)
+                        ctrl.getPreferenceScreen().findPreference(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING);
+                assertNotNull(pref);
+                assertEquals(5, pref.getEntryValues().length);
+            }
+
+            // Once a saved PC advertises GamepadOverrideVersion=1, all 11 choices are offered.
+            assertTrue(db.updateComputer(pc));
+            HostCapabilities caps = TestHosts.caps(TestHosts.serverInfo("rubylight-serverinfo.xml")
+                    .replace("</root>", "<GamepadOverrideVersion>1</GamepadOverrideVersion></root>"));
+            HostCapabilityCache.save(app, uuid, caps);
+            try (ActivityController<StreamSettings> controller = openStreamSettings()) {
+                StreamSettings screen = controller.get();
+                SettingsStructureTest.settle(screen);
+                StreamSettings.SettingsFragment ctrl = SettingsStructureTest.open(screen, StreamSettings.CONTROLLER_SECTION);
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+                assertTrue(screen.anyGamepadOverridePc);
+                android.preference.ListPreference pref = (android.preference.ListPreference)
+                        ctrl.getPreferenceScreen().findPreference(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING);
+                assertNotNull(pref);
+                assertEquals(EmulatedControllerPolicy.ALL_VALUES.length, pref.getEntryValues().length);
+            }
+        } finally {
+            main.edit().clear().commit();
+            HostCapabilityCache.forget(app, uuid);
+            db.deleteComputer(pc);
+            db.close();
+        }
+    }
 }

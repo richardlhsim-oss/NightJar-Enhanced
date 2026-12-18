@@ -179,6 +179,7 @@ impl Handshake {
                 audio_encryption_enabled: false,
                 host_control_messages: Vec::new(),
                 host_roaming: false,
+                host_direct_input: false,
                 host_pen_barrel_roll: false,
                 ps_speaker_pcm: false,
                 microphone: mic,
@@ -187,6 +188,7 @@ impl Handshake {
                 audio_packet_duration_ms: 5,
                 audio_codec: 0,
                 audio_unchunked: false,
+                audio_quality_confirmed: None,
                 pyrowave_records_enabled: false,
                 audio_port: 0,
                 video_port: 0,
@@ -201,6 +203,13 @@ impl Handshake {
                 hdr_format: 0,
                 dolby_vision_full_range: false,
                 fec_summaries: false,
+                capture_timing: false,
+                fec_gf16: false,
+                wifi_keepawake_ms: 0,
+                audio_pcm_format: None,
+                audio_redundancy: false,
+                cipher_choice: 0,
+                audio_aead: false,
             },
         })
     }
@@ -350,8 +359,13 @@ impl Handshake {
                 .fec_summaries
                 .then(|| self.out.config.video_fec.summary_percentage()),
             max_video_packet: describe.max_video_packet,
+            capture_timing: self.out.capture_timing,
             host_control_messages: &describe.control_messages,
             host_feature_flags: describe.sunshine_feature_flags,
+            fec_gf16_offered: describe.fec_gf16,
+            wifi_keepawake_offered: describe.wifi_keepawake,
+            hires_pcm_offered: describe.hires_pcm,
+            cipher_mask_offered: describe.cipher_mask,
         });
         self.out.ps_speaker_pcm = sdp.ps_speaker_pcm;
         self.out.mic_single_pkcs7 = sdp.mic_single_pkcs7;
@@ -364,6 +378,12 @@ impl Handshake {
         self.out.hdr_format = sdp.hdr_format;
         self.out.dolby_vision_full_range = sdp.dolby_vision_full_range;
         self.out.config.color_range = sdp.color_range;
+        self.out.fec_gf16 = sdp.fec_gf16;
+        self.out.wifi_keepawake_ms = sdp.wifi_keepawake_ms;
+        self.out.audio_pcm_format = sdp.audio_pcm_format;
+        self.out.audio_redundancy = sdp.audio_redundancy;
+        self.out.cipher_choice = sdp.cipher_choice;
+        self.out.audio_aead = sdp.audio_aead;
         self.out.sdp = sdp.text.clone();
         sdp.text
     }
@@ -539,6 +559,14 @@ impl Handshake {
                     self.out.audio_codec = super::dolby_ss::confirm(accept, response)?;
                     self.out.audio_unchunked = self.out.audio_codec != 0;
                 }
+                if self.out.audio_codec
+                    & (rubylight_protocol::audio_ext::CODEC_AC3
+                        | rubylight_protocol::audio_ext::CODEC_EAC3)
+                    != 0
+                {
+                    self.out.audio_quality_confirmed =
+                        super::dolby_ss::confirm_audio_quality(response);
+                }
                 Stage::Play
             }
             Stage::Play => {
@@ -610,6 +638,7 @@ impl Handshake {
         self.out.encryption_enabled = 0;
         self.out.host_control_messages = info.control_messages.clone();
         self.out.host_roaming = info.roaming;
+        self.out.host_direct_input = info.direct_input;
         self.out.host_pen_barrel_roll = info.pen_barrel_roll;
         // V+'s VideoFecControlSupported: a Sunshine host that offers fecControlVersion 1, off
         // PyroWave (which keeps its own FEC). A host that takes Rubylight's FEC reports keeps them.
@@ -619,6 +648,14 @@ impl Handshake {
             && !info
                 .control_messages
                 .contains(&rubylight_protocol::fec_report::FEC_REPORT_MESSAGE_TYPE);
+        // Capture-timing appends 8 bytes to each frame header and uses 0x5510/0x5511 probes (or
+        // Rubylight's 0x5537). Never collide with 0x5510 FecSummary when 0x5537 is unavailable.
+        self.out.capture_timing = self.quad()[3] < 0
+            && info.capture_timing
+            && (!self.out.fec_summaries
+                || info
+                    .control_messages
+                    .contains(&rubylight_protocol::control::CLOCK_SYNC_MESSAGE_TYPE));
         // A host takes a microphone only encrypted.
         if config.microphone {
             match info.microphone {

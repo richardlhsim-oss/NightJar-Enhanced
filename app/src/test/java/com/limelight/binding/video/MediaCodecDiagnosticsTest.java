@@ -70,12 +70,12 @@ public class MediaCodecDiagnosticsTest {
             writer.flush();
             try {
                 try (RandomAccessFile file = new RandomAccessFile(capture, "rw")) {
-                    file.setLength(8 * 1024 * 1024);
+                    file.setLength(MediaCodecTelemetry.MAX_LATENCY_CSV_BYTES);
                 }
                 // The renderer counts what it writes rather than asking the file system.
-                ReflectionHelpers.setField(renderer, "latencyCsvBytes", 8L * 1024 * 1024);
+                ReflectionHelpers.setField(renderer, "latencyCsvBytes", MediaCodecTelemetry.MAX_LATENCY_CSV_BYTES);
                 ReflectionHelpers.callInstanceMethod(renderer, "flushLatencyCsv");
-                assertEquals(8 * 1024 * 1024, capture.length());
+                assertEquals(MediaCodecTelemetry.MAX_LATENCY_CSV_BYTES, capture.length());
 
                 FrameLatencyStats stats = ReflectionHelpers.getField(renderer, "frameLatencyStats");
                 stats.onDecoderInput(1, 123, 1000000, 1500000, 2000000, (char) 0);
@@ -287,5 +287,37 @@ public class MediaCodecDiagnosticsTest {
                 MediaCodecOverlayReport.formatAudioDiagnosticsLine(
                         com.limelight.nvstream.jni.MoonBridge.AUDIO_CODEC_EAC3, 640, 6, 48_000, 0));
         assertEquals(null, MediaCodecOverlayReport.formatAudioDiagnosticsLine(0, 0, 0, 0, 0));
+    }
+
+    @Test
+    public void liveLatencyCsvCachesDebugSwitchAcrossTicksWhileKeepingOverlayToggleLive() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.enablePerfOverlay = false;
+            MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
+                    null, 0, false, false, "", null);
+            try {
+                org.robolectric.shadows.ShadowSystemProperties.override("debug.nightjar.latency_csv", "0");
+                assertFalse(renderer.telemetry.liveLatencyCsvEnabled());
+
+                // Changing the system property mid-stream must not take effect at 1 Hz once cached.
+                org.robolectric.shadows.ShadowSystemProperties.override("debug.nightjar.latency_csv", "1");
+                assertFalse(renderer.telemetry.liveLatencyCsvEnabled());
+
+                // Toggling the user overlay preference mid-stream still takes effect immediately.
+                prefs.enablePerfOverlay = true;
+                assertTrue(renderer.telemetry.liveLatencyCsvEnabled());
+                prefs.enablePerfOverlay = false;
+                assertFalse(renderer.telemetry.liveLatencyCsvEnabled());
+
+                // A new stream start re-reads debug.nightjar.latency_csv once.
+                renderer.telemetry.startLatencyThread();
+                assertTrue(renderer.telemetry.liveLatencyCsvEnabled());
+            } finally {
+                renderer.telemetry.stopLatencyThread();
+                org.robolectric.shadows.ShadowSystemProperties.reset();
+            }
+        }
     }
 }

@@ -82,7 +82,9 @@ final class StreamSettingsRowBindings {
             activity.anyJumboPc = anyJumboPc(pcs);
             activity.anyRtxHdrPc = anyEnhancementPc(pcs, com.limelight.nvstream.http.HostCapabilities.RTX_HDR);
             activity.anyRtxVideoPc = anyEnhancementPc(pcs, com.limelight.nvstream.http.HostCapabilities.RTX_VIDEO);
-            if (showKnownPcRows(fragment)) {
+            activity.anyGamepadOverridePc = anyGamepadOverridePc(pcs);
+            boolean rowsChanged = showKnownPcRows(fragment);
+            if (rowsChanged) {
                 fragment.placeRows();
                 // Results already on screen were found without the rows' new state.
                 if (!activity.searchQuery.isEmpty()) fragment.filterPreferences();
@@ -108,6 +110,7 @@ final class StreamSettingsRowBindings {
         // RTX HDR / RTX Video only where a saved PC advertises them.
         fragment.setShown(PreferenceConfiguration.RTX_HDR_PREF_STRING, activity.anyRtxHdrPc);
         fragment.setShown(PreferenceConfiguration.RTX_VIDEO_PREF_STRING, activity.anyRtxVideoPc);
+        updateEmulatedControllerEntries(fragment, activity.anyGamepadOverridePc);
         return testsHidden != fragment.hidden.contains(StreamSettings.NETWORK_TESTS_KEY)
                 || paceHidden != fragment.hidden.contains(StreamSettings.PACE_CALIBRATION_KEY)
                 || jumboHidden != fragment.hidden.contains(PreferenceConfiguration.JUMBO_FRAMES_PREF_STRING)
@@ -129,6 +132,45 @@ final class StreamSettingsRowBindings {
             if (pc.caps != null && pc.caps.offersEnhancement(bit)) return true;
         }
         return false;
+    }
+
+    /** Whether any saved PC advertises per-game emulated controller overrides. */
+    private static boolean anyGamepadOverridePc(List<com.limelight.nvstream.http.ComputerDetails> pcs) {
+        for (com.limelight.nvstream.http.ComputerDetails pc : pcs) {
+            if (pc.caps != null && pc.caps.has(com.limelight.nvstream.http.HostCapabilities.Feature.GAMEPAD_OVERRIDE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Offers the 5 base choices on every host and adds extended models when a saved PC supports them or one is already chosen. */
+    static void updateEmulatedControllerEntries(StreamSettingsFragment fragment, boolean supportsGamepadOverride) {
+        Preference pref = fragment.findPreference(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING);
+        if (!(pref instanceof ListPreference)) return;
+        Context context = fragment.getActivity();
+        if (context == null) return;
+        ListPreference list = (ListPreference) pref;
+        SharedPreferences prefs = fragment.getPreferenceManager() == null
+                ? null : fragment.getPreferenceManager().getSharedPreferences();
+        String current = prefs != null
+                ? prefs.getString(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING,
+                        PreferenceConfiguration.DEFAULT_EMULATED_CONTROLLER)
+                : list.getValue();
+        List<String> offered = EmulatedControllerPolicy.offeredValues(supportsGamepadOverride, current);
+        CharSequence[] entries = new CharSequence[offered.size()];
+        CharSequence[] values = new CharSequence[offered.size()];
+        for (int i = 0; i < offered.size(); i++) {
+            String value = offered.get(i);
+            values[i] = value;
+            entries[i] = context.getString(EmulatedControllerPolicy.labelRes(value));
+        }
+        list.setEntries(entries);
+        list.setEntryValues(values);
+        CharSequence entry = list.getEntry();
+        if (entry != null) {
+            list.setSummary(entry);
+        }
     }
 
     /**
@@ -301,6 +343,9 @@ final class StreamSettingsRowBindings {
             return true;
         });
         fragment.findPreference("checkbox_phone_performance_hints").setEnabled(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            fragment.removeSetting("list_decoder_cpu_warmup");
+        }
         // The same check as the driver screen: custom drivers load on arm64 Adreno and Mali devices.
         if (!activity.supportsGpuDrivers()) {
             fragment.removeSetting("gpu_driver");
@@ -447,6 +492,13 @@ final class StreamSettingsRowBindings {
             com.limelight.pin.PinLockSettingsActivity.open(fragment.getActivity());
             return true;
         });
+        Preference backupAndSync = fragment.findPreference("backup_and_sync");
+        if (backupAndSync != null) {
+            backupAndSync.setOnPreferenceClickListener(preference -> {
+                com.limelight.backup.BackupSyncActivity.open(fragment.getActivity());
+                return true;
+            });
+        }
         fragment.findPreference("help").setOnPreferenceClickListener(preference -> {
             HelpLauncher.showHelp(fragment.getActivity());
             return true;
@@ -475,6 +527,20 @@ final class StreamSettingsRowBindings {
             fragment.startActivity(new Intent(fragment.getActivity(), com.limelight.LatencyBenchmarkActivity.class));
             return true;
         });
+        Preference hdrCalibration = fragment.findPreference(StreamSettings.HDR_CALIBRATION_KEY);
+        if (hdrCalibration != null) {
+            hdrCalibration.setOnPreferenceClickListener(preference -> {
+                fragment.startActivity(new Intent(fragment.getActivity(), com.limelight.HdrCalibrationActivity.class));
+                return true;
+            });
+        }
+        Preference colorLut = fragment.findPreference(StreamSettings.COLOR_LUT_KEY);
+        if (colorLut != null) {
+            colorLut.setOnPreferenceClickListener(preference -> {
+                fragment.startActivity(new Intent(fragment.getActivity(), ColorLutSettings.class));
+                return true;
+            });
+        }
         // Set before the search descriptions are read: the tests' names find the row.
         Preference networkTests = fragment.findPreference(StreamSettings.NETWORK_TESTS_KEY);
         networkTests.setSummary(networkTestsSummary(activity));
@@ -586,6 +652,28 @@ final class StreamSettingsRowBindings {
             fragment.startActivity(new Intent(fragment.getActivity(), ControllerTestActivity.class));
             return true;
         });
+        Preference stickCal = fragment.findPreference("controller_stick_calibration");
+        if (stickCal != null) {
+            stickCal.setOnPreferenceClickListener(preference -> {
+                fragment.startActivity(new Intent(fragment.getActivity(), StickCalibrationActivity.class));
+                return true;
+            });
+        }
+        Preference hudCustomize = fragment.findPreference("performance_overlay_customize");
+        if (hudCustomize != null) {
+            hudCustomize.setOnPreferenceClickListener(preference -> {
+                SharedPreferences prefs = fragment.getPreferenceManager().getSharedPreferences();
+                com.limelight.binding.video.PerformanceHudConfig current =
+                        com.limelight.binding.video.PerformanceHudConfig.load(prefs);
+                UiHelper.showDialog(fragment.getActivity(),
+                        com.limelight.ui.PerformanceHudDialog.create(fragment.getActivity(), current, updated -> {
+                            SharedPreferences.Editor editor = prefs.edit();
+                            updated.save(editor);
+                            editor.apply();
+                        }));
+                return true;
+            });
+        }
         fragment.findPreference("gyro_mapping_profiles").setOnPreferenceClickListener(preference -> {
             GyroProfileEditor.open(fragment.getActivity());
             return true;
@@ -609,10 +697,11 @@ final class StreamSettingsRowBindings {
 
     private static void pruneUnsupportedHardwareRows(StreamSettingsFragment fragment, PreferenceScreen screen,
             StreamSettings activity) {
-        // A TV does not turn.
+        // A TV does not turn and has no handheld vibration motor.
         if (activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
             fragment.removeSetting(StreamOrientation.PREF);
             fragment.removeSetting(PicturePosition.PREF);
+            fragment.removeSetting(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING);
         }
 
         // Mobile data rows only where there is mobile data, unless a value set earlier still acts (roaming's
@@ -690,13 +779,15 @@ final class StreamSettingsRowBindings {
         }
 
         // Remove the vibration options if the device can't vibrate
-        if (!((Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE)).hasVibrator()) {
+        Vibrator vibrator = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+        if (vibrator == null || !vibrator.hasVibrator()) {
             fragment.removeSetting("checkbox_vibrate_fallback");
             fragment.removeSetting("seekbar_vibrate_fallback_strength");
+            fragment.removeSetting(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING);
             // The entire OSC category may have already been removed by the touchscreen check above
             fragment.removeSetting("checkbox_vibrate_osc");
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                !((Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE)).hasAmplitudeControl()) {
+                !vibrator.hasAmplitudeControl()) {
             // Remove the vibration strength selector of the device doesn't have amplitude control
             fragment.removeSetting("seekbar_vibrate_fallback_strength");
         }

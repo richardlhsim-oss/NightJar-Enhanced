@@ -201,7 +201,11 @@ pub const fn decoder_carries_hdr_metadata(vulkan_presents: bool) -> bool {
     !vulkan_presents
 }
 
-/// Whether an output format's 25-byte `hdr-static-info` matches `expected` within +-1 per u16 field.
+/// Whether an output format's 25-byte `hdr-static-info` matches `expected` within +-1 per u16
+/// field. Optional CTA-861.3 fields that in-band SEI or vendor decoders may zero
+/// (`min_display_luminance` at bytes 19..21, `maxCLL` at 21..23, `maxFALL` at 23..25, e.g.
+/// Shield `OMX.Nvidia.h265.decode`, nightjar#7) are accepted when carried as `0` as long as the
+/// primaries, white point, and `max_display_luminance` (bytes 1..19) match within +-1.
 pub fn carries_hdr_static_info(carried: &[u8], expected: &[u8]) -> bool {
     if expected.len() != 25 || carried.len() < expected.len() {
         return false;
@@ -212,7 +216,8 @@ pub fn carries_hdr_static_info(carried: &[u8], expected: &[u8]) -> bool {
     for i in (1..expected.len()).step_by(2) {
         let got = i32::from(u16::from_le_bytes([carried[i], carried[i + 1]]));
         let want = i32::from(u16::from_le_bytes([expected[i], expected[i + 1]]));
-        if (got - want).abs() > 1 {
+        let optional_zero_ok = i >= 19 && got == 0;
+        if !optional_zero_ok && (got - want).abs() > 1 {
             return false;
         }
     }

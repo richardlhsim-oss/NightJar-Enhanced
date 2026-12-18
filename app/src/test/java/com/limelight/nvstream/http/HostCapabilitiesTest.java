@@ -791,6 +791,63 @@ public class HostCapabilitiesTest {
     }
 
     @Test
+    public void hdrCalibrationVersionRoundTripsAndIsCapabilityGated() {
+        HostCapabilities offered = caps("<RustHostVersion>7.4.0</RustHostVersion><HdrCalibrationVersion>1</HdrCalibrationVersion>");
+        assertTrue(offered.has(HDR_CALIBRATION));
+        assertTrue(HostCapabilities.fromJson(offered.toJson()).has(HDR_CALIBRATION));
+
+        for (String version : new String[] {"", "<HdrCalibrationVersion>0</HdrCalibrationVersion>",
+                "<HdrCalibrationVersion>bad</HdrCalibrationVersion>"}) {
+            assertNever(caps("<RustHostVersion>7.3.0</RustHostVersion>" + version), HDR_CALIBRATION);
+        }
+        for (String fixture : new String[] {"sunshine-serverinfo.xml", "apollo-serverinfo.xml", "gamestream-serverinfo.xml"}) {
+            assertNever(TestHosts.fixture(fixture), HDR_CALIBRATION);
+        }
+    }
+
+    @Test
+    public void gamepadOverrideVersionRoundTripsAndIsCapabilityGated() {
+        HostCapabilities offered = caps("<RustHostVersion>7.4.0</RustHostVersion><GamepadOverrideVersion>1</GamepadOverrideVersion>");
+        assertTrue(offered.has(GAMEPAD_OVERRIDE));
+        assertTrue(HostCapabilities.fromJson(offered.toJson()).has(GAMEPAD_OVERRIDE));
+        assertTrue(caps("<RustHostVersion>7.4.0</RustHostVersion><GamepadOverrideVersion>2</GamepadOverrideVersion>")
+                .has(GAMEPAD_OVERRIDE));
+
+        for (String version : new String[] {"", "<GamepadOverrideVersion>0</GamepadOverrideVersion>",
+                "<GamepadOverrideVersion>-1</GamepadOverrideVersion>",
+                "<GamepadOverrideVersion>bad</GamepadOverrideVersion>",
+                "<GamepadOverrideVersion>65536</GamepadOverrideVersion>"}) {
+            assertNever(caps("<RustHostVersion>7.3.0</RustHostVersion>" + version), GAMEPAD_OVERRIDE);
+        }
+        for (String fixture : new String[] {"sunshine-serverinfo.xml", "apollo-serverinfo.xml", "gamestream-serverinfo.xml"}) {
+            assertNever(TestHosts.fixture(fixture), GAMEPAD_OVERRIDE);
+        }
+        assertUnknown(caps("<appversion>7.1.431.0</appversion>"), GAMEPAD_OVERRIDE);
+        assertUnknown(HostCapabilities.UNKNOWN, GAMEPAD_OVERRIDE);
+    }
+
+    @Test
+    public void wifiKeepAwakeVersionRoundTripsAndIsCapabilityGated() {
+        HostCapabilities offered = caps("<RustHostVersion>7.9.5</RustHostVersion><WifiKeepAwakeVersion>1</WifiKeepAwakeVersion>");
+        assertTrue(offered.has(WIFI_KEEP_AWAKE));
+        assertTrue(HostCapabilities.fromJson(offered.toJson()).has(WIFI_KEEP_AWAKE));
+        assertTrue(caps("<RustHostVersion>7.9.5</RustHostVersion><WifiKeepAwakeVersion>2</WifiKeepAwakeVersion>")
+                .has(WIFI_KEEP_AWAKE));
+
+        for (String version : new String[] {"", "<WifiKeepAwakeVersion>0</WifiKeepAwakeVersion>",
+                "<WifiKeepAwakeVersion>-1</WifiKeepAwakeVersion>",
+                "<WifiKeepAwakeVersion>bad</WifiKeepAwakeVersion>",
+                "<WifiKeepAwakeVersion>65536</WifiKeepAwakeVersion>"}) {
+            assertNever(caps("<RustHostVersion>7.9.4</RustHostVersion>" + version), WIFI_KEEP_AWAKE);
+        }
+        for (String fixture : new String[] {"sunshine-serverinfo.xml", "apollo-serverinfo.xml", "gamestream-serverinfo.xml"}) {
+            assertNever(TestHosts.fixture(fixture), WIFI_KEEP_AWAKE);
+        }
+        assertUnknown(caps("<appversion>7.1.431.0</appversion>"), WIFI_KEEP_AWAKE);
+        assertUnknown(HostCapabilities.UNKNOWN, WIFI_KEEP_AWAKE);
+    }
+
+    @Test
     public void reasonsFitSixtyCharactersInEveryLanguage() {
         for (Locale locale : new Locale[] {Locale.ENGLISH, Locale.GERMAN}) {
             Configuration configuration = new Configuration(RuntimeEnvironment.getApplication().getResources().getConfiguration());

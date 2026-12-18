@@ -109,6 +109,14 @@ impl Evidence {
             nvidia_enhancements: 0,
             internet_play_version: -1,
             away_wake_relay_version: -1,
+            fec_gf16_version: -1,
+            audio_hires_pcm_version: -1,
+            pairing_pake_version: -1,
+            session_ciphers: -1,
+            ltr_ack_version: -1,
+            hdr_calibration_version: -1,
+            gamepad_override_version: -1,
+            wifi_keepawake_version: -1,
             ..Default::default()
         };
         let (mut encoder, mut initial_encoder) = (false, false);
@@ -188,6 +196,30 @@ impl Evidence {
                 }
                 rubylight_protocol::video_packet::SERVERINFO_FIELD => {
                     e.max_video_packet = video_packet_offer(&text)
+                }
+                rubylight_protocol::fec_gf16::SERVERINFO_FIELD => {
+                    e.fec_gf16_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::audio_ext::HIRES_PCM_SERVERINFO_FIELD => {
+                    e.audio_hires_pcm_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::session_cipher::PAKE_SERVERINFO_FIELD => {
+                    e.pairing_pake_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::session_cipher::SERVERINFO_FIELD => {
+                    e.session_ciphers = unsigned(&text, 0xFF) as i32
+                }
+                rubylight_protocol::session_cipher::LTR_ACK_SERVERINFO_FIELD => {
+                    e.ltr_ack_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::hdr_calibration::SERVERINFO_FIELD => {
+                    e.hdr_calibration_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::gamepad_override::GAMEPAD_OVERRIDE_SERVERINFO_FIELD => {
+                    e.gamepad_override_version = unsigned(&text, 0xFFFF) as i32
+                }
+                rubylight_protocol::wifi_keepawake::SERVERINFO_FIELD => {
+                    e.wifi_keepawake_version = unsigned(&text, 0xFFFF) as i32
                 }
                 "NativeApiVersion" => e.native_api_version = unsigned(&text, 0xFFFF) as i32,
                 "PowerActionVersion" => e.power_action_version = unsigned(&text, 0xFFFF) as i32,

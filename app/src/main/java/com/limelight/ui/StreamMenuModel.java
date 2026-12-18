@@ -129,10 +129,17 @@ public final class StreamMenuModel {
 
     /** The built-ins not already saved under a name of their own, given each saved shortcut's keys. */
     public static List<BuiltIn> builtIns(List<String[]> saved) throws Refused {
+        return builtIns(saved, null);
+    }
+
+    /** Platform-aware {@link #builtIns(List)} using the host's {@code <HostPlatform>} token. */
+    public static List<BuiltIn> builtIns(List<String[]> saved, String hostPlatform) throws Refused {
         try {
             JSONArray keys = new JSONArray();
             for (String[] chord : saved) keys.put(array(chord));
-            JSONArray answer = (JSONArray) ask(op("built_ins").put("saved", keys));
+            JSONObject req = op("built_ins").put("saved", keys);
+            if (hostPlatform != null && !hostPlatform.isEmpty()) req.put("host_platform", hostPlatform);
+            JSONArray answer = (JSONArray) ask(req);
             List<BuiltIn> builtIns = new ArrayList<>();
             for (int i = 0; i < answer.length(); i++) {
                 JSONObject item = answer.getJSONObject(i);
@@ -158,8 +165,15 @@ public final class StreamMenuModel {
     }
 
     public static List<Key> picker() throws Refused {
+        return picker(null);
+    }
+
+    /** Platform-aware {@link #picker()} using the host's {@code <HostPlatform>} token. */
+    public static List<Key> picker(String hostPlatform) throws Refused {
         try {
-            JSONArray answer = (JSONArray) ask(op("picker"));
+            JSONObject req = op("picker");
+            if (hostPlatform != null && !hostPlatform.isEmpty()) req.put("host_platform", hostPlatform);
+            JSONArray answer = (JSONArray) ask(req);
             List<Key> keys = new ArrayList<>();
             for (int i = 0; i < answer.length(); i++) {
                 JSONObject item = answer.getJSONObject(i);
@@ -182,8 +196,15 @@ public final class StreamMenuModel {
 
     /** A chord's text: {@code Ctrl + Shift + Esc}. */
     public static String chordLabel(String[] keys) throws Refused {
+        return chordLabel(keys, null);
+    }
+
+    /** Platform-aware {@link #chordLabel(String[])} using the host's {@code <HostPlatform>} token. */
+    public static String chordLabel(String[] keys, String hostPlatform) throws Refused {
         try {
-            return (String) ask(op("chord_label").put("keys", array(keys)));
+            JSONObject req = op("chord_label").put("keys", array(keys));
+            if (hostPlatform != null && !hostPlatform.isEmpty()) req.put("host_platform", hostPlatform);
+            return (String) ask(req);
         } catch (JSONException | ClassCastException e) {
             throw new Refused("invalid", "unreadable label: " + e.getMessage());
         }

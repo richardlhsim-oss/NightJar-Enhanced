@@ -12,6 +12,7 @@ use nightjar_core::http::{
 };
 use nightjar_core::sdp::AudioConfiguration;
 use rubylight_protocol::fec_report::FecChoice;
+use rubylight_protocol::hdr_calibration::HdrCalibrationVolume;
 use serde_json::{Value, json};
 
 use crate::http::{CLIENTS, caps_from_arg, error_json, invalid_client, new_jstring, ok_json};
@@ -63,6 +64,14 @@ fn parse_launch_request(v: &Value) -> Result<LaunchRequest, Error> {
             max_full_frame_nits: d["max_full_frame_nits"].as_f64().unwrap_or(0.0) as f32,
             estimated_from_ratio: d["estimated_from_ratio"].as_bool().unwrap_or(false),
         });
+    let hdr_calibration = v["hdr_calibration"].as_object().map(|c| {
+        HdrCalibrationVolume {
+            min_millinits: c["min_millinits"].as_u64().unwrap_or(5).min(u16::MAX as u64) as u16,
+            peak_nits: c["peak_nits"].as_u64().unwrap_or(1000).min(u16::MAX as u64) as u16,
+            max_fall_nits: c["max_fall_nits"].as_u64().unwrap_or(400).min(u16::MAX as u64) as u16,
+        }
+        .normalized()
+    });
     Ok(LaunchRequest {
         app_id: v["app_id"].as_i64().unwrap_or(0) as i32,
         app_uuid: v["app_uuid"].as_str().unwrap_or_default().to_owned(),
@@ -100,9 +109,11 @@ fn parse_launch_request(v: &Value) -> Result<LaunchRequest, Error> {
         launch_curtain: v["launch_curtain"].as_bool().unwrap_or(false),
         party_audio: v["party_audio"].as_bool().unwrap_or(false),
         display_luminance,
+        hdr_calibration,
         rtx_hdr: v["rtx_hdr"].as_bool(),
         rtx_video: v["rtx_video"].as_bool(),
         hdr_static_only: v["hdr_static_only"].as_bool().unwrap_or(false),
+        gamepad: v["gamepad"].as_str().map(str::to_owned),
     })
 }
 
@@ -273,5 +284,11 @@ mod tests {
         assert!(!parse_launch_request(&older).unwrap().party_audio);
         let party = json!({"ri_key_hex": key, "party_audio": true});
         assert!(parse_launch_request(&party).unwrap().party_audio);
+        assert_eq!(parse_launch_request(&older).unwrap().gamepad, None);
+        let gamepad = json!({"ri_key_hex": key, "gamepad": "vhf_steam"});
+        assert_eq!(
+            parse_launch_request(&gamepad).unwrap().gamepad.as_deref(),
+            Some("vhf_steam")
+        );
     }
 }

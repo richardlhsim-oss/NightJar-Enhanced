@@ -43,9 +43,9 @@ const DESCRIBE: &str = "v=0\r\no=android 0 14 IN IPv4 0.0.0.0\r\ns=NVIDIA Stream
     a=x-rl-roaming:1\r\na=x-rl-mic:48014\r\n\
     sprop-parameter-sets=AAAAAU\r\na=rtpmap:98 AV1/90000\r\n\
     a=rtpmap:99 PYROWAVE/90000\r\na=x-ss-pyrowave.bitstream:186f0393\r\n\
-    a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014523\r\n\
-    a=fmtp:97 surround-params=85301456723\r\na=fmtp:97 surround-params=21101\r\n\
-    a=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001456723\r\n\
+    a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014235\r\n\
+    a=fmtp:97 surround-params=85301623457\r\na=fmtp:97 surround-params=21101\r\n\
+    a=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001672345\r\n\
     a=x-nv-video[0].refPicInvalidation:1\r\n\
     m=audio 48012 RTP/AVP 96\r\na=rtpmap:96 opus/48000/1\r\na=fmtp:96 minptime=10;useinbandfec=1\r\n";
 

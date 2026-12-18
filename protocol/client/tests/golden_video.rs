@@ -37,6 +37,7 @@ impl Session {
                 early_chunks: false,
                 colorspace: 1,
                 encryption_key: None,
+                capture_timing: false,
             },
             host: VideoHost::new(1024, 20),
             rng: Rng::new(seed),

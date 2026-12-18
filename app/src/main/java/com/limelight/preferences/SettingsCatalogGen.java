@@ -30,6 +30,18 @@ public class SettingsCatalogGen {
     static final String MIC_AUTO_GAIN_PREF_STRING = "checkbox_mic_auto_gain";
     static final String MIC_GAIN_PREF_STRING = "seekbar_mic_gain";
     public static final String MIC_BUTTON_PREF_STRING = "checkbox_mic_button";
+    public static final String MIC_INPUT_DEVICE_PREF_STRING = "list_mic_input_device";
+    public static final String MIC_ALLOW_BLUETOOTH_PREF_STRING = "checkbox_mic_allow_bluetooth";
+    public static final String AUDIO_HAPTICS_PREF_STRING = "checkbox_audio_haptics";
+    public static final String AUDIO_HAPTICS_SCENE_PREF_STRING = "list_audio_haptics_scene";
+    public static final String AUDIO_HAPTICS_TARGET_PREF_STRING = "list_audio_haptics_target";
+    public static final String STEAM_HAPTICS_TARGET_PREF_STRING = "list_steam_haptics_target";
+    public static final String DEFAULT_STEAM_HAPTICS_TARGET = "controller";
+    public static final String EMULATED_CONTROLLER_PREF_STRING = "list_emulated_controller";
+    public static final String DEFAULT_EMULATED_CONTROLLER = "auto";
+    public static final String AUDIO_HAPTICS_INTENSITY_PREF_STRING = "seekbar_audio_haptics_intensity";
+    public static final String AUDIO_HAPTICS_NOISE_GATE_PREF_STRING = "seekbar_audio_haptics_noise_gate";
+    public static final String WAVEFORM_RUMBLE_FALLBACK_PREF_STRING = "checkbox_waveform_rumble_fallback";
     public static final String FLOATING_MENU_BUTTON_PREF_STRING = "checkbox_floating_menu_button";
     static final String RETIRED_OSC_STYLE_PREF_STRING = "list_osc_style";
     public static final String OSC_STICK_MODE_PREF_STRING = "list_osc_stick_mode";
@@ -53,6 +65,11 @@ public class SettingsCatalogGen {
     static final String SEND_CONTROLLERS_PREF_STRING = "checkbox_send_controllers";
     static final String AUDIO_CONFIG_PREF_STRING = "list_audio_config";
     static final String AUDIO_CONFIG_714 = "714";
+    static final String AUDIO_OUTPUT_DEVICE_PREF_STRING = "audio_output_device";
+    static final String STYLUS_BUTTON_PRIMARY_PREF_STRING = "stylus_button_primary";
+    static final String STYLUS_BUTTON_SECONDARY_PREF_STRING = "stylus_button_secondary";
+    static final String STYLUS_BUTTON_TERTIARY_PREF_STRING = "stylus_button_tertiary";
+    static final String STYLUS_BUTTON_TAIL_PREF_STRING = "stylus_button_tail";
     static final String USB_DRIVER_PREF_SRING = "checkbox_usb_driver";
     static final String USB_DUALSENSE_PREF_STRING = "checkbox_usb_dualsense";
     static final String USB_SWITCH_PRO_PREF_STRING = "checkbox_usb_switch_pro";
@@ -66,17 +83,21 @@ public class SettingsCatalogGen {
     public static final String OSC_STEAM_CONTROLS_PREF_STRING = "checkbox_osc_steam_controls";
     static final String LEGACY_DISABLE_FRAME_DROP_PREF_STRING = "checkbox_disable_frame_drop";
     static final String ENABLE_HDR_PREF_STRING = "checkbox_enable_hdr";
+    static final String HDR_MAX_BRIGHTNESS_PREF_STRING = "checkbox_hdr_max_brightness";
     static final String THERMAL_PROTECTION_PREF_STRING = "checkbox_thermal_protection";
     static final String ENABLE_SDR10_PREF_STRING = "checkbox_enable_sdr_10bit";
     static final String ENABLE_PIP_PREF_STRING = "checkbox_enable_pip";
     static final String AUTO_RECONNECT_PREF_STRING = "checkbox_auto_reconnect";
+    public static final String AUTO_QUICK_SUSPEND_PREF_STRING = "checkbox_auto_quick_suspend";
     static final String NETWORK_GRACE_PREF_STRING = "list_network_grace";
     static final String FEC_CHOICE_PREF_STRING = "list_fec_choice";
     static final String RETIRED_LINK_PROBE_PREF_STRING = "checkbox_link_probe";
     static final String QUICK_RESUME_PREF_STRING = "checkbox_quick_resume";
+    public static final String UI_SOUNDS_PREF_STRING = "checkbox_ui_sounds";
     static final String ENABLE_PERF_OVERLAY_STRING = "checkbox_enable_perf_overlay";
     static final String BIND_ALL_USB_STRING = "checkbox_usb_bind_all";
     static final String MOUSE_EMULATION_STRING = "checkbox_mouse_emulation";
+    static final String GAMEPAD_RADIAL_WHEEL_PREF_STRING = "gamepad_radial_wheel";
     static final String MOUSE_EMULATION_FIXED_STEP_STRING = "checkbox_mouse_emulation_fixed_step";
     static final String MOUSE_EMULATION_SENSITIVITY_PREF_STRING = "seekbar_mouse_emulation_sensitivity";
     static final String BACK_AS_META_PREF_STRING = "checkbox_back_as_meta";
@@ -130,6 +151,7 @@ public class SettingsCatalogGen {
     static final String ENABLE_AUDIO_FX_PREF_STRING = "checkbox_enable_audiofx";
     static final String AUDIO_PASSTHROUGH_PREF_STRING = "checkbox_audio_passthrough";
     static final String MUTE_AUDIO_PREF_STRING = "checkbox_mute_audio";
+    static final String MUTE_ON_FOCUS_LOSS_PREF_STRING = "checkbox_mute_on_focus_loss";
     static final String DUAL_SCREEN_PREF_STRING = "checkbox_dual_screen";
     static final String SECOND_SCREEN_RESOLUTION_PREF_STRING = "list_resolution_screen2";
     public static final String SECOND_SCREEN_NATIVE = "native";
@@ -139,18 +161,25 @@ public class SettingsCatalogGen {
     static final String GAMEPAD_MOTION_SENSORS_PREF_STRING = "checkbox_gamepad_motion_sensors";
     static final String GAMEPAD_MOTION_FALLBACK_PREF_STRING = "checkbox_gamepad_motion_fallback";
     static final String REPORT_DEVICE_BATTERY_PREF_STRING = "checkbox_report_device_battery";
+    public static final String DISABLE_HEVC_LOW_LATENCY_PREF_STRING = "checkbox_disable_hevc_low_latency";
+    public static final String HEVC_LOW_LATENCY_MODE_PREF_STRING = "list_hevc_low_latency_mode";
     public static final int HEVC_LOW_LATENCY_AUTO = 0;
     public static final int HEVC_LOW_LATENCY_ON = 1;
     public static final int HEVC_LOW_LATENCY_OFF = 2;
     static final String PHONE_PERFORMANCE_HINTS_PREF_STRING = "checkbox_phone_performance_hints";
+    static final String DECODER_CPU_WARMUP_PREF_STRING = "list_decoder_cpu_warmup";
     static final String FRACTIONAL_VSYNC_PREF_STRING = "checkbox_fractional_vsync";
     static final boolean DEFAULT_FRACTIONAL_VSYNC = true;
+    static final String PHASE_LOCK_PREF_STRING = "checkbox_phase_lock";
+    static final boolean DEFAULT_PHASE_LOCK = true;
     static final String RETIRED_PYROWAVE_PREACQUIRE_PREF_STRING = "checkbox_pyrowave_preacquire";
     static final String CLIENT_ROAMING_PREF_STRING = "checkbox_client_roaming";
     static final String ROAMING_METERED_PREF_STRING = "checkbox_roaming_metered";
     static final String JUMBO_FRAMES_PREF_STRING = "jumbo_frames";
+    static final String WIFI_KEEPAWAKE_PREF_STRING = "checkbox_wifi_keepawake";
     static final int DEFAULT_DECODE_QUEUE_FRAMES = 15;
     public static final String INTERNET_PLAY_PREF_STRING = "checkbox_internet_play";
+    public static final String WAKE_ON_LAN_PREF_STRING = "checkbox_wake_on_lan";
     static final String VIRTUAL_DISPLAY_PREF_STRING = "checkbox_virtual_display";
     static final String VIRTUAL_DISPLAY_SCALE_PREF_STRING = "seekbar_virtual_display_scale";
     static final String VIRTUAL_DISPLAY_DPI_PREF_STRING = "list_virtual_display_dpi";
@@ -161,6 +190,7 @@ public class SettingsCatalogGen {
     static final String UPSCALING_SHARPNESS_PREF_STRING = "upscaling_sharpness";
     static final String RETIRED_GL_RENDER_PREF_STRING = "checkbox_gl_render";
     static final String VULKAN_RENDER_PREF_STRING = "checkbox_vulkan_render";
+    static final String VULKAN_FRONT_BUFFER_PREF_STRING = "checkbox_vulkan_front_buffer";
     static final String DEBUG_HDR_HLG_ONLY_PREF_STRING = "debug_hdr_hlg_only";
     static final String DEFAULT_RESOLUTION = "1280x720";
     static final String DEFAULT_FPS = "60";
@@ -185,6 +215,7 @@ public class SettingsCatalogGen {
     static final boolean DEFAULT_ENABLE_SDR10 = false;
     static final boolean DEFAULT_ENABLE_PIP = true;
     static final boolean DEFAULT_AUTO_RECONNECT = true;
+    static final boolean DEFAULT_AUTO_QUICK_SUSPEND = false;
     static final boolean DEFAULT_ENABLE_PERF_OVERLAY = false;
     static final boolean DEFAULT_BIND_ALL_USB = false;
     static final boolean DEFAULT_MOUSE_EMULATION = true;
@@ -272,8 +303,6 @@ public class SettingsCatalogGen {
             "checkbox_codec_low_latency",
             "checkbox_vendor_low_latency",
             "checkbox_codec_performance",
-            "list_hevc_low_latency_mode",
-            "checkbox_disable_hevc_low_latency",
             "checkbox_submit_hint",
             "checkbox_codec_direct",
             "checkbox_receive_decode_priority",

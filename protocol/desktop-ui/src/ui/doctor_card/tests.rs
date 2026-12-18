@@ -25,6 +25,7 @@ const BITRATE: Remedy = Remedy::BitrateStepdown {
     target_kbps: 36_000,
     on_host: true,
 };
+const KEEP_AWAKE: Remedy = Remedy::WifiKeepAwake;
 const RESIZE: Remedy = Remedy::ResolutionStepdown {
     width: 2176,
     height: 1224,
@@ -80,6 +81,7 @@ fn keys() -> Vec<KeyNumber> {
 fn advices() -> Vec<Advice> {
     vec![
         Advice::WiredOrQuieterWifi,
+        Advice::WifiKeepAwake,
         Advice::PeriodicScans {
             period_ms: 10_000,
             stalls: 6,
@@ -160,7 +162,7 @@ fn every_text() -> Vec<String> {
             );
         }
     }
-    texts.extend([BITRATE, RESIZE].iter().map(copy::remedy));
+    texts.extend([BITRATE, KEEP_AWAKE, RESIZE].iter().map(copy::remedy));
     texts.push(copy::host_lines(&host()).expect("the host sent numbers"));
     texts
 }
@@ -240,6 +242,10 @@ fn numbers_are_written_as_the_language_writes_them() {
         assert_eq!(
             copy::remedy(&BITRATE),
             "Lower bitrate to 36 Mbps (this stream)"
+        );
+        assert_eq!(
+            copy::remedy(&KEEP_AWAKE),
+            "Keep Wi-Fi awake (this stream)"
         );
         assert_eq!(
             copy::remedy(&RESIZE),
@@ -379,9 +385,11 @@ fn view<'a>(diagnosis: &'a Diagnosis, host: Option<&'a DoctorSnapshot>) -> View<
         upscaler: ActiveUpscaler::Off,
         busy: false,
         undo_bitrate: false,
+        undo_wifi_keepawake: false,
         undo_resolution: false,
         replaced: false,
         technical: "Active samples: 30.",
+        extra_advice: &[],
     }
 }
 
@@ -500,6 +508,26 @@ fn the_report_holds_the_card_and_the_measurements() {
         report.contains("Active samples: 30.") && report.contains("PC encoder: AMF HEVC, 45 Mbps"),
         "{report}"
     );
+}
+
+#[test]
+fn platform_extra_advice_appears_in_card_and_report() {
+    let d = diagnosis(RootCause::DisplayPacing, Stage::Present, KeyNumber::None);
+    let hints = vec![
+        "Steam Performance Overlay is off. Gamescope VRR can stall at level 0 — set Steam’s Performance Overlay to level 1 or higher.".to_owned(),
+    ];
+    let card = View {
+        extra_advice: &hints,
+        ..view(&d, None)
+    };
+    let ctx = context();
+    let (_, texts) = with_lang(Lang::En, || frame(&ctx, &card, Vec::new()));
+    assert!(
+        texts.iter().any(|(t, _)| t.contains("Steam Performance Overlay is off")),
+        "extra advice bullet drawn: {texts:?}"
+    );
+    let rep = with_lang(Lang::En, || report(&card));
+    assert!(rep.contains("Steam Performance Overlay is off"), "{rep}");
 }
 
 /// Formats the expanded technical drawer measurements in the active language.
@@ -637,5 +665,31 @@ fn expanded_technical_drawer_renders_localized_measurements_without_english_fall
                 );
             }
         }
+    }
+}
+
+#[test]
+fn non_finite_or_negative_measurements_suppress_key_lines() {
+    for bad in [
+        KeyNumber::LossPercent { percent: -1.0 },
+        KeyNumber::LossPercent { percent: f32::NAN },
+        KeyNumber::HostP95 {
+            ms: -2.0,
+            budget_ms: 8.3,
+        },
+        KeyNumber::HostP95 {
+            ms: f32::INFINITY,
+            budget_ms: 8.3,
+        },
+        KeyNumber::DecodeMs {
+            ms: 5.0,
+            budget_ms: 0.0,
+        },
+        KeyNumber::DisplayP95 {
+            ms: -0.5,
+            budget_ms: -1.0,
+        },
+    ] {
+        assert_eq!(copy::key_line(&bad), None, "expected None for {bad:?}");
     }
 }

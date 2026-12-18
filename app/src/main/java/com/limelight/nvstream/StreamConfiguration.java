@@ -5,7 +5,12 @@ import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.HostDisplayChoice;
 import com.limelight.utils.HdrBrightness;
+import com.limelight.utils.HdrCalibrationStore;
 
+/**
+ * Stream launch configuration and {@link Builder} describing the target app, video mode,
+ * bitrate, codecs, HDR, audio, and display options.
+ */
 public class StreamConfiguration {
     public static final int INVALID_APP_ID = 0;
 
@@ -36,6 +41,8 @@ public class StreamConfiguration {
     // RTX HDR and RTX Video enhancement for this stream (rlRtxHdr, rlRtxVideo); null follows the PC's app setting.
     private Boolean rtxHdr;
     private Boolean rtxVideo;
+    // Emulated controller profile for this stream (list_emulated_controller); null/"auto" follows the PC's setting.
+    private String emulatedController;
     private boolean vrr;
     // Asks a Rubylight PC for clipboard sync (0x5508).
     private boolean clipboardSync;
@@ -46,6 +53,7 @@ public class StreamConfiguration {
     private boolean hdrStaticOnly;
     private boolean rateChange;
     private HdrBrightness displayLuminance;
+    private HdrCalibrationStore.Volume hdrCalibration;
     private int bitrate;
     // The bitrate is the automatic one: a new stream may time the link and start lower.
     private boolean probeFirstBitrate;
@@ -195,6 +203,12 @@ public class StreamConfiguration {
             return this;
         }
 
+        /** Calibrated per-display HDR volume sent to capability-advertising hosts at launch. */
+        public StreamConfiguration.Builder setHdrCalibration(HdrCalibrationStore.Volume volume) {
+            config.hdrCalibration = volume;
+            return this;
+        }
+
         public StreamConfiguration.Builder setEnableSops(boolean enable) {
             config.sops = enable;
             return this;
@@ -245,6 +259,11 @@ public class StreamConfiguration {
         public StreamConfiguration.Builder setImageEnhancements(Boolean rtxHdr, Boolean rtxVideo) {
             config.rtxHdr = rtxHdr;
             config.rtxVideo = rtxVideo;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setEmulatedController(String emulatedController) {
+            config.emulatedController = emulatedController;
             return this;
         }
 
@@ -375,6 +394,10 @@ public class StreamConfiguration {
         return displayLuminance;
     }
 
+    public HdrCalibrationStore.Volume getHdrCalibration() {
+        return hdrCalibration;
+    }
+
     public int getMaxPacketSize() {
         return maxPacketSize;
     }
@@ -489,6 +512,10 @@ public class StreamConfiguration {
 
     public Boolean getRtxVideo() {
         return rtxVideo;
+    }
+
+    public String getEmulatedController() {
+        return emulatedController;
     }
 
     public boolean getVrr() {

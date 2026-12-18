@@ -1,7 +1,9 @@
 //! Unit tests for session configuration, startup helpers, termination gating and stages.
 
 use super::shared::{first_outcome, rtsp_error_code};
-use super::start::{decide_location, microphone_wanted, open_microphone_socket};
+use super::start::{
+    decide_location, microphone_wanted, open_microphone_socket, ping_audio_after_play,
+};
 use super::*;
 use crate::priority;
 use crate::rtsp::{OpusConfig, RtspError};
@@ -17,6 +19,7 @@ fn silent_audio_starts_on_every_codec() {
             codec,
             packet_duration_ms: 5,
             samples_per_frame: 240,
+            pcm_format: None,
         };
         let mut silent = SilentAudio;
         assert_eq!(silent.init(&setup), Ok(()), "codec {codec}");
@@ -340,4 +343,34 @@ fn spawn_cleanup_guards_clean_up_only_when_not_taken() {
     let _renderer = a_taken.take().unwrap();
     drop(a_taken);
     assert!(!a_stopped2.load(Ordering::SeqCst) && !a_cleaned2.load(Ordering::SeqCst));
+}
+
+#[test]
+fn audio_ping_after_play_wakes_pinger_immediately() {
+    ping_audio_after_play(None);
+    let host = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let payload = Some(*b"0123456789abcdef");
+    let mut pinger =
+        super::net::Pinger::start("AudioPing", &client, host.local_addr().unwrap(), payload)
+            .unwrap();
+    let mut buffer = [0u8; 64];
+    // Pre-PLAY ping #1.
+    let (n, from) = host.recv_from(&mut buffer).unwrap();
+    assert_eq!(from, client.local_addr().unwrap());
+    assert_eq!(&buffer[..n], super::net::ping_datagram(payload, 1));
+
+    // Post-PLAY immediate wake must send ping #2 well before the 500 ms ping interval.
+    let woke = Instant::now();
+    ping_audio_after_play(Some(&pinger));
+    let (n, from) = host.recv_from(&mut buffer).unwrap();
+    assert!(
+        woke.elapsed() < Duration::from_millis(400),
+        "post-PLAY audio ping waited out the interval: {:?}",
+        woke.elapsed()
+    );
+    assert_eq!(from, client.local_addr().unwrap());
+    assert_eq!(&buffer[..n], super::net::ping_datagram(payload, 2));
+    pinger.stop();
 }

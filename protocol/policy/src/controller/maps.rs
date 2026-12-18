@@ -7,6 +7,29 @@ use crate::controller::controller_type;
 use crate::controller::mapping::{MAPPABLE_TARGETS, key_code_to_controller_flag, keycode};
 use crate::gamepad_constants::button;
 
+/// Returns whether `connect_as` is a supported `Connect as` controller type
+/// (`UNKNOWN`/Automatic, `XBOX`, `PS`, `NINTENDO`, or `STEAM`).
+pub fn valid_connect_as(connect_as: u8) -> bool {
+    matches!(
+        connect_as,
+        controller_type::UNKNOWN
+            | controller_type::XBOX
+            | controller_type::PS
+            | controller_type::NINTENDO
+            | controller_type::STEAM
+    )
+}
+
+/// Normalizes a raw `Connect as` controller type, falling back to [`controller_type::UNKNOWN`]
+/// (Automatic) for unrecognized values.
+pub fn lenient_connect_as(connect_as: u8) -> u8 {
+    if valid_connect_as(connect_as) {
+        connect_as
+    } else {
+        controller_type::UNKNOWN
+    }
+}
+
 /// Rust codec matching `ControllerButtonMap` `SharedPreferences` serialization.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ButtonMap {
@@ -61,13 +84,7 @@ impl ButtonMap {
             };
             if src == keycode::CONNECT_AS_ENTRY {
                 if let Ok(ca) = u8::try_from(dst)
-                    && matches!(
-                        ca,
-                        controller_type::UNKNOWN
-                            | controller_type::XBOX
-                            | controller_type::PS
-                            | controller_type::NINTENDO
-                    )
+                    && valid_connect_as(ca)
                 {
                     map.connect_as = ca;
                 }

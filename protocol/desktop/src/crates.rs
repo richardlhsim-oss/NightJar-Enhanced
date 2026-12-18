@@ -13,14 +13,14 @@ pub use nightjar_desktop_ui::{
 pub use nightjar_desktop_ui::shot;
 pub use nightjar_desktop_media::{
     amd_decode, clipboard, controller_audio, controller_mouse, dmabuf, full_chroma, gamepad,
-    handheld, keymap, kms, latency_bench, media, mp4, network, render_device, sdl, second_screen,
-    shortcuts_runtime, stream, timing_csv, usb,
+    handheld, ios_bridge, keymap, kms, latency_bench, media, mp4, network, render_device, sdl,
+    second_screen, shortcuts_runtime, stream, timing_csv, usb,
 };
 #[cfg(windows)]
 pub use nightjar_desktop_media::gpu_adapters;
 #[cfg(any(target_os = "linux", test))]
 pub use nightjar_desktop_media::{linux_diagnosis, linux_video};
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", test))]
 pub use nightjar_desktop_media::mac_display;
 #[cfg(target_os = "linux")]
 pub use nightjar_desktop_media::usb_linux;

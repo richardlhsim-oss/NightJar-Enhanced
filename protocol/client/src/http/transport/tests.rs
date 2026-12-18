@@ -133,11 +133,10 @@ fn hosts_and_queries() {
 }
 
 #[test]
-fn the_user_agent_names_the_app_version() {
-    assert_eq!(user_agent_for("3.2.3"), "Nightjar/3.2.3");
-    assert_eq!(user_agent_for("3.0.0-rc.3"), "Nightjar/3.0.0-rc.3");
-    // A version that would end the header or split the product token is cut down to it.
-    assert_eq!(user_agent_for("3.2\r\nX-Injected: 1"), "Nightjar/3.2X-Injected:1");
+fn the_user_agent_never_names_the_app_version() {
+    assert_eq!(user_agent_for("3.2.3"), "Nightjar");
+    assert_eq!(user_agent_for("3.0.0-rc.3"), "Nightjar");
+    assert_eq!(user_agent_for("3.2\r\nX-Injected: 1"), "Nightjar");
     assert_eq!(user_agent_for(" "), "Nightjar");
     assert_eq!(user_agent_for(""), "Nightjar");
 }
@@ -422,6 +421,53 @@ fn closing_an_upgraded_connection_ends_its_tls_cleanly_and_wakes_a_read() {
 }
 
 #[test]
+fn an_upgraded_connection_handles_small_reads_across_multi_record_chunks() {
+    let host_name = Host::parse("127.0.0.1").unwrap();
+    let payload: Vec<u8> = (0..40_000usize).map(|i| (i * 17 % 251) as u8).collect();
+    let expected = payload.clone();
+    let (port, config, server) = tls_host(move |mut tls| {
+        read_head_of(&mut tls);
+        tls.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test/1\r\n\r\n",
+        )
+        .unwrap();
+        tls.write_all(&payload).unwrap();
+        tls.flush().unwrap();
+        let mut echo = vec![0u8; payload.len()];
+        tls.read_exact(&mut echo).unwrap();
+        echo
+    });
+    let request = Request {
+        host: &host_name,
+        port,
+        target: "tunnel",
+        tls: Some(config),
+        timeouts: Timeouts {
+            connect: Duration::from_secs(1),
+            read: Some(Duration::from_secs(10)),
+        },
+        body_limit: 1024,
+    };
+    let Ok(Ok(upgraded)) = upgrade(&request, &Cancel::default(), "test/1", &[]) else {
+        panic!("no upgrade")
+    };
+    let mut got = Vec::with_capacity(expected.len());
+    let mut small = [0u8; 48];
+    while got.len() < expected.len() {
+        let max_read = (expected.len() - got.len()).min(small.len());
+        let n = upgraded.read(&mut small[..max_read]).unwrap();
+        assert!(n > 0);
+        got.extend_from_slice(&small[..n]);
+    }
+    assert_eq!(got, expected);
+    // Multiple small writes reuse the per-connection ciphertext buffer cleanly.
+    for chunk in expected.chunks(333) {
+        upgraded.write_all(chunk).unwrap();
+    }
+    assert_eq!(server.join().unwrap(), expected);
+}
+
+#[test]
 fn tls_server_name_falls_back_to_peer_ip_for_non_dns_lan_names() {
     let v4_peer: SocketAddr = "127.0.0.1:47984".parse().unwrap();
     let v6_peer: SocketAddr = "[::1]:47984".parse().unwrap();
@@ -541,4 +587,97 @@ fn cancellable_connect_handles_loopback_refusal_and_cancellation() {
         "closed port connect timed out instead of detecting refusal: {:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn happy_eyeballs_falls_back_after_stagger_and_interleaves_families() {
+    let v6_a: SocketAddr = "[2001:db8::1]:47984".parse().unwrap();
+    let v6_b: SocketAddr = "[2001:db8::2]:47984".parse().unwrap();
+    let v4_a: SocketAddr = "192.0.2.1:47984".parse().unwrap();
+    assert_eq!(interleave_address_families(&[v6_a, v6_b, v4_a]), vec![v6_a, v4_a, v6_b]);
+
+    // 1. Stalled primary (v6_a) triggers staggered fallback to v4_a after HAPPY_EYEBALLS_DELAY
+    //    instead of waiting for the full 3 s connect timeout, and cancels the losing v6_a attempt.
+    let v6_cancelled = Arc::new(AtomicBool::new(false));
+    let v6_cancelled_worker = Arc::clone(&v6_cancelled);
+    let started = std::time::Instant::now();
+    let winner = connect_happy_eyeballs_with(
+        &[v6_a, v4_a],
+        Duration::from_secs(3),
+        None,
+        &[],
+        HAPPY_EYEBALLS_DELAY,
+        move |addr, budget, cancel| {
+            if addr == v6_a {
+                let until = std::time::Instant::now() + budget;
+                while std::time::Instant::now() < until {
+                    if cancel.is_cancelled() {
+                        v6_cancelled_worker.store(true, Ordering::SeqCst);
+                        return Err(std::io::Error::new(ErrorKind::Interrupted, "cancelled"));
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(ErrorKind::TimedOut.into())
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+                Ok(addr)
+            }
+        },
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(winner, v4_a);
+    assert!(
+        elapsed >= HAPPY_EYEBALLS_DELAY.saturating_sub(Duration::from_millis(30))
+            && elapsed < Duration::from_secs(2),
+        "expected ~250 ms Happy Eyeballs fallback, took {elapsed:?}"
+    );
+    let wait_cancel = std::time::Instant::now();
+    while !v6_cancelled.load(Ordering::SeqCst) && wait_cancel.elapsed() < Duration::from_millis(200)
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(v6_cancelled.load(Ordering::SeqCst), "losing attempt must be cancelled");
+
+    // 2. Fast error on primary launches secondary immediately without waiting 250 ms.
+    let started = std::time::Instant::now();
+    let winner = connect_happy_eyeballs_with(
+        &[v6_a, v4_a],
+        Duration::from_secs(3),
+        None,
+        &[],
+        HAPPY_EYEBALLS_DELAY,
+        move |addr, _, _| {
+            if addr == v6_a {
+                Err(ErrorKind::ConnectionRefused.into())
+            } else {
+                Ok(addr)
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(winner, v4_a);
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "fast primary error should fall back immediately, took {:?}",
+        started.elapsed()
+    );
+
+    // 3. Fast primary answers before stagger: secondary is never attempted.
+    let attempts = Arc::new(AtomicU64::new(0));
+    let attempts_worker = Arc::clone(&attempts);
+    let winner = connect_happy_eyeballs_with(
+        &[v6_a, v4_a],
+        Duration::from_secs(3),
+        None,
+        &[],
+        HAPPY_EYEBALLS_DELAY,
+        move |addr, _, _| {
+            attempts_worker.fetch_add(1, Ordering::SeqCst);
+            Ok(addr)
+        },
+    )
+    .unwrap();
+    assert_eq!(winner, v6_a);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }

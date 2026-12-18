@@ -3,11 +3,11 @@
 
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use nightjar_policy::hosts::{
-    is_site_local_ip, is_tunnel_address, should_clear_cert_on_unpair, CandidateSlot, PollErrorKind,
-    ProbeCandidate, SharedHostFields,
+    CandidateSlot, PollErrorKind, ProbeCandidate, SharedHostFields, is_site_local_ip,
+    is_tunnel_address, should_clear_cert_on_unpair,
 };
 
 use crate::http::{
@@ -167,6 +167,29 @@ pub fn is_site_local_host(host: &str) -> bool {
     addrs.into_iter().any(|sa| is_site_local_ip(sa.ip()))
 }
 
+/// The host addresses to unicast-probe on `local`'s subnet when mDNS found
+/// nothing (see `hosts` discovery): every host address of a /24 or smaller
+/// subnet — a wider one is never swept — without the network, broadcast or
+/// `local` itself. At most 254: that is one probe pass per subnet, run only
+/// after an empty mDNS window, and a responder counts only once `/serverinfo`
+/// answered it (the caller's poll), so the sweep itself stays a TCP reachability
+/// check on the serverinfo port.
+pub fn subnet_probe_addresses(
+    local: std::net::Ipv4Addr,
+    prefix_len: u8,
+) -> Vec<std::net::Ipv4Addr> {
+    if !(24..=30).contains(&prefix_len) {
+        return Vec::new();
+    }
+    let mask = u32::MAX << (32 - prefix_len);
+    let network = u32::from(local) & mask;
+    let broadcast = network | !mask;
+    (network + 1..broadcast)
+        .filter(|ip| *ip != u32::from(local))
+        .map(std::net::Ipv4Addr::from)
+        .collect()
+}
+
 /// Polls a single candidate using a borrowed [`HostClient`] from `pool`.
 pub fn try_poll_ip(
     pool: &HostClientPool,
@@ -175,7 +198,14 @@ pub fn try_poll_ip(
     cert_der: Option<&[u8]>,
     likely_online: bool,
 ) -> Result<PollIpSuccess, PollIpError> {
-    try_poll_ip_cancellable(pool, candidate, expected_uuid, cert_der, likely_online, None)
+    try_poll_ip_cancellable(
+        pool,
+        candidate,
+        expected_uuid,
+        cert_der,
+        likely_online,
+        None,
+    )
 }
 
 /// Cancellable variant of [`try_poll_ip`], registering the borrowed client with `cancel`.
@@ -213,7 +243,13 @@ pub fn try_poll_ip_cancellable(
         match scope.register(client.canceller()) {
             Some(g) => Some(g),
             None => {
-                pool.give_back(&candidate.address, candidate.port, cert_der, pool_gen, client);
+                pool.give_back(
+                    &candidate.address,
+                    candidate.port,
+                    cert_der,
+                    pool_gen,
+                    client,
+                );
                 return Err(PollIpError {
                     candidate: candidate.clone(),
                     kind: PollErrorKind::Cancelled,
@@ -224,9 +260,21 @@ pub fn try_poll_ip_cancellable(
     } else {
         None
     };
-    let result = try_poll_ip_with_client(&client, candidate, expected_uuid, cert_der.is_some(), likely_online);
+    let result = try_poll_ip_with_client(
+        &client,
+        candidate,
+        expected_uuid,
+        cert_der.is_some(),
+        likely_online,
+    );
     drop(guard);
-    pool.give_back(&candidate.address, candidate.port, cert_der, pool_gen, client);
+    pool.give_back(
+        &candidate.address,
+        candidate.port,
+        cert_der,
+        pool_gen,
+        client,
+    );
     result
 }
 
@@ -322,7 +370,14 @@ pub fn parallel_poll_direct(
     cert_der: Option<&[u8]>,
     likely_online: bool,
 ) -> DirectPollOutcome {
-    parallel_poll_direct_cancellable(pool, candidates, expected_uuid, cert_der, likely_online, None)
+    parallel_poll_direct_cancellable(
+        pool,
+        candidates,
+        expected_uuid,
+        cert_der,
+        likely_online,
+        None,
+    )
 }
 
 /// Cancellable variant of [`parallel_poll_direct`], aborting all in-flight candidate sockets when
@@ -347,7 +402,8 @@ pub fn parallel_poll_direct_cancellable(
         match try_poll_ip_cancellable(pool, cand, expected_uuid, cert_der, likely_online, cancel) {
             Ok(win) => outcome.winner = Some(win),
             Err(err) => {
-                outcome.another_certificate = matches!(err.kind, PollErrorKind::CertificateMismatch);
+                outcome.another_certificate =
+                    matches!(err.kind, PollErrorKind::CertificateMismatch);
                 outcome.last_error = Some(err.kind);
             }
         }
@@ -419,7 +475,13 @@ pub fn parallel_poll_direct_cancellable(
                         );
                         drop(_slot_guard);
                         drop(_cancel_guard);
-                        pool.give_back(&cand_bg.address, cand_bg.port, cert.as_deref(), pool_gen, client);
+                        pool.give_back(
+                            &cand_bg.address,
+                            cand_bg.port,
+                            cert.as_deref(),
+                            pool_gen,
+                            client,
+                        );
                         let _ = tx.send(Some((idx, res)));
                     })
                 {
@@ -516,7 +578,7 @@ pub struct InternetPollFailure {
 /// optionally gating only [`internet::punch`] on `allow_punch`, computing `unreachable` on failure.
 #[allow(clippy::too_many_arguments)]
 pub fn poll_over_the_internet(
-    pool: &HostClientPool,
+    pool: &Arc<HostClientPool>,
     uuid: &str,
     internet_play_json: &str,
     expected_uuid: Option<&str>,
@@ -543,7 +605,7 @@ pub fn poll_over_the_internet(
 /// Cancellable variant of [`poll_over_the_internet`].
 #[allow(clippy::too_many_arguments)]
 pub fn poll_over_the_internet_cancellable(
-    pool: &HostClientPool,
+    pool: &Arc<HostClientPool>,
     uuid: &str,
     internet_play_json: &str,
     expected_uuid: Option<&str>,
@@ -561,72 +623,80 @@ pub fn poll_over_the_internet_cancellable(
             another_certificate: false,
         });
     }
+    if !internet::enabled() {
+        let reason = InternetPlay::parse(internet_play_json)
+            .map(|reply| internet::unreachable(&reply, tried, None))
+            .unwrap_or_else(|_| "Play over the internet is off in Nightjar's settings".into());
+        return Err(InternetPollFailure {
+            reason,
+            another_certificate: false,
+        });
+    }
     let reply = InternetPlay::parse(internet_play_json).map_err(|e| InternetPollFailure {
         reason: e.to_string(),
         another_certificate: false,
     })?;
     let mut another_certificate = false;
 
+    // Probe deduplicated WAN candidates (IPv6 before mapped external IPv4) in parallel while
+    // strictly preserving IPv6 > IPv4 preference via `parallel_poll_direct_cancellable`.
+    let mut wan_candidates = Vec::new();
     for ip in &reply.ipv6 {
-        if is_cancelled() {
-            return Err(InternetPollFailure {
-                reason: "cancelled".into(),
-                another_certificate,
-            });
-        }
-        let addr_str = ip.to_string();
         tried.ipv6 = true;
+        let addr_str = ip.to_string();
         if direct_candidates
             .iter()
+            .chain(wan_candidates.iter())
             .any(|d| d.address == addr_str && d.port == reply.ports.http)
         {
             continue;
         }
-        let candidate = ProbeCandidate {
+        wan_candidates.push(ProbeCandidate {
             slot: CandidateSlot::Ipv6,
             address: addr_str,
             port: reply.ports.http,
             https_port: reply.ports.https,
-        };
-        match try_poll_ip_cancellable(pool, &candidate, expected_uuid, cert_der, likely_online, cancel) {
-            Ok(win) => return Ok((SocketAddr::new(IpAddr::V6(*ip), candidate.port), win)),
-            Err(err) => {
-                if matches!(err.kind, PollErrorKind::CertificateMismatch) {
-                    another_certificate = true;
-                }
-            }
-        }
-    }
-
-    if is_cancelled() {
-        return Err(InternetPollFailure {
-            reason: "cancelled".into(),
-            another_certificate,
         });
     }
     if reply.mapped_ports
         && let Some(ip) = reply.external_ipv4
     {
-        let addr_str = ip.to_string();
         tried.mapped = true;
+        let addr_str = ip.to_string();
         if !direct_candidates
             .iter()
+            .chain(wan_candidates.iter())
             .any(|d| d.address == addr_str && d.port == reply.ports.http)
         {
-            let candidate = ProbeCandidate {
+            wan_candidates.push(ProbeCandidate {
                 slot: CandidateSlot::Remote,
                 address: addr_str,
                 port: reply.ports.http,
                 https_port: reply.ports.https,
-            };
-            match try_poll_ip_cancellable(pool, &candidate, expected_uuid, cert_der, likely_online, cancel) {
-                Ok(win) => return Ok((SocketAddr::new(IpAddr::V4(ip), candidate.port), win)),
-                Err(err) => {
-                    if matches!(err.kind, PollErrorKind::CertificateMismatch) {
-                        another_certificate = true;
-                    }
-                }
-            }
+            });
+        }
+    }
+
+    if !wan_candidates.is_empty() {
+        let wan = parallel_poll_direct_cancellable(
+            pool,
+            &wan_candidates,
+            expected_uuid,
+            cert_der,
+            likely_online,
+            cancel,
+        );
+        another_certificate |= wan.another_certificate;
+        if let Some(win) = wan.winner
+            && let Ok(ip) = win.candidate.address.parse::<IpAddr>()
+        {
+            return Ok((SocketAddr::new(ip, win.candidate.port), win));
+        }
+        if is_cancelled() || matches!(wan.last_error, Some(PollErrorKind::Cancelled)) {
+            return Err(InternetPollFailure {
+                reason: "cancelled".into(),
+                another_certificate,
+            });
         }
     }
 
@@ -643,27 +713,33 @@ pub fn poll_over_the_internet_cancellable(
         });
     }
 
-    let addr = internet::punch_cancellable(uuid, &reply, tried, is_cancelled).map_err(|reason| {
-        InternetPollFailure {
-            reason,
-            another_certificate,
-        }
-    })?;
+    let addr =
+        internet::punch_cancellable(uuid, &reply, tried, is_cancelled).map_err(|reason| {
+            InternetPollFailure {
+                reason,
+                another_certificate,
+            }
+        })?;
     let candidate = ProbeCandidate {
         slot: CandidateSlot::Remote,
         address: addr.ip().to_string(),
         port: addr.port(),
         https_port: reply.ports.https,
     };
-    match try_poll_ip_cancellable(pool, &candidate, expected_uuid, cert_der, likely_online, cancel) {
+    match try_poll_ip_cancellable(
+        pool,
+        &candidate,
+        expected_uuid,
+        cert_der,
+        likely_online,
+        cancel,
+    ) {
         Ok(win) => Ok((addr, win)),
         Err(err) => {
             if matches!(err.kind, PollErrorKind::CertificateMismatch) {
                 another_certificate = true;
             }
-            let msg = err
-                .message
-                .unwrap_or_else(|| "internet poll failed".into());
+            let msg = err.message.unwrap_or_else(|| "internet poll failed".into());
             Err(InternetPollFailure {
                 reason: internet::unreachable(&reply, tried, Some(msg)),
                 another_certificate,
@@ -698,7 +774,15 @@ pub fn refresh_internet_play(
     cert_der: &[u8],
     capabilities: &HostCapabilities,
 ) -> Result<String, HostApiError> {
-    refresh_internet_play_cancellable(pool, address, http_port, https_port, cert_der, capabilities, None)
+    refresh_internet_play_cancellable(
+        pool,
+        address,
+        http_port,
+        https_port,
+        cert_der,
+        capabilities,
+        None,
+    )
 }
 
 /// Cancellable variant of [`refresh_internet_play`].
@@ -793,4 +877,36 @@ pub fn away_address(
         IpAddr::V6(ip6) => r.ipv6.contains(&ip6),
         IpAddr::V4(ip4) => r.external_ipv4 == Some(ip4),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subnet_sweep_stays_inside_a_slash24_or_smaller() {
+        let local: std::net::Ipv4Addr = "192.168.1.57".parse().unwrap();
+        let swept = subnet_probe_addresses(local, 24);
+        assert_eq!(swept.len(), 253);
+        assert_eq!(
+            swept[0],
+            "192.168.1.1".parse::<std::net::Ipv4Addr>().unwrap()
+        );
+        assert_eq!(
+            *swept.last().unwrap(),
+            "192.168.1.254".parse::<std::net::Ipv4Addr>().unwrap()
+        );
+        assert!(!swept.contains(&local));
+        // A /25 sweeps only its own half.
+        let half = subnet_probe_addresses(local, 25);
+        assert_eq!(half.len(), 125);
+        assert!(!half.iter().any(|ip| ip.octets()[3] >= 128));
+        // Wider subnets, a point-to-point /31 and a host route are never swept.
+        for prefix in [8, 16, 23, 31, 32] {
+            assert!(
+                subnet_probe_addresses(local, prefix).is_empty(),
+                "prefix {prefix}"
+            );
+        }
+    }
 }

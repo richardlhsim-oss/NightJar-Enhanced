@@ -554,4 +554,60 @@ public class PcViewFocusAndTvTest {
             if (worker != null) worker.join(5000);
         }
     }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void onATelevisionDpadDownFromThePcsTabFocusesTheFirstPcCard() {
+        ActivityController<Library> controller = support.pairingScreen(new CountDownLatch(0), 47989);
+        try {
+            Library screen = controller.get();
+            support.report(pc("b", "Beta", ComputerDetails.State.ONLINE, PairingManager.PairState.PAIRED));
+            support.report(pc("c", "Gamma", ComputerDetails.State.ONLINE, PairingManager.PairState.PAIRED));
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            com.limelight.ui.TvScreensPreviewTest.leaveTouchMode(screen);
+            GridView grid = screen.findViewById(R.id.fragmentView);
+            grid.setSelection(1);
+            android.view.View pcsTab = screen.findViewById(R.id.shell_pcs);
+            assertNotNull(pcsTab);
+            assertTrue(pcsTab.requestFocus());
+            assertTrue(pcsTab.isFocused());
+
+            long now = android.os.SystemClock.uptimeMillis();
+            assertTrue(screen.dispatchKeyEvent(new android.view.KeyEvent(now, now,
+                    android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN, 0)));
+            assertTrue("grid takes focus on D-pad Down from PCs tab", grid.hasFocus());
+            assertEquals("D-pad Down lands on the first PC card", 0, grid.getSelectedItemPosition());
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void pcSelectionHintReadsQuickResumeWithoutTriggeringFullPreferenceMigrations() {
+        android.content.SharedPreferences prefs =
+                android.preference.PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication());
+        ActivityController<Library> controller = support.pairingScreen(new CountDownLatch(0), 47989);
+        try {
+            Library screen = controller.get();
+            ComputerDetails running = pc("running", "Den", ComputerDetails.State.ONLINE, PairingManager.PairState.PAIRED);
+            running.runningGameId = 7;
+            support.report(running);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+            prefs.edit().putBoolean("checkbox_gl_render", true).putBoolean("checkbox_quick_resume", true).commit();
+            long now = android.os.SystemClock.uptimeMillis();
+            screen.dispatchKeyEvent(new android.view.KeyEvent(now, now,
+                    android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN, 0));
+
+            TextView hint = screen.findViewById(R.id.pc_options_hint);
+            assertTrue("goWord must reflect checkbox_quick_resume directly: " + hint.getText(),
+                    hint.getText().toString().contains(screen.getString(R.string.applist_menu_resume)));
+            assertTrue("PcViewChrome key handling must not run full readPreferences/migrations",
+                    prefs.contains("checkbox_gl_render"));
+        } finally {
+            prefs.edit().clear().commit();
+            controller.pause().stop().destroy();
+        }
+    }
 }

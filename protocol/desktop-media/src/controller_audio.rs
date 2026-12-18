@@ -11,6 +11,21 @@ use sdl3_sys::everything::*;
 
 use crate::stream::pipeline::{lock, Notice, Shared};
 
+/// Bounded backlog per stream (80 ms at 48 kHz); oldest chunks are evicted on overflow.
+const MAX_FRAMES: usize = 3840;
+/// Drop chunks older than 80 ms so a 3-packet burst drained at +11/+21 ms stays intact.
+const MAX_AGE: Duration = Duration::from_millis(80);
+/// Stream becomes inactive after 100 ms without non-zero audio.
+const IDLE: Duration = Duration::from_millis(100);
+/// Hold idle -> playing until 2 packets (10 ms) are buffered so the first 10 ms callback
+/// does not zero-pad half a buffer; short single-packet tails flush after `START_FLUSH_AGE`.
+const START_WATERMARK_FRAMES: usize = 480;
+const START_FLUSH_AGE: Duration = Duration::from_millis(15);
+/// Short linear ramp (~2 ms at 48 kHz) on start and underrun/tail to prevent step clicks.
+const FADE_FRAMES: usize = 96;
+/// Maximum sequence delta that preserves queued audio (`delta == 2` is a 1-packet loss).
+const MAX_SEQ_GAP_KEEP: u32 = 2;
+
 struct Chunk {
     pcm: Vec<u8>,
     offset: usize,
@@ -23,44 +38,143 @@ struct Queue {
     sequence: Option<u32>,
     frames: usize,
     nonzero: Option<Instant>,
+    playing: bool,
+    last_sample: [i16; 2],
+    fade_in_start: [i16; 2],
+    fade_in_remaining: usize,
+    fade_out_start: [i16; 2],
+    fade_out_remaining: usize,
 }
 
 impl Queue {
     fn offer(&mut self, pcm: Pcm, now: Instant) {
-        if self.sequence.is_some_and(|last| pcm.sequence.wrapping_sub(last) as i32 <= 0) { return; }
-        if self.sequence.is_some_and(|last| pcm.sequence != last.wrapping_add(1)) || self.frames + pcm.frames() > 960 {
-            self.chunks.clear(); self.frames = 0;
+        if let Some(last) = self.sequence {
+            let delta = pcm.sequence.wrapping_sub(last);
+            if delta as i32 <= 0 {
+                return;
+            }
+            if delta > MAX_SEQ_GAP_KEEP {
+                self.chunks.clear();
+                self.frames = 0;
+                if self.playing {
+                    self.playing = false;
+                    if self.last_sample != [0, 0] {
+                        self.fade_out_start = self.last_sample;
+                        self.fade_out_remaining = FADE_FRAMES;
+                    }
+                }
+            }
         }
         self.sequence = Some(pcm.sequence);
-        if pcm.samples.iter().any(|s| *s != 0) { self.nonzero = Some(now); }
-        if !self.active(now) { return; }
+        if pcm.samples.iter().any(|s| *s != 0) {
+            self.nonzero = Some(now);
+        }
+        if !self.active(now) {
+            return;
+        }
         self.frames += pcm.frames();
-        self.chunks.push_back(Chunk { pcm: pcm.samples, offset: 0, at: now });
+        self.chunks.push_back(Chunk {
+            pcm: pcm.samples,
+            offset: 0,
+            at: now,
+        });
+        while self.frames > MAX_FRAMES {
+            if let Some(evicted) = self.chunks.pop_front() {
+                self.frames -= (evicted.pcm.len() - evicted.offset) / 4;
+            } else {
+                self.frames = 0;
+                break;
+            }
+        }
     }
 
-    fn active(&self, now: Instant) -> bool { self.nonzero.is_some_and(|at| now.duration_since(at) < Duration::from_millis(100)) }
+    fn active(&self, now: Instant) -> bool {
+        self.nonzero
+            .is_some_and(|at| now.saturating_duration_since(at) < IDLE)
+    }
 
     fn render(&mut self, out: &mut [i16], offset: usize, now: Instant) {
-        let mut frame = 0;
-        while let Some(chunk) = self.chunks.front_mut() {
-            if now.duration_since(chunk.at) >= Duration::from_millis(20) {
+        while let Some(chunk) = self.chunks.front() {
+            if now.saturating_duration_since(chunk.at) >= MAX_AGE {
                 self.frames -= (chunk.pcm.len() - chunk.offset) / 4;
                 self.chunks.pop_front();
-                continue;
+            } else {
+                break;
             }
-            let count = ((chunk.pcm.len() - chunk.offset) / 4).min(out.len() / 4 - frame);
-            for _ in 0..count {
-                for channel in 0..2 {
-                    let at = chunk.offset + channel * 2;
-                    let sample = &mut out[frame * 4 + offset + channel];
-                    *sample = sample.saturating_add(i16::from_le_bytes([chunk.pcm[at], chunk.pcm[at + 1]]));
+        }
+        let total_frames = out.len() / 4;
+        if !self.playing {
+            let ready = self.frames >= START_WATERMARK_FRAMES
+                || self
+                    .chunks
+                    .front()
+                    .is_some_and(|c| now.saturating_duration_since(c.at) >= START_FLUSH_AGE);
+            if ready && !self.chunks.is_empty() {
+                self.playing = true;
+                self.fade_in_start = self.last_sample;
+                self.fade_in_remaining = FADE_FRAMES;
+                self.fade_out_remaining = 0;
+            }
+        }
+        let mut frame = 0;
+        if self.playing {
+            while frame < total_frames {
+                let Some(chunk) = self.chunks.front_mut() else {
+                    self.playing = false;
+                    if self.last_sample != [0, 0] {
+                        self.fade_out_start = self.last_sample;
+                        self.fade_out_remaining = FADE_FRAMES;
+                    }
+                    break;
+                };
+                let count = ((chunk.pcm.len() - chunk.offset) / 4).min(total_frames - frame);
+                for _ in 0..count {
+                    let mut rendered = [0i16; 2];
+                    let fade_step = if self.fade_in_remaining > 0 {
+                        let step = (FADE_FRAMES - self.fade_in_remaining + 1) as i32;
+                        self.fade_in_remaining -= 1;
+                        Some(step)
+                    } else {
+                        None
+                    };
+                    for (channel, slot) in rendered.iter_mut().enumerate() {
+                        let at = chunk.offset + channel * 2;
+                        let raw = i16::from_le_bytes([chunk.pcm[at], chunk.pcm[at + 1]]);
+                        let value = if let Some(step) = fade_step {
+                            let from = i32::from(self.fade_in_start[channel]);
+                            let to = i32::from(raw);
+                            ((from * (FADE_FRAMES as i32 - step) + to * step)
+                                / FADE_FRAMES as i32) as i16
+                        } else {
+                            raw
+                        };
+                        *slot = value;
+                        let sample = &mut out[frame * 4 + offset + channel];
+                        *sample = sample.saturating_add(value);
+                    }
+                    self.last_sample = rendered;
+                    chunk.offset += 4;
+                    frame += 1;
                 }
-                chunk.offset += 4;
-                frame += 1;
+                self.frames -= count;
+                if chunk.offset == chunk.pcm.len() {
+                    self.chunks.pop_front();
+                }
             }
-            self.frames -= count;
-            if chunk.offset == chunk.pcm.len() { self.chunks.pop_front(); }
-            if frame == out.len() / 4 { break; }
+        }
+        while frame < total_frames && self.fade_out_remaining > 0 {
+            let weight = (self.fade_out_remaining - 1) as i32;
+            self.fade_out_remaining -= 1;
+            let mut rendered = [0i16; 2];
+            for (channel, slot) in rendered.iter_mut().enumerate() {
+                let value =
+                    (i32::from(self.fade_out_start[channel]) * weight / FADE_FRAMES as i32) as i16;
+                *slot = value;
+                let sample = &mut out[frame * 4 + offset + channel];
+                *sample = sample.saturating_add(value);
+            }
+            self.last_sample = rendered;
+            frame += 1;
         }
     }
 }
@@ -127,6 +241,8 @@ pub fn inputs() -> Vec<(SDL_AudioDeviceID, String)> {
 
 fn devices(recording: bool) -> Vec<(SDL_AudioDeviceID, String)> {
     let mut result = Vec::new();
+    // SAFETY: SDL returns null or a heap array of `count` device IDs freed via `SDL_free` below;
+    // non-null device names are valid NUL-terminated strings borrowed from SDL during the call.
     unsafe {
         let mut count = 0;
         let devices = if recording { SDL_GetAudioRecordingDevices(&mut count) } else { SDL_GetAudioPlaybackDevices(&mut count) };
@@ -164,14 +280,21 @@ pub struct Audio {
     dirty: bool,
     waveform: bool,
     effect: [u8; 47],
+    last_hid_poll: Option<Instant>,
 }
+
+const HID_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 impl Audio {
     pub fn open(device: SDL_AudioDeviceID, pad: *mut SDL_Gamepad) -> Result<Self, String> {
         let playback = Arc::new(Mutex::new(Playback::default()));
         let spec = SDL_AudioSpec { format: SDL_AUDIO_S16, channels: 4, freq: 48000 };
+        // SAFETY: `spec` is valid for the call; `playback` is owned by `Audio` and stays alive
+        // until `Drop` destroys `stream` (draining any active `play` callbacks first).
         let stream = unsafe { SDL_OpenAudioDeviceStream(device, &spec, Some(play), Arc::as_ptr(&playback).cast_mut().cast()) };
         if stream.is_null() { return Err(crate::sdl::error()); }
+        // SAFETY: `pad` is either null (SDL returns null) or a live `SDL_Gamepad`;
+        // `SDL_hid_open_path` is only invoked when `path` is non-null.
         let hid = unsafe {
             let path = SDL_GetGamepadPath(pad);
             if path.is_null() { std::ptr::null_mut() } else { SDL_hid_open_path(path) }
@@ -179,8 +302,9 @@ impl Audio {
         let mut audio = Self { stream, playback, device, input: None, headphone_override: None,
             detected_headphones: None, hid, microphone: None, microphone_sequence: 0,
             negotiated: false, microphone_accepted: false, host_muted: false, muted: true,
-            dirty: true, waveform: false, effect: [0; 47] };
+            dirty: true, waveform: false, effect: [0; 47], last_hid_poll: None };
         audio.effect[4..8].copy_from_slice(&[80, 61, 64, 0x30]);
+        // SAFETY: `stream` is non-null and was just opened by `SDL_OpenAudioDeviceStream`.
         if !unsafe { SDL_ResumeAudioStreamDevice(stream) } { return Err(crate::sdl::error()); }
         Ok(audio)
     }
@@ -227,18 +351,35 @@ impl Audio {
     }
 
     pub fn removed(&mut self, device: SDL_AudioDeviceID) -> bool {
-        if self.input == Some(device) || self.microphone.as_ref().is_some_and(|m| unsafe { SDL_GetAudioStreamDevice(m.stream) } == device) {
+        if self.input == Some(device)
+            || self.microphone.as_ref().is_some_and(|m| {
+                // SAFETY: `m.stream` is a live `SDL_AudioStream` owned by `Microphone`.
+                unsafe { SDL_GetAudioStreamDevice(m.stream) == device }
+            })
+        {
             self.set_input(None);
         }
-        self.device == device || unsafe { SDL_GetAudioStreamDevice(self.stream) } == device
+        self.device == device
+            || {
+                // SAFETY: `self.stream` is a live `SDL_AudioStream` owned by `self`.
+                unsafe { SDL_GetAudioStreamDevice(self.stream) == device }
+            }
     }
 
     pub fn update(&mut self, pad: *mut SDL_Gamepad) {
-        if !self.hid.is_null() {
+        let now = Instant::now();
+        if !self.hid.is_null()
+            && self
+                .last_hid_poll
+                .is_none_or(|last| now.saturating_duration_since(last) >= HID_POLL_INTERVAL)
+        {
+            self.last_hid_poll = Some(now);
             let mut report = [0u8; 64];
             for _ in 0..64 {
+                // SAFETY: `self.hid` was checked non-null above and `report` is a writable 64-byte buffer.
                 let bytes = unsafe { SDL_hid_read_timeout(self.hid, report.as_mut_ptr(), report.len(), 0) };
                 if bytes < 0 {
+                    // SAFETY: `self.hid` is an open HID handle owned by `self` and cleared to null below.
                     unsafe { SDL_hid_close(self.hid) };
                     self.hid = std::ptr::null_mut();
                     self.detected_headphones = None;
@@ -249,17 +390,20 @@ impl Audio {
             }
         }
         let route = self.negotiated && self.headphones();
-        {
+        let active = {
             let mut playback = lock(&self.playback);
             if playback.routed != route {
                 playback.routed = route;
                 playback.headphones = Queue::default();
                 self.dirty = true;
             }
-        }
-        let active = self.active();
+            playback.haptics.active(now)
+        };
         if active != self.waveform {
-            if active { unsafe { SDL_RumbleGamepad(pad, 0, 0, 0) }; }
+            if active {
+                // SAFETY: `pad` is either null (no-op in SDL) or a live `SDL_Gamepad` on the main thread.
+                unsafe { SDL_RumbleGamepad(pad, 0, 0, 0) };
+            }
             self.waveform = active;
             self.dirty = true;
         }
@@ -273,6 +417,7 @@ impl Audio {
         effect[7] = (effect[7] & 0xcf) | if self.headphones() { 0 } else { 0x30 };
         if self.muted || self.host_muted { effect[8] = 1; effect[9] |= 0x10; }
         else { effect[8] = 0; effect[9] &= !0x10; }
+        // SAFETY: `pad` is either null (no-op in SDL) or a live `SDL_Gamepad`; `effect` is valid for its length.
         unsafe { SDL_SendGamepadEffect(pad, effect.as_ptr().cast(), effect.len() as i32) };
     }
 
@@ -294,6 +439,7 @@ impl Audio {
     pub fn reset(&self, pad: *mut SDL_Gamepad) {
         let mut effect = [0u8; 47];
         effect[0] = 3;
+        // SAFETY: `pad` is either null (no-op in SDL) or a live `SDL_Gamepad`; `effect` is valid for its length.
         unsafe { SDL_SendGamepadEffect(pad, effect.as_ptr().cast(), effect.len() as i32) };
     }
 }
@@ -302,9 +448,13 @@ impl Drop for Audio {
     fn drop(&mut self) {
         lock(&self.playback).routed = false;
         self.microphone = None;
-        // Destroy waits for callbacks before freeing their userdata.
+        // SAFETY: `self.stream` is owned by `self`; `SDL_DestroyAudioStream` waits for active
+        // callbacks to finish before `self.playback` is dropped.
         unsafe { SDL_DestroyAudioStream(self.stream) };
-        if !self.hid.is_null() { unsafe { SDL_hid_close(self.hid) }; }
+        if !self.hid.is_null() {
+            // SAFETY: `self.hid` is an open HID handle owned by `self` and closed once on drop.
+            unsafe { SDL_hid_close(self.hid) };
+        }
     }
 }
 
@@ -322,6 +472,7 @@ unsafe extern "C" fn record(userdata: *mut c_void, stream: *mut SDL_AudioStream,
     let bytes = std::mem::size_of_val(&samples) as i32;
     // SAFETY: `stream` is the live SDL audio stream passed to this callback.
     while unsafe { SDL_GetAudioStreamAvailable(stream) } >= bytes {
+        // SAFETY: `stream` is live and `samples` is a writable buffer of `bytes` bytes.
         if unsafe { SDL_GetAudioStreamData(stream, samples.as_mut_ptr().cast(), bytes) } != bytes {
             capture.failed = true;
             capture.shared.notify(Notice::MicrophoneFailed(format!("Controller microphone failed: {}", crate::sdl::error())));
@@ -344,16 +495,23 @@ impl Microphone {
         let (sender, packets) = sync_channel(4);
         let mut capture = Box::new(Capture { sender, shared, failed: false });
         let spec = SDL_AudioSpec { format: SDL_AUDIO_S16, channels: 2, freq: 48000 };
+        // SAFETY: `spec` is valid for the call; `capture` is heap-pinned in a `Box` owned by
+        // `Microphone` and kept alive until `Drop` destroys `stream` (which drains callbacks).
         let stream = unsafe { SDL_OpenAudioDeviceStream(device, &spec, Some(record), (&mut *capture as *mut Capture).cast()) };
         if stream.is_null() { return Err(format!("Could not open the controller microphone: {}", crate::sdl::error())); }
         let microphone = Self { stream, _capture: capture, packets };
+        // SAFETY: `stream` is non-null and was just opened by `SDL_OpenAudioDeviceStream`.
         if !unsafe { SDL_ResumeAudioStreamDevice(stream) } { return Err(format!("Could not start the controller microphone: {}", crate::sdl::error())); }
         Ok(microphone)
     }
 }
 
 impl Drop for Microphone {
-    fn drop(&mut self) { unsafe { SDL_DestroyAudioStream(self.stream) }; }
+    fn drop(&mut self) {
+        // SAFETY: `self.stream` is owned by `self`; destroying it waits for any active `record`
+        // callback to finish before `_capture` is dropped.
+        unsafe { SDL_DestroyAudioStream(self.stream) };
+    }
 }
 
 pub fn valid_control(p: &[u8]) -> bool {
@@ -366,7 +524,14 @@ pub fn valid_control(p: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    fn pcm(sequence: u32) -> Pcm { Pcm { controller: 0, sequence, samples: vec![0xff, 0x7f, 0, 0x80] } }
+    fn pcm(sequence: u32) -> Pcm {
+        pcm_frames(sequence, 240, [32767, -32768])
+    }
+
+    fn pcm_frames(sequence: u32, frames: usize, sample: [i16; 2]) -> Pcm {
+        let bytes = [sample[0].to_le_bytes(), sample[1].to_le_bytes()].concat();
+        Pcm { controller: 0, sequence, samples: bytes.repeat(frames) }
+    }
 
     #[test]
     fn waveform_preserves_channels_rejects_old_packets_and_drops_stale_audio() {
@@ -375,24 +540,99 @@ mod tests {
         q.offer(pcm(u32::MAX), now);
         q.offer(pcm(0), now);
         q.offer(pcm(u32::MAX), now);
-        let mut out = [0; 12];
+        assert_eq!(q.frames, 480);
+        let mut out = [0i16; 480 * 4];
         q.render(&mut out, 2, now);
-        assert_eq!(out, [0, 0, 32767, -32768, 0, 0, 32767, -32768, 0, 0, 0, 0]);
-        q.offer(pcm(1), now);
-        let mut out = [0; 8];
-        q.render(&mut out, 2, now + Duration::from_millis(20));
-        assert_eq!(out, [0; 8]);
-        assert!(!q.active(now + Duration::from_millis(100)));
+        // Channels 0/1 stay silent; actuator channels 2/3 reach full scale after fade-in.
+        assert!(out.as_chunks::<4>().0.iter().all(|f| f[0] == 0 && f[1] == 0));
+        assert_eq!(&out[FADE_FRAMES * 4..(FADE_FRAMES + 1) * 4], &[0, 0, 32767, -32768]);
+        assert_eq!(&out[479 * 4..480 * 4], &[0, 0, 32767, -32768]);
+        // Wait for stale expiration (80 ms): queued packet is dropped instead of replayed.
+        let mut fresh = Queue::default();
+        fresh.offer(pcm(1), now);
+        fresh.offer(pcm(2), now);
+        let mut stale_out = [0i16; 480 * 4];
+        fresh.render(&mut stale_out, 2, now + MAX_AGE);
+        assert!(stale_out.iter().all(|&s| s == 0));
+        assert!(!fresh.active(now + IDLE));
     }
 
     #[test]
-    fn discontinuity_discards_old_audio_and_control_is_bounded() {
-        let mut q = Queue::default(); let now = Instant::now();
-        q.offer(pcm(1), now); q.offer(pcm(3), now);
-        assert_eq!(q.frames, 1);
+    fn discontinuity_and_single_packet_gap_handling_and_control_is_bounded() {
+        let mut q = Queue::default();
+        let now = Instant::now();
+        // A 1-packet sequence gap (1 -> 3) preserves already-queued audio.
+        q.offer(pcm_frames(1, 240, [1000, -1000]), now);
+        q.offer(pcm_frames(3, 240, [2000, -2000]), now);
+        assert_eq!(q.frames, 480, "1-packet gap must not wipe queued audio");
+        // A larger gap (3 -> 6) discards stale queued audio.
+        q.offer(pcm_frames(6, 240, [3000, -3000]), now);
+        assert_eq!(q.frames, 240);
         assert!(valid_control(&[1, 2, 0, 0, 0x10, 0, 42, 0, 0, 0, 0, 0]));
         assert!(!valid_control(&[1, 2, 0, 0, 1, 0, 42, 0, 0, 0, 0, 0]));
         assert!(!valid_control(&[1, 3, 16, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn three_packet_burst_drains_cleanly_at_11ms_and_21ms() {
+        let t0 = Instant::now();
+        let mut q = Queue::default();
+        q.offer(pcm_frames(0, 240, [4000, -4000]), t0);
+        q.offer(pcm_frames(1, 240, [6000, -6000]), t0);
+        q.offer(pcm_frames(2, 240, [8000, -8000]), t0);
+
+        // Callback #1 at +11 ms drains packets 0 & 1 (480 frames), leaving packet 2 buffered.
+        let mut cb1 = [0i16; 480 * 4];
+        q.render(&mut cb1, 0, t0 + Duration::from_millis(11));
+        assert_eq!(q.frames, 240);
+        assert_eq!(&cb1[239 * 4..239 * 4 + 2], &[4000, -4000]);
+        assert_eq!(&cb1[479 * 4..479 * 4 + 2], &[6000, -6000]);
+
+        // Callback #2 at +21 ms must NOT drop packet #3 as stale; it renders all 240 frames
+        // and smoothly fades to silence over FADE_FRAMES instead of hard-truncating.
+        let mut cb2 = [0i16; 480 * 4];
+        q.render(&mut cb2, 0, t0 + Duration::from_millis(21));
+        assert_eq!(q.frames, 0);
+        assert_eq!(&cb2[0..2], &[8000, -8000]);
+        assert_eq!(&cb2[239 * 4..239 * 4 + 2], &[8000, -8000]);
+        let max_step = 8000 / FADE_FRAMES as i32 + 2;
+        for f in 240..(240 + FADE_FRAMES) {
+            let prev = i32::from(cb2[(f - 1) * 4]);
+            let cur = i32::from(cb2[f * 4]);
+            assert!((prev - cur).abs() <= max_step, "click at frame {f}: {prev} -> {cur}");
+            assert!(cur <= prev);
+        }
+        assert_eq!(&cb2[(240 + FADE_FRAMES - 1) * 4..(240 + FADE_FRAMES - 1) * 4 + 2], &[0, 0]);
+        assert!(cb2[(240 + FADE_FRAMES) * 4..].iter().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn start_watermark_and_underrun_fade_keep_sample_steps_bounded() {
+        let t0 = Instant::now();
+        let mut q = Queue::default();
+        // Single packet while idle is held until the 480-frame watermark or idle flush.
+        q.offer(pcm_frames(0, 240, [20_000, -20_000]), t0);
+        let mut held = [0i16; 480 * 4];
+        q.render(&mut held, 0, t0 + Duration::from_millis(5));
+        assert!(held.iter().all(|&s| s == 0), "single packet must wait for watermark");
+        assert_eq!(q.frames, 240);
+
+        // Once START_FLUSH_AGE elapses, a lone short SFX flushes with smooth fade-in and fade-out.
+        let mut flushed = [0i16; 480 * 4];
+        q.render(&mut flushed, 0, t0 + START_FLUSH_AGE);
+        assert_eq!(q.frames, 0);
+        let max_step = 20_000 / FADE_FRAMES as i32 + 2;
+        let mut prev_l = 0i32;
+        let mut prev_r = 0i32;
+        for (i, frame) in flushed.as_chunks::<4>().0.iter().enumerate() {
+            let (l, r) = (i32::from(frame[0]), i32::from(frame[1]));
+            assert!((l - prev_l).abs() <= max_step, "L step at {i}: {prev_l} -> {l}");
+            assert!((r - prev_r).abs() <= max_step, "R step at {i}: {prev_r} -> {r}");
+            prev_l = l;
+            prev_r = r;
+        }
+        assert_eq!(&flushed[FADE_FRAMES * 4..FADE_FRAMES * 4 + 2], &[20_000, -20_000]);
+        assert_eq!(&flushed[(240 + FADE_FRAMES) * 4..(240 + FADE_FRAMES) * 4 + 2], &[0, 0]);
     }
 
     #[test]
@@ -408,17 +648,19 @@ mod tests {
         let mut playback = Playback::default();
         assert!(!playback.headphones(&[1.0, -1.0], 2));
         playback.routed = true;
-        assert!(playback.headphones(&[1.0, -1.0], 2));
+        assert!(playback.headphones(&[1.0, -1.0].repeat(480), 2));
         let now = Instant::now();
         playback.speaker.offer(pcm(0), now);
+        playback.speaker.offer(pcm(1), now);
         playback.haptics.offer(pcm(0), now);
-        let mut out = [0; 4];
+        playback.haptics.offer(pcm(1), now);
+        let mut out = [0i16; 120 * 4];
         playback.speaker.render(&mut out, 0, now);
         playback.headphones.render(&mut out, 0, now);
         playback.haptics.render(&mut out, 2, now);
-        assert_eq!(out, [32767, -32768, 32767, -32768]);
+        assert_eq!(&out[FADE_FRAMES * 4..(FADE_FRAMES + 1) * 4], &[32767, -32768, 32767, -32768]);
         assert!(playback.headphones(&vec![1.0; 5760 * 2], 2));
-        assert!(playback.headphones.frames <= 960);
+        assert_eq!(playback.headphones.frames, MAX_FRAMES, "overflow evicts only oldest chunks");
     }
 
     #[test]

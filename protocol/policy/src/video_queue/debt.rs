@@ -200,7 +200,7 @@ impl Debt {
     pub const MAX_GATE_DROPS: i32 = 24;
     const GATE_CHECK_BUCKETS: i32 = 3;
     const GATE_CHECK_SLOPE: f64 = 0.5;
-    const CAPACITY: usize = 1024;
+    const CAPACITY: usize = 2048;
     const WATCH: i32 = 0;
     const RECOVER: i32 = 1;
     const PAUSED: i32 = 2;

@@ -2,6 +2,17 @@
 
 use super::*;
 
+#[test]
+fn vrr_only_falls_back_for_a_window_that_can_actually_be_windowed() {
+    use crate::{config::WindowMode, platform_hooks::PlatformHooks};
+
+    let desktop = PlatformHooks::default();
+    assert!(desktop.windowed_stream(WindowMode::Windowed));
+    assert!(!desktop.windowed_stream(WindowMode::Borderless));
+    let fullscreen = PlatformHooks { fills_screen: || true, ..desktop };
+    assert!(!fullscreen.windowed_stream(WindowMode::Windowed));
+}
+
 /// The profile notice's line sits beside its button's middle, not at the button's top.
 #[test]
 fn the_profile_notice_lines_up_with_its_button() {
@@ -42,12 +53,18 @@ fn the_section_key_table_is_what_the_page_draws() {
         // Only where a saved PC offers more than stock packets; the fixture PC has no serverinfo.
         "jumbo_frames" => false,
         "frame_pacing" => !vrr,
-        // One row with Fractional V-Sync, saying why the even cadence holds nothing (VRR, macOS, X11).
+        // Separate V-Sync, Fractional V-Sync, and Display phase lock switches, always shown with status notes where unused.
         "vsync" => true,
-        // Everywhere, saying why where it holds nothing (VRR, macOS, X11).
         "fractional_vsync" => true,
-        "renderer" | "display_output" => cfg!(target_os = "linux"),
+        "phase_lock" => true,
+        "renderer" | "display_output" | "steamos_dock_vrr_recovery" => cfg!(target_os = "linux"),
+        "swap_macos_modifiers" => cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )),
         "graphics_card" => graphics_card_here(),
+        other if crate::ui::settings::ios::is_ios_only(other) => cfg!(target_os = "ios"),
         _ => true,
     };
     for vrr in [false, true] {
@@ -91,9 +108,10 @@ fn the_developer_rows_and_diagnostics_are_in_debug() {
             // Full color range is a display-matching choice: Display & image, not Debug.
             assert_eq!(drawn.contains(&"full_range"), section == "Display & image", "{screen:?} {section}: {drawn:?}");
             if section == "Advanced" {
-                // The renderer and display output are Linux's choices for the whole app.
+                // The renderer, display output and SteamOS dock recovery are Linux's choices for the whole app.
                 assert_eq!(drawn.contains(&"renderer"), cfg!(target_os = "linux"), "{drawn:?}");
                 assert_eq!(drawn.contains(&"display_output"), cfg!(target_os = "linux"), "{drawn:?}");
+                assert_eq!(drawn.contains(&"steamos_dock_vrr_recovery"), cfg!(target_os = "linux"), "{drawn:?}");
                 assert!(!drawn.contains(&"cursor_shapes"), "{screen:?}: {drawn:?}");
             }
         }
@@ -132,10 +150,25 @@ fn the_vrr_rows_follow_their_own_gates() {
     }
     let f = display(Settings { vrr: false, frame_pacing: crate::config::FramePacing::Balanced, ..Settings::default() }, true);
     assert!(shows(&f, pacing) && shows(&f, vsync), "a pacing that waits keeps V-Sync on, its cadence still a choice: {:?}", f.drawn);
-    if cfg!(windows) {
-        let f = display(Settings { vrr: true, frame_pacing: crate::config::FramePacing::Latency, ..Settings::default() }, false);
-        assert!(!shows(&f, vrr_row) && shows(&f, pacing) && shows(&f, vsync), "{:?}", f.drawn);
-    }
+    let f = display(Settings { vrr: true, frame_pacing: crate::config::FramePacing::Latency, ..Settings::default() }, false);
+    assert!(!shows(&f, vrr_row) && shows(&f, pacing) && shows(&f, vsync), "{:?}", f.drawn);
+    // On Linux with opt-in dock VRR recovery and a non-VRR display (`tearing_supported = false`),
+    // the VRR toggle remains offered so the user can configure preflight recovery, while Frame
+    // pacing stays visible and V-Sync / Fractional V-Sync / Display phase lock are NOT falsely
+    // marked unused with VRR.
+    let dock_recovery = display(
+        Settings {
+            vrr: true,
+            steamos_dock_vrr_recovery: true,
+            frame_pacing: crate::config::FramePacing::Balanced,
+            vsync: true,
+            ..Settings::default()
+        },
+        false,
+    );
+    assert_eq!(shows(&dock_recovery, vrr_row), cfg!(target_os = "linux"), "{:?}", dock_recovery.drawn);
+    assert!(shows(&dock_recovery, pacing) && shows(&dock_recovery, vsync), "{:?}", dock_recovery.drawn);
+    assert!(!shows(&dock_recovery, "Not used with Variable refresh rate"), "{:?}", dock_recovery.drawn);
     // Windowed VRR falls back to V-Sync, so Variable refresh rate notes the fallback and V-Sync
     // does not falsely claim it is unused with Variable refresh rate.
     let windowed = display(
@@ -154,6 +187,23 @@ fn the_vrr_rows_follow_their_own_gates() {
         windowed.drawn
     );
     assert!(!shows(&windowed, "Not used with Variable refresh rate"), "{:?}", windowed.drawn);
+    if crate::ui::settings::vrr_tear_free_applies() {
+        let mut f = display(Settings::default(), true);
+        assert!(row_words(&f, vrr_row).contains(&"On"), "{:?}", row_words(&f, vrr_row));
+        click_value(&mut f, vrr_row, "On");
+        click_last(&mut f, "Fastest");
+        f.settle();
+        assert_eq!((f.l.settings.vrr, f.l.settings.vrr_tear_free), (true, false));
+        assert!(row_words(&f, vrr_row).contains(&"Fastest"), "{:?}", row_words(&f, vrr_row));
+        click_value(&mut f, vrr_row, "Fastest");
+        click_last(&mut f, "Off");
+        f.settle();
+        assert!(!f.l.settings.vrr);
+        click_value(&mut f, vrr_row, "Off");
+        click_last(&mut f, "On");
+        f.settle();
+        assert_eq!((f.l.settings.vrr, f.l.settings.vrr_tear_free), (true, true));
+    }
 }
 
 /// Sharper colored text is one choice, Off or On; under PyroWave it has
@@ -362,16 +412,21 @@ fn the_controller_rows_open_their_page_and_controllers_is_one_choice() {
 #[test]
 fn the_controller_editor_keeps_every_key_and_default() {
     let at = SETTINGS_SECTIONS.iter().position(|s| *s == "Controller").expect("the section");
-    let keys: Vec<&str> = SECTION_KEYS[at].iter().flat_map(|row| row.iter().copied()).collect();
+    let keys: Vec<&str> = SECTION_KEYS[at]
+        .iter()
+        .flat_map(|row| row.iter().copied())
+        .filter(|k| !crate::ui::settings::ios::is_ios_only(k))
+        .collect();
     assert_eq!(keys, ["controllers", "multi_controller", "deadzone", "trigger_deadzone", "disable_rumble", "rumble_feel",
-        "stick_outer_deadzone", "controller_motion", "swap_face_buttons", "gamepad_quit_combo", "controller_mouse", "analog_scrolling", "mouse_fixed_step",
-        "mouse_emulation_sensitivity", "gamepad_touchpad_as_mouse", "background_controllers", "gamepad_menu_combo", "control_center_scale", "guide_hold_ms", "back_opens_menu", "back_as_guide",
+        "emulated_controller", "stick_outer_deadzone", "controller_motion", "swap_face_buttons", "gamepad_quit_combo", "controller_mouse", "analog_scrolling", "mouse_fixed_step",
+        "mouse_emulation_sensitivity", "gamepad_touchpad_as_mouse", "background_controllers", "disable_ui_gamepad", "gamepad_menu_combo", "control_center_scale", "guide_hold_ms", "back_opens_menu", "back_as_guide",
         "stream_menu_buttons", "controller_audio", "usb_forwarding"]);
     let d = Settings::default();
     assert!(d.controllers && d.multi_controller && d.controller_motion && d.controller_mouse);
+    assert_eq!(d.emulated_controller, "auto");
     assert_eq!((d.deadzone, d.stick_outer_deadzone, d.trigger_deadzone, d.mouse_emulation_sensitivity, d.control_center_scale, d.guide_hold_ms), (0, 0, 0, 100, 0, 1000));
     assert!(!d.disable_rumble && !d.swap_face_buttons && !d.mouse_fixed_step && !d.gamepad_touchpad_as_mouse);
-    assert!(!d.background_controllers && !d.back_opens_menu && !d.back_as_guide && !d.controller_audio && !d.usb_forwarding);
+    assert!(!d.background_controllers && !d.disable_ui_gamepad && !d.back_opens_menu && !d.back_as_guide && !d.controller_audio && !d.usb_forwarding);
     assert_eq!(d.rumble_feel, nightjar_policy::rumble::RumbleFeel::Standard);
     assert_eq!(d.gamepad_quit_combo, crate::config::GamepadQuitCombo::StartSelectLbRb);
     assert_eq!(d.gamepad_menu_combo, crate::config::GamepadMenuCombo::StartSelect, "Start+Select by default, as before the setting");
@@ -379,6 +434,34 @@ fn the_controller_editor_keeps_every_key_and_default() {
     assert!(d.stream_menu_buttons.is_empty());
     // Controller is its own top-level section with its main rows above the fold; Mouse & keyboard has no controller_editor jump row.
     assert!(main_row("mouse_mode") && main_row("deadzone") && main_row("trigger_deadzone") && main_row("controllers") && !main_row("swap_face_buttons"));
+}
+
+#[test]
+fn ios_settings_hides_desktop_rows_and_shows_mobile_rows() {
+    let mut f = settings_with(Settings::default());
+    f.l.ios = true;
+    f.l.settings_view.section = "Mouse & keyboard";
+    f.settle();
+    open_folds(&mut f);
+    assert!(shows(&f, "Touch mode"), "{:?}", f.drawn);
+    assert!(shows(&f, "Pinch to zoom"), "{:?}", f.drawn);
+
+    f.l.settings_view.section = "Controller";
+    f.settle();
+    open_folds(&mut f);
+    assert!(shows(&f, "On-screen controls"), "{:?}", f.drawn);
+    assert!(shows(&f, "Device haptics fallback"), "{:?}", f.drawn);
+    assert!(!shows(&f, "USB forwarding"), "{:?}", f.drawn);
+
+    f.l.settings_view.section = "App";
+    f.settle();
+    open_folds(&mut f);
+    assert!(!shows(&f, "Minimize to system tray"), "{:?}", f.drawn);
+
+    f.l.settings_view.section = "Video";
+    f.settle();
+    open_folds(&mut f);
+    assert!(!shows(&f, "Native decoders"), "{:?}", f.drawn);
 }
 
 /// When Nightjar opens is one choice for Home and the start screen; A chosen game is listed once a
@@ -516,7 +599,7 @@ fn desktop_menu_and_quit_combo_pickers_exclude_each_other() {
         gamepad_menu_combo: GamepadMenuCombo::SelectLbRbY,
         ..Settings::default()
     });
-    f.size = vec2(1920.0, 1400.0);
+    f.size = vec2(1920.0, 1600.0);
     open_folds(&mut f);
     in_section(&mut f, "Controller");
     let style = crate::glyphs::Style::Xbox;
@@ -544,4 +627,93 @@ fn desktop_menu_and_quit_combo_pickers_exclude_each_other() {
     assert!(f.placed.iter().any(|(t, ..)| t == &other_label), "non-conflicting quit combo offered");
     // The menu combo's label appears once on its own row, not as a second choice in the open quit dropdown.
     assert_eq!(f.placed.iter().filter(|(t, ..)| t == &menu_label).count(), 1, "active menu combo omitted from quit picker");
+}
+
+#[test]
+fn emulated_controller_extended_models_gate_on_gamepad_override_and_round_trip() {
+    let base_xml = "<root status_code=\"200\"><uniqueid>uid</uniqueid><state>SUNSHINE_SERVER_FREE</state><PairStatus>1</PairStatus><RustHostVersion>3.0.0</RustHostVersion></root>";
+    let cap_xml = base_xml.replace("</root>", "<GamepadOverrideVersion>1</GamepadOverrideVersion></root>");
+    let without_cap = nightjar_policy::http::ServerInfo::parse(base_xml, 47989).unwrap();
+    let with_cap = nightjar_policy::http::ServerInfo::parse(&cap_xml, 47989).unwrap();
+    assert!(!without_cap.capabilities.has(nightjar_policy::http::Feature::GamepadOverride));
+    assert!(with_cap.capabilities.has(nightjar_policy::http::Feature::GamepadOverride));
+
+    // Main settings (host caps absent): extended Rubylight models are offered.
+    let mut f = settings_read_with(Settings::default());
+    open_folds(&mut f);
+    in_section(&mut f, "Controller");
+    assert!(shows(&f, "Emulated controller"));
+    click_value(&mut f, "Emulated controller", "Automatic");
+    assert!(shows(&f, "Steam Controller") && shows(&f, "Xbox One") && shows(&f, "DualSense (USB/IP)"), "{:?}", f.drawn);
+    click_last(&mut f, "Steam Controller");
+    assert_eq!(f.l.settings.emulated_controller, "steam");
+
+    // Host without GamepadOverride: base choices stay available, extended models stay hidden.
+    let pc = f.hosts.list[0].id;
+    f.l.settings.emulated_controller = "auto".into();
+    f.hosts.list[0].info = Some(without_cap);
+    f.l.open_host_settings(pc, &f.hosts.list[0]);
+    open_folds(&mut f);
+    in_section(&mut f, "Controller");
+    click_value(&mut f, "Emulated controller", "Automatic");
+    assert!(shows(&f, "Steam Controller") && !shows(&f, "Xbox One") && !shows(&f, "DualSense (USB/IP)"), "{:?}", f.drawn);
+    f.press(egui::Key::Escape);
+    f.settle();
+
+    // Host advertising GamepadOverrideVersion=1: extended models show on per-game settings and override cleanly.
+    f.hosts.list[0].info = Some(with_cap);
+    let app = nightjar_policy::http::App { name: "Game 00".into(), uuid: "install-0".into(), ..game(1000) };
+    f.hosts.list[0].apps = Apps::Loaded(Arc::new(vec![app.clone()]));
+    f.l.open_app_settings(pc, &f.hosts.list[0], app);
+    open_folds(&mut f);
+    in_section(&mut f, "Controller");
+    click_value(&mut f, "Emulated controller", "Automatic");
+    assert!(shows(&f, "Steam Controller") && shows(&f, "Xbox One") && shows(&f, "DualSense (USB/IP)"), "{:?}", f.drawn);
+    click_last(&mut f, "DualSense (USB/IP)");
+    assert_eq!(f.l.edit_settings.emulated_controller, "usbip_ds5");
+    assert!(f.l.edit_overrides.has(&["emulated_controller"]));
+}
+
+#[test]
+fn layered_quit_and_menu_combo_conflict_captures_override_and_survives_untick() {
+    use crate::config::{GamepadMenuCombo, GamepadQuitCombo};
+    let mut f = settings_read_with(Settings {
+        gamepad_quit_combo: GamepadQuitCombo::LbRbAB,
+        gamepad_menu_combo: GamepadMenuCombo::StartSelectLbRb,
+        ..Settings::default()
+    });
+    let pc = f.hosts.list[0].id;
+    f.l.open_host_settings(pc, &f.hosts.list[0]);
+    open_folds(&mut f);
+    in_section(&mut f, "Controller");
+
+    // Changing the PC's exit shortcut onto the inherited Control Center combo resets the
+    // Control Center combo and records that reset in layered overrides so it persists.
+    f.l.edit_settings.gamepad_quit_combo = GamepadQuitCombo::StartSelectLbRb;
+    f.l.edit_overrides
+        .capture(&f.l.edit_settings, &["gamepad_quit_combo"]);
+    f.settle();
+    assert_eq!(
+        f.l.edit_settings.gamepad_menu_combo,
+        GamepadMenuCombo::StartSelect
+    );
+    assert!(
+        f.l.edit_overrides.has(&["gamepad_menu_combo"]),
+        "reset menu combo must be captured in layered overrides"
+    );
+    assert_eq!(
+        f.l.edit_overrides.apply(&f.l.settings).gamepad_menu_combo,
+        GamepadMenuCombo::StartSelect
+    );
+
+    // Clearing the Control Center override back onto a conflicting inherited value resolves the
+    // conflict after the Control Center row and keeps the non-conflicting default captured.
+    f.l.edit_overrides.clear(&["gamepad_menu_combo"]);
+    f.l.edit_settings.gamepad_menu_combo = f.l.settings.gamepad_menu_combo;
+    f.settle();
+    assert_eq!(
+        f.l.edit_settings.gamepad_menu_combo,
+        GamepadMenuCombo::StartSelect
+    );
+    assert!(f.l.edit_overrides.has(&["gamepad_menu_combo"]));
 }

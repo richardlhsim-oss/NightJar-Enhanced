@@ -63,13 +63,35 @@ const GYRO: u8 = 2;
 /// meta names by its tag ([`V2::find`]).
 const MATCH_REACH: u32 = 256;
 
+/// Active upward smoothstep release state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rise {
+    from: f32,
+    to: f32,
+    elapsed_us: f64,
+}
+
+fn smoothstep(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn inv_smoothstep(s: f64) -> f64 {
+    if s <= 0.0 {
+        0.0
+    } else if s >= 1.0 {
+        1.0
+    } else {
+        0.5 - ((1.0 - 2.0 * s).clamp(-1.0, 1.0).asin() / 3.0).sin()
+    }
+}
+
 /// The confidence envelope (see the module documentation).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Envelope {
     value: f32,
     at_us: Option<u64>,
-    /// While rising: where the rise started, toward what and when.
-    rise: Option<(f32, f32, u64)>,
+    /// While rising: where the rise started, toward what, and how far along it is.
+    rise: Option<Rise>,
 }
 
 impl Default for Envelope {
@@ -104,17 +126,43 @@ impl Envelope {
                 self.value = target;
             }
         } else if target > self.value {
-            let (from, to, start) = match self.rise {
-                Some(rise) if rise.1 == target => rise,
-                _ => (self.value, target, now_us),
+            let Some(mut rise) = self.rise else {
+                self.rise = Some(Rise {
+                    from: self.value,
+                    to: target,
+                    elapsed_us: 0.0,
+                });
+                return self.value;
             };
-            self.rise = Some((from, to, start));
-            let t = (now_us.saturating_sub(start) as f32 / CONFIDENCE_RELEASE_US as f32).min(1.0);
-            self.value = from + (to - from) * t * t * (3.0 - 2.0 * t);
-            if t >= 1.0 {
-                self.value = to;
-                self.rise = None;
+            if rise.to != target {
+                if target > rise.from {
+                    let s = (f64::from(self.value) - f64::from(rise.from))
+                        / (f64::from(target) - f64::from(rise.from));
+                    rise.elapsed_us =
+                        inv_smoothstep(s.clamp(0.0, 1.0)) * CONFIDENCE_RELEASE_US as f64;
+                    rise.to = target;
+                } else {
+                    rise = Rise {
+                        from: self.value,
+                        to: target,
+                        elapsed_us: 0.0,
+                    };
+                }
             }
+            rise.elapsed_us =
+                (rise.elapsed_us + elapsed as f64).min(CONFIDENCE_RELEASE_US as f64);
+            let t = (rise.elapsed_us / CONFIDENCE_RELEASE_US as f64).min(1.0);
+            let span = f64::from(rise.to) - f64::from(rise.from);
+            let next = (f64::from(rise.from) + span * smoothstep(t)) as f32;
+            self.value = next.clamp(self.value, rise.to);
+            if t >= 1.0 {
+                self.value = rise.to;
+                self.rise = None;
+            } else {
+                self.rise = Some(rise);
+            }
+        } else {
+            self.rise = None;
         }
         self.value
     }
@@ -205,6 +253,8 @@ pub struct V2 {
     request: RequestV2,
     metas: [Option<FrameWarpV2Meta>; META_SLOTS],
     newest: Option<FrameWarpV2Meta>,
+    /// Last locked gyro meta, retained while fading out after gyro unlocks.
+    fading_meta: Option<FrameWarpV2Meta>,
     envelope: Envelope,
     pitch_envelope: Envelope,
     gyro_seq: u32,
@@ -226,6 +276,7 @@ impl V2 {
             request,
             metas: [None; META_SLOTS],
             newest: None,
+            fading_meta: None,
             envelope: Envelope::default(),
             pitch_envelope: Envelope::default(),
             gyro_seq: 0,
@@ -282,6 +333,9 @@ impl V2 {
             return;
         }
         self.newest = Some(meta);
+        if self.gyro_locked() {
+            self.fading_meta = Some(meta);
+        }
         let idle = self
             .last_sent_us
             .is_none_or(|at| now_us.saturating_sub(at) >= REBASE_IDLE.as_micros() as u64);
@@ -300,17 +354,32 @@ impl V2 {
         if !meta.has(meta_flags::GYRO_TAGGED) || meta.gyro_seq == 0 {
             return None;
         }
+        let first = self.samples.front()?.seq;
+        let len = self.samples.len();
         let expected = meta.gyro_seq.wrapping_add(self.seq_offset);
+        let reach = i64::from(MATCH_REACH);
+        let delta = if expected.wrapping_sub(first) < u32::MAX / 2 {
+            i64::from(expected.wrapping_sub(first))
+        } else {
+            -i64::from(first.wrapping_sub(expected))
+        };
+        let lo = (delta - reach).max(0);
+        let hi = (delta + reach).min(len as i64 - 1);
+        if lo > hi {
+            return None;
+        }
         let mut best: Option<(u32, u32)> = None;
         let mut tie = false;
-        for sample in self.samples.iter().filter(|s| s.tag == meta.gyro_tag) {
+        for sample in self
+            .samples
+            .range(lo as usize..=hi as usize)
+            .filter(|s| s.tag == meta.gyro_tag)
+        {
             let distance = sample
                 .seq
                 .wrapping_sub(expected)
                 .min(expected.wrapping_sub(sample.seq));
-            if distance > MATCH_REACH {
-                continue;
-            }
+            debug_assert!(distance <= MATCH_REACH);
             match best {
                 Some((_, nearest)) if distance > nearest => {}
                 Some((_, nearest)) if distance == nearest => tie = true,
@@ -337,23 +406,47 @@ impl V2 {
             && self.newest.is_some_and(|m| m.has(meta_flags::GYRO_LOCKED))
     }
 
+    /// Forget the retained gyro fade-out meta once a fade has reached zero.
+    pub(crate) fn clear_fading(&mut self) {
+        self.fading_meta = None;
+    }
+
     /// The gyro's part of picture `frame`'s shift at the picture's centre, picture pixels.
     pub fn gyro_shift(&self, frame: u32, now_us: u64) -> [f32; 2] {
-        if !self.gyro_locked() {
-            return [0.0; 2];
-        }
-        let Some(meta) = self.meta(frame).or(self.newest) else {
+        self.gyro_shift_fading(frame, now_us, false)
+    }
+
+    /// Like [`Self::gyro_shift`], optionally using the last locked gyro meta while the
+    /// overall predictor is fading out after unlock so gyro shifts ramp smoothly to zero.
+    pub(crate) fn gyro_shift_fading(
+        &self,
+        frame: u32,
+        now_us: u64,
+        allow_fading: bool,
+    ) -> [f32; 2] {
+        let (timing_meta, gain_meta) = if self.gyro_locked() {
+            let Some(meta) = self.meta(frame).or(self.newest) else {
+                return [0.0; 2];
+            };
+            (meta, meta)
+        } else if allow_fading && self.request.gyro_pad().is_some() {
+            let Some(fading) = self.fading_meta else {
+                return [0.0; 2];
+            };
+            let timing = self.meta(frame).or(self.newest).unwrap_or(fading);
+            (timing, fading)
+        } else {
             return [0.0; 2];
         };
         let Some(newest) = self.samples.back() else {
             return [0.0; 2];
         };
-        let host_seq = meta.gyro_seq.wrapping_add(self.seq_offset);
+        let host_seq = timing_meta.gyro_seq.wrapping_add(self.seq_offset);
         if host_seq != newest.seq && after(host_seq, newest.seq) {
             return [0.0; 2];
         }
         let earliest = now_us.saturating_sub(MAX_GYRO_WINDOW_US);
-        let start = if meta.gyro_held_us == HELD_NONE || meta.gyro_seq == 0 {
+        let start = if timing_meta.gyro_held_us == HELD_NONE || timing_meta.gyro_seq == 0 {
             earliest
         } else {
             let back = newest.seq.wrapping_sub(host_seq) as usize;
@@ -364,13 +457,13 @@ impl V2 {
                 .and_then(|i| self.samples.get(i))
             {
                 Some(sample) if sample.seq == host_seq => {
-                    sample.at_us + u64::from(meta.gyro_held_us)
+                    sample.at_us + u64::from(timing_meta.gyro_held_us)
                 }
                 _ => earliest,
             }
         }
         .clamp(earliest, now_us);
-        let axis = usize::from(meta.has(meta_flags::GYRO_YAW_Z));
+        let axis = usize::from(gain_meta.has(meta_flags::GYRO_YAW_Z));
         let first = self
             .samples
             .iter()
@@ -390,7 +483,10 @@ impl V2 {
                 angle[1] += sample.rate[axis][1] * held;
             }
         }
-        [meta.gyro_gain[0] * angle[0], meta.gyro_gain[1] * angle[1]]
+        [
+            gain_meta.gyro_gain[0] * angle[0],
+            gain_meta.gyro_gain[1] * angle[1],
+        ]
     }
 
     /// Host-measured camera angular velocity in picture pixels per second for `frame`

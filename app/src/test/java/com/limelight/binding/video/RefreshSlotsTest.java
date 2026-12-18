@@ -223,6 +223,45 @@ public class RefreshSlotsTest {
         assertEquals(VSYNC + INTERVAL_120, RefreshSlots.firstVsyncNs(VSYNC - 500_000L, VSYNC, INTERVAL_120, 0L));
     }
 
+    @Test public void sustainedOneRefreshHoldReleasesAfter300MsWhilePreservingShortBursts() {
+        // Nightjar #7 (Shield L1_BAL / D_BAL): one early frame latches a 1-refresh (+16.67 ms) hold.
+        // Short bursts (< 300 ms) stay unshared, while a sustained hold releases back to earliest.
+        long vsync = VSYNC;
+        slots.plan(vsync + 2_000_000L, vsync, INTERVAL_60, DEADLINE_60, slot);
+        assertEquals(0L, slot.holdNs);
+        slots.plan(vsync + 4_000_000L, vsync, INTERVAL_60, DEADLINE_60, slot);
+        assertFalse(slot.shared);
+        assertEquals(INTERVAL_60, slot.holdNs);
+
+        // Stay held without sharing for 267 ms (short burst / jitter absorption).
+        for (int i = 0; i < 16; i++) {
+            vsync += INTERVAL_60;
+            slots.plan(vsync + 2_000_000L, vsync, INTERVAL_60, DEADLINE_60, slot);
+            assertFalse("frame " + i, slot.shared);
+            assertEquals(INTERVAL_60, slot.holdNs);
+        }
+
+        boolean released = false;
+        for (int i = 0; i < 5; i++) {
+            vsync += INTERVAL_60;
+            slots.plan(vsync + 2_000_000L, vsync, INTERVAL_60, DEADLINE_60, slot);
+            if (slot.shared) {
+                assertEquals(0L, slot.holdNs);
+                released = true;
+                break;
+            }
+            assertEquals(INTERVAL_60, slot.holdNs);
+        }
+        assertTrue("sustained 1-refresh hold must release after 300 ms", released);
+
+        for (int i = 0; i < 180; i++) {
+            vsync += INTERVAL_60;
+            slots.plan(vsync + 2_000_000L, vsync, INTERVAL_60, DEADLINE_60, slot);
+            assertFalse("post-release frame " + i, slot.shared);
+            assertEquals(0L, slot.holdNs);
+        }
+    }
+
     private long plan2(long releaseNs, long intervalNs, long deadlineNs) {
         slots.plan(releaseNs, VSYNC, intervalNs, deadlineNs, slot);
         return slot.vsyncNs;

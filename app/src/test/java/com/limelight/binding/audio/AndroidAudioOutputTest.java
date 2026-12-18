@@ -3,7 +3,10 @@ package com.limelight.binding.audio;
 import android.app.Application;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTrack;
 
 import org.junit.Test;
@@ -48,6 +51,12 @@ public class AndroidAudioOutputTest {
             return attached;
         }
 
+        int measuredLatencyMs;
+
+        @Override int measuredLatencyMillis() {
+            return measuredLatencyMs;
+        }
+
         // Thrown once a track exists, as when the framework fails it before it plays.
         RuntimeException trackFailure;
 
@@ -66,9 +75,14 @@ public class AndroidAudioOutputTest {
 
         // The framework minimum in bytes; negative asks the platform.
         int minBytes = -1;
+        boolean passthroughPcm;
 
         @Override int minBufferBytes() {
             return minBytes >= 0 ? minBytes : super.minBufferBytes();
+        }
+
+        @Override boolean isPassthroughPcm() {
+            return passthroughPcm;
         }
 
         @Override long uptimeMillis() {
@@ -181,9 +195,9 @@ public class AndroidAudioOutputTest {
         renderer.cleanup();
     }
 
-    // With effects on (or before Android 12L), surround takes AudioTrack, and the fast path is not granted
-    // to a 6 or 8 channel track: it runs on the normal mixer. On a Retroid Pocket 6 the 5.1 minimum is 3844
-    // frames; the old two-packet buffer underran 118 times a minute there.
+    // With effects on (or before Android 12L), surround takes AudioTrack. Multichannel tracks never
+    // request PERFORMANCE_MODE_LOW_LATENCY, allocate at max(bufferSize, minBufferBytes) aligned to
+    // frame size without inflating capacity, and never shrink below capacity via setBufferSizeInFrames().
     @Test public void surroundTracksRefusedTheFastPathKeepTheirMinimumAndSizeBytesPerChannel() {
         int[][] layouts = {{6, 0x3F}, {8, 0x63F}};
         for (int[] layout : layouts) {
@@ -195,24 +209,191 @@ public class AndroidAudioOutputTest {
                     48000, 240));
             String report = audioReport();
             assertTrue(report, report.contains("channels=" + channels + ","));
-            // Two packets of 240 frames, two bytes per sample.
-            assertTrue(report, report.contains("bufferBytes=" + 240 * channels * 2 * 2 + ","));
+            assertTrue(report, report.contains("bufferBytes=" + 3844 * channels * 2 + ","));
+            assertTrue(report, report.contains("lowLatency=false"));
             assertTrue(report, report.contains("perfMode=none"));
             assertTrue(report, report.contains("minBufferFrames=3844"));
             assertTrue(report, report.contains("floorFrames=3844"));
             assertTrue(report, report.contains("nativeRate=48000"));
+            assertNull("multichannel tracks disable dynamic buffer shrinking",
+                    ReflectionHelpers.getField(renderer, "bufferPolicy"));
 
             renderer.cleanup();
         }
     }
 
-    @Test public void surroundTrackOnAGrantedFastPathKeepsTheTwoPacketFloor() {
+    private static final class RecordingTrack extends AudioTrack {
+        final int capacityFrames;
+        int setBufferSizeCalls;
+        int playbackHead;
+        int writes;
+
+        RecordingTrack(int channelConfig, int sampleRate, int bufferBytes, int channels) {
+            super(AudioOutputSupport.pcmAttributes(false, false),
+                    new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelConfig)
+                            .build(),
+                    bufferBytes,
+                    AudioTrack.MODE_STREAM,
+                    AudioManager.AUDIO_SESSION_ID_GENERATE);
+            this.capacityFrames = bufferBytes / (channels * 2);
+        }
+
+        @Override public int setBufferSizeInFrames(int bufferSizeInFrames) {
+            setBufferSizeCalls++;
+            return bufferSizeInFrames;
+        }
+
+        @Override public int getBufferSizeInFrames() {
+            return capacityFrames;
+        }
+
+        @Override public int getBufferCapacityInFrames() {
+            return capacityFrames;
+        }
+
+        @Override public int getPlaybackHeadPosition() {
+            return playbackHead;
+        }
+
+        @Override public int getUnderrunCount() {
+            return 0;
+        }
+
+        @Override public int write(short[] audioData, int offsetInShorts, int sizeInShorts) {
+            writes++;
+            return sizeInShorts;
+        }
+    }
+
+    private static final class MultichannelProbeRenderer extends AndroidAudioRenderer {
+        final List<Boolean> requestedLowLatency = new ArrayList<>();
+        final List<Integer> requestedBufferBytes = new ArrayList<>();
+        final List<RecordingTrack> createdTracks = new ArrayList<>();
+        int rate = 48000;
+        int minBytes = 3844 * 6 * 2;
+        int burst = 864;
+        int pendingMs;
+        long now = 1000;
+        int recreations;
+
+        MultichannelProbeRenderer(Context context) {
+            super(context, false, null);
+        }
+
+        @Override int nativeOutputRate() { return rate; }
+        @Override int minBufferBytes() { return minBytes; }
+        @Override int outputFramesPerBuffer() { return burst; }
+        @Override int pendingAudioMs() { return pendingMs; }
+        @Override long uptimeMillis() { return now; }
+        @Override int trackPerformanceMode() { return AudioBufferPolicy.PERF_LOW_LATENCY; }
+
+        @Override AudioTrack createAudioTrack(int channelConfig, int sampleRate, int bufferSize, boolean lowLatency) {
+            requestedLowLatency.add(lowLatency);
+            requestedBufferBytes.add(bufferSize);
+            RecordingTrack created = new RecordingTrack(channelConfig, sampleRate, bufferSize, channels);
+            createdTracks.add(created);
+            return created;
+        }
+
+        @Override boolean recreateAudioTrack() {
+            recreations++;
+            return super.recreateAudioTrack();
+        }
+    }
+
+    @Test public void multichannelTrackNeverRequestsLowLatencyNeverInflatesAndNeverShrinks() {
+        MultichannelProbeRenderer renderer = new MultichannelProbeRenderer(RuntimeEnvironment.getApplication());
+        assertEquals(0, renderer.setup(SURROUND_51, 48000, 240));
+        assertEquals("never tries lowLatency on 5.1 even with native rate match and effects off",
+                List.of(false), renderer.requestedLowLatency);
+        assertEquals("allocates minBufferBytes aligned to frame size without inflating to 150-250 ms",
+                List.of(3844 * 6 * 2), renderer.requestedBufferBytes);
+        assertEquals(1, renderer.createdTracks.size());
+        RecordingTrack track = renderer.createdTracks.get(0);
+        assertEquals("must never call setBufferSizeInFrames() on multichannel setup", 0, track.setBufferSizeCalls);
+        assertEquals(3844, (int) ReflectionHelpers.getField(renderer, "reserveFrames"));
+        assertNull(ReflectionHelpers.getField(renderer, "bufferPolicy"));
+
+        // Advancing well past the 30 s tuneBuffer shrink interval must never shrink a multichannel track.
+        track.playbackHead = 240;
+        short[] packet = new short[240 * 6];
+        for (int i = 0; i < 65; i++) {
+            renderer.now += 1000;
+            renderer.playDecodedAudio(packet, packet.length);
+        }
+        assertEquals("tuneBuffer() must never shrink multichannel tracks", 0, track.setBufferSizeCalls);
+        renderer.cleanup();
+    }
+
+    @Test public void passthroughPcmUsesMediaMovieAttributesMatchingProbing() {
+        AudioAttributes passthrough = AudioOutputSupport.pcmAttributes(true, false);
+        assertEquals(AudioAttributes.USAGE_MEDIA, passthrough.getUsage());
+        assertEquals(AudioAttributes.CONTENT_TYPE_MOVIE, passthrough.getContentType());
+        AudioAttributes normal = AudioOutputSupport.pcmAttributes(false, false);
+        assertEquals(AudioAttributes.USAGE_GAME, normal.getUsage());
+
         UnavailableOutput renderer = new UnavailableOutput(RuntimeEnvironment.getApplication());
         renderer.rate = 48000;
-        renderer.perfMode = AudioBufferPolicy.PERF_LOW_LATENCY;
         renderer.minBytes = 3844 * 6 * 2;
-        assertEquals(0, renderer.setup(new com.limelight.nvstream.jni.MoonBridge.AudioConfiguration(6, 0x3F), 48000, 240));
-        assertTrue(audioReport(), audioReport().contains("floorFrames=480"));
+        renderer.passthroughPcm = true;
+        assertEquals(0, renderer.setup(SURROUND_51, 48000, 96));
+        assertTrue(Boolean.TRUE.equals(ReflectionHelpers.getField(renderer, "passthroughPcm")));
+        assertTrue(audioReport(), audioReport().contains("passthroughPcm=true"));
+        assertTrue(audioReport(), audioReport().contains("lowLatency=false"));
+        renderer.cleanup();
+    }
+
+    @Test public void stalledPlaybackHeadAtZeroDoesNotLatchSilenceAndRecreatesOnce() {
+        MultichannelProbeRenderer renderer = new MultichannelProbeRenderer(RuntimeEnvironment.getApplication());
+        assertEquals(0, renderer.setup(SURROUND_51, 48000, 240));
+        RecordingTrack firstTrack = renderer.createdTracks.get(0);
+        short[] packet = new short[240 * 6];
+
+        // 148 packets (740 ms) written while getPlaybackHeadPosition() stays frozen at 0 (AVR re-locking).
+        // Total written (35,520 frames = 740 ms) far exceeds reserveFrames (3844) + 40 ms, yet dropLate
+        // must never latch silence while pendingMs is small.
+        for (int i = 0; i < 148; i++) {
+            renderer.playDecodedAudio(packet, packet.length);
+            renderer.now += 5;
+        }
+        assertEquals(148, firstTrack.writes);
+        assertEquals(Long.valueOf(0), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+        assertEquals(0, renderer.recreations);
+
+        // At >= 750 ms with head still 0, recreate the stalled Direct HDMI track once.
+        renderer.now = 1000 + AudioTrackBackend.STALLED_HEAD_RECREATE_MS;
+        renderer.playDecodedAudio(packet, packet.length);
+        assertEquals(1, renderer.recreations);
+        assertEquals(2, renderer.createdTracks.size());
+        RecordingTrack secondTrack = renderer.createdTracks.get(1);
+        assertEquals(1, secondTrack.writes);
+        assertEquals(Long.valueOf(0), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+
+        // If the recreated track also stays at head 0, do not recreate in a loop and still keep writing.
+        renderer.now += 2000;
+        renderer.playDecodedAudio(packet, packet.length);
+        assertEquals("stalled-head recreation triggers at most once without head progress", 1, renderer.recreations);
+        assertEquals(2, secondTrack.writes);
+        assertEquals(Long.valueOf(0), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+
+        // Once the AVR locks and head advances, queuedFrames > reserveFrames still does not drop when
+        // pendingMs == 0, while genuine late network packets (>= 40 ms pending on a full track) drop.
+        for (int i = 0; i < 16; i++) {
+            renderer.playDecodedAudio(packet, packet.length);
+        }
+        secondTrack.playbackHead = 240;
+        renderer.pendingMs = 0;
+        renderer.playDecodedAudio(packet, packet.length);
+        assertEquals(19, secondTrack.writes);
+        assertEquals(Long.valueOf(0), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+
+        renderer.pendingMs = 45;
+        renderer.playDecodedAudio(packet, packet.length);
+        assertEquals(19, secondTrack.writes);
+        assertEquals(Long.valueOf(1), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
         renderer.cleanup();
     }
 
@@ -243,6 +424,34 @@ public class AndroidAudioOutputTest {
         renderer.refreshRoute(0);
         assertEquals("unknown (attached: speaker+usb-headset)", ReflectionHelpers.getField(renderer, "routes"));
         ReflectionHelpers.setField(renderer, "nativeAudio", 0L);
+    }
+
+    @Test public void bluetoothRoutePushesItsMeasuredAvOffsetAndWiredAndCleanupClearIt() {
+        UnavailableOutput renderer = new UnavailableOutput(RuntimeEnvironment.getApplication());
+        renderer.attached = new int[][] {{1, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER},
+                {7, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP}, {9, AudioDeviceInfo.TYPE_WIRED_HEADPHONES}};
+        ReflectionHelpers.setField(renderer, "nativeAudio", 1L);
+        renderer.measuredLatencyMs = 150;
+        renderer.refreshRoute(7);
+        assertEquals(130, AvSyncOffset.currentOffsetMs());
+
+        // A wired route pushes no delay, whatever was measured there.
+        renderer.refreshRoute(9);
+        assertEquals(0, AvSyncOffset.currentOffsetMs());
+
+        // Unmeasured Bluetooth (the fallback answer today) also pushes none.
+        renderer.measuredLatencyMs = 0;
+        renderer.refreshRoute(7);
+        assertEquals(0, AvSyncOffset.currentOffsetMs());
+
+        renderer.refreshRoute(9);
+        renderer.measuredLatencyMs = 150;
+        renderer.refreshRoute(7);
+        assertEquals(130, AvSyncOffset.currentOffsetMs());
+        // The fake native handle must go before cleanup closes a stream that never opened.
+        ReflectionHelpers.setField(renderer, "nativeAudio", 0L);
+        renderer.cleanup();
+        assertEquals(0, AvSyncOffset.currentOffsetMs());
     }
 
     private static final class EncodedRenderer extends AndroidAudioRenderer {
@@ -324,16 +533,29 @@ public class AndroidAudioOutputTest {
     }
 
     @Test public void passthroughFramesKeepTheBoundOnPendingAudioAndStopWithTheStream() {
-        EncodedRenderer renderer = new EncodedRenderer();
-        assertEquals(0, renderer.setupEncoded(SURROUND_51, AudioPassthrough.CODEC_AC3));
-        renderer.pendingMs = 40;
-        renderer.playEncodedAudio(new byte[2560], 2560);
-        assertTrue(renderer.writes.isEmpty());
-        assertEquals(Long.valueOf(1), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
-        renderer.pendingMs = 0;
-        renderer.stop();
-        renderer.playEncodedAudio(new byte[2560], 2560);
-        assertTrue(renderer.writes.isEmpty());
+        assertTrue("AC3/E-AC3 threshold must cover at least 3 x 32 ms frames",
+                AudioEncodedOutput.LATE_BOUND_MS >= 96 && AudioEncodedOutput.LATE_BOUND_MS >= 100);
+        for (int codec : new int[] {AudioPassthrough.CODEC_AC3, AudioPassthrough.CODEC_EAC3}) {
+            EncodedRenderer renderer = new EncodedRenderer();
+            assertEquals(0, renderer.setupEncoded(SURROUND_51, codec));
+            // 2 queued AC3/E-AC3 frames (64 ms) and 3 queued frames (96 ms) must not drop.
+            renderer.pendingMs = 64;
+            renderer.playEncodedAudio(new byte[2560], 2560);
+            renderer.pendingMs = 96;
+            renderer.playEncodedAudio(new byte[2560], 2560);
+            assertEquals(List.of(2560, 2560), renderer.writes);
+            assertEquals(Long.valueOf(0), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+
+            renderer.pendingMs = AudioEncodedOutput.LATE_BOUND_MS;
+            renderer.playEncodedAudio(new byte[2560], 2560);
+            assertEquals(2, renderer.writes.size());
+            assertEquals(Long.valueOf(1), ReflectionHelpers.<Long>getField(renderer, "lateDropped"));
+
+            renderer.pendingMs = 0;
+            renderer.stop();
+            renderer.playEncodedAudio(new byte[2560], 2560);
+            assertEquals(2, renderer.writes.size());
+        }
     }
 
     @Test public void aaudioPositionalMasksShiftDownFromAndroidChannelConfigs() {

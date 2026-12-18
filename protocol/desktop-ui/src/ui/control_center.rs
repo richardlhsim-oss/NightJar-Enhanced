@@ -20,7 +20,7 @@ use super::{feedback_hook, glass};
 use crate::glyphs::{self, Piece};
 use crate::input_source::InputSource;
 use crate::strings::{en, tr};
-use crate::theme::{obsidian_ruby as ob, regular, semibold, text};
+use crate::theme::{bold, obsidian_ruby as ob, regular, semibold, text};
 
 /// The round of the dock's corners that face the video.
 pub const RADIUS: f32 = 24.0;
@@ -68,11 +68,21 @@ pub struct State {
     /// Horizontal arrow started from this page widget; keep it inside the page if focus strays
     /// into the footer on an odd-card row.
     horiz_from: Option<Id>,
+    /// Where the scrolling page showed last frame, for Up and Down ([`vertical_target`]).
+    page_area: Option<Rect>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tab: DrawerTab::Quick, focus: None, open: false, on_tabs: false, step: None, horiz_from: None }
+        Self {
+            tab: DrawerTab::Quick,
+            focus: None,
+            open: false,
+            on_tabs: false,
+            step: None,
+            horiz_from: None,
+            page_area: None,
+        }
     }
 }
 
@@ -143,7 +153,13 @@ pub struct Geometry {
 /// The dock at the right edge over the window's whole height (full width for content — no narrow
 /// vertical left rail), compact in a narrow window; bottom sheet only on tall narrow portrait.
 pub fn geometry(screen: Rect) -> Geometry {
-    let placement = model::placement(FormFactor::Desktop, screen.width(), screen.height());
+    geometry_for(screen, FormFactor::Desktop, super::safe_area::SafeAreaInsets::ZERO)
+}
+
+/// [`geometry`] with explicit [`FormFactor`] and [`SafeAreaInsets`] so portrait iPhones use a
+/// bottom sheet and landscape iPhones/iPads keep content clear of notches and home indicators.
+pub fn geometry_for(screen: Rect, form: FormFactor, safe: super::safe_area::SafeAreaInsets) -> Geometry {
+    let placement = model::placement(form, screen.width(), screen.height());
     match placement {
         Placement::Dock => {
             let width = if screen.width() < COMPACT_BELOW {
@@ -151,16 +167,39 @@ pub fn geometry(screen: Rect) -> Geometry {
             } else {
                 tokens::SIZE_CONTROL_CENTER_WIDTH
             };
-            let panel = Rect::from_min_max(pos2(screen.right() - width.min(screen.width()), screen.top()), screen.max);
-            let content = panel.shrink(MARGIN);
+            let panel_w = (width + safe.right).min(screen.width());
+            let panel = Rect::from_min_max(pos2(screen.right() - panel_w, screen.top()), screen.max);
+            let content = Rect::from_min_max(
+                pos2(panel.left() + MARGIN, panel.top() + MARGIN + safe.top),
+                pos2(panel.right() - MARGIN - safe.right, panel.bottom() - MARGIN - safe.bottom),
+            );
             Geometry { placement, panel, content }
         }
         Placement::Sheet => {
             let panel = Rect::from_min_max(pos2(screen.left(), screen.bottom() - (screen.height() * SHEET_PART).round()), screen.max);
-            let content = panel.shrink(MARGIN);
+            let content = Rect::from_min_max(
+                pos2(panel.left() + MARGIN + safe.left, panel.top() + MARGIN),
+                pos2(panel.right() - MARGIN - safe.right, panel.bottom() - MARGIN - safe.bottom),
+            );
             Geometry { placement, panel, content }
         }
     }
+}
+
+/// iPhone Duo half open: the Control Center keeps to one side of the fold, the pane below it while the
+/// phone stands with the picture above, else the pane at its right. `None` when flat or closed.
+fn duo_geometry(screen: Rect, safe: super::safe_area::SafeAreaInsets, duo: super::safe_area::Duo) -> Option<Geometry> {
+    let (placement, panel) = match duo.lower_pane(screen) {
+        Some(pane) => (Placement::Sheet, pane),
+        None => (Placement::Dock, duo.right_pane(screen)?),
+    };
+    let left = if placement == Placement::Sheet { safe.left } else { 0.0 };
+    let top = if placement == Placement::Dock { safe.top } else { 0.0 };
+    let content = Rect::from_min_max(
+        pos2(panel.left() + MARGIN + left, panel.top() + MARGIN + top),
+        pos2(panel.right() - MARGIN - safe.right, panel.bottom() - MARGIN - safe.bottom),
+    );
+    Some(Geometry { placement, panel, content })
 }
 
 /// What one frame of the Control Center shows around its page.
@@ -218,13 +257,20 @@ fn paint_panel(ui: &Ui, g: &Geometry, _surface: Surface) {
     };
     let fill = if high { ob::GLASS_SOLID_FILL } else { ob::DRAWER_PANEL_FILL };
     ui.painter().rect_filled(g.panel, corners, fill);
-    let (width, rim_color) = if high {
-        (2.0, ob::GLASS_SOLID_RIM)
-    } else {
-        (1.0, ob::DRAWER_PANEL_RIM)
-    };
     let mut shapes = Vec::new();
-    glass::rim(&mut shapes, ctx, outer, RADIUS, width, &|_| rim_color);
+    if high {
+        glass::rim(&mut shapes, ctx, outer, RADIUS, 2.0, &|_| ob::GLASS_SOLID_RIM);
+    } else {
+        // Luminous 1 px top-to-bottom specular rim over Smoked Obsidian (zero stream-time blur).
+        let top_y = outer.top();
+        let h = outer.height().max(1.0);
+        let rim_top = ob::DRAWER_PANEL_RIM_TOP;
+        let rim_bot = ob::DRAWER_PANEL_RIM;
+        glass::rim(&mut shapes, ctx, outer, RADIUS, 1.0, &|p| {
+            let t = ((p.y - top_y) / h).clamp(0.0, 1.0);
+            rim_top.lerp_to_gamma(rim_bot, t)
+        });
+    }
     ui.painter().extend(shapes);
 }
 
@@ -250,10 +296,10 @@ fn header(ui: &mut Ui, rect: Rect, frame: &Frame<'_>) -> f32 {
                 ui.painter().galley(pos2(rect.right() - w, rect.top() + 4.0), g, quiet);
                 w + 10.0
             }
-            InputSource::None => 0.0,
+            InputSource::None | InputSource::Remote => 0.0,
         }
     };
-    let title = line(ui, frame.title, semibold(text::CARD_TITLE), ink, (rect.width() - hint_w).max(80.0));
+    let title = line(ui, frame.title, bold(text::CARD_TITLE), ink, (rect.width() - hint_w).max(80.0));
     let top = rect.top() + 1.0;
     let mode_top = top + title.size().y + 3.0;
     ui.painter().galley(pos2(rect.left(), top), title, ink);
@@ -433,7 +479,10 @@ pub fn show(
     footer: impl FnOnce(&mut Ui),
 ) -> Shown {
     let screen = ctx.content_rect();
-    let g = geometry(screen);
+    let safe = super::safe_area::safe_area(ctx);
+    let g = super::safe_area::duo(ctx)
+        .and_then(|duo| duo_geometry(screen, safe, duo))
+        .unwrap_or_else(|| geometry_for(screen, super::safe_area::form_factor(ctx), safe));
     if !state.open {
         state.open = true;
         if let Some(id) = state.focus {
@@ -479,6 +528,43 @@ pub fn show(
                     )
                 })
         });
+    // Up and Down go by the page's rows first, scrolled out of sight or not (`vertical_target`).
+    let down = ctx.input(|i| {
+        if i.pointer.any_pressed() || i.pointer.any_released() {
+            return None;
+        }
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::Key {
+                key: Key::ArrowUp,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.any() => Some(false),
+            egui::Event::Key {
+                key: Key::ArrowDown,
+                pressed: true,
+                modifiers,
+                ..
+            } if !modifiers.any() => Some(true),
+            _ => None,
+        })
+    });
+    if let Some(down) = down
+        && let Some(page) = state.page_area
+        && !ctx.text_edit_focused()
+        && !egui::Popup::is_any_open(ctx)
+        && let Some(focused) = ctx.memory(|m| m.focused())
+        && let Some(target) = vertical_target(ctx, focused, down, page)
+    {
+        ctx.memory_mut(|m| {
+            if let Some(id) = target {
+                m.request_focus(id);
+            }
+            // egui's own pick (end of the pass) would undo this one.
+            m.move_focus(egui::FocusDirection::None);
+        });
+        ctx.request_repaint();
+    }
     let mut shown = Shown::default();
     let mut footer_area = Rect::NOTHING;
     let mut page_area = Rect::NOTHING;
@@ -574,7 +660,100 @@ pub fn show(
         let leaving = ctx.read_response(id).is_some_and(|r| footer_area.intersects(r.rect));
         state.focus = (!leaving).then_some(id);
     }
+    state.page_area = (page_area.height() > 8.0).then_some(page_area);
     shown
+}
+
+/// Where Up (`down` false) or Down goes from `focused`, by last frame's layout: Some(None) to stay,
+/// None when `focused` is not the Control Center's. egui's own pick weighs a page row scrolled out
+/// of sight where it is laid out, beyond the page's visible part: from the last row in sight,
+/// Return to stream scored nearer than the next row; and from Return to stream that row, laid
+/// out under it, scored as the way down, so Down went back into the page. Here a page row goes to
+/// the page's next row, in sight or not (the page scrolls to it), and leaves the page only past
+/// its first or last row; from the tab bar or the footer only what shows counts.
+fn vertical_target(ctx: &Context, focused: Id, down: bool, page: Rect) -> Option<Option<Id>> {
+    let (from, widgets) = ctx.viewport(|v| {
+        let from = *v.prev_pass.widgets.get(focused)?;
+        let widgets: Vec<egui::WidgetRect> = v
+            .prev_pass
+            .widgets
+            .get_layer(from.layer_id)
+            .copied()
+            .collect();
+        Some((from, widgets))
+    })?;
+    if from.layer_id.id != Id::unique("control-center") {
+        return None;
+    }
+    // A row the page's scroll hides entirely is clipped to nothing; only the page clips.
+    let in_page = |w: &egui::WidgetRect| {
+        !w.interact_rect.is_positive() || page.contains(w.interact_rect.center())
+    };
+    let candidates = || {
+        widgets
+            .iter()
+            .filter(|w| w.id != focused && w.visible && w.enabled && w.sense.is_focusable())
+    };
+    let shown_outside = || {
+        candidates()
+            .filter(|w| w.interact_rect.is_positive() && !in_page(w))
+            .map(|w| (w.id, w.interact_rect))
+    };
+    Some(if in_page(&from) {
+        nearest(
+            from.rect,
+            down,
+            candidates().filter(|w| in_page(w)).map(|w| (w.id, w.rect)),
+        )
+        .or_else(|| nearest(from.interact_rect, down, shown_outside()))
+    } else {
+        let shown_in_page = candidates()
+            .filter(|w| w.interact_rect.is_positive() && in_page(w))
+            .map(|w| (w.id, w.interact_rect));
+        nearest(
+            from.interact_rect,
+            down,
+            shown_in_page.chain(shown_outside()),
+        )
+    })
+}
+
+/// The nearest of `candidates` below `from` (above it unless `down`), scored as egui scores its
+/// own moves; of two equally near, the one more in line, then the left one (Disconnect before Quit
+/// game under Return to stream).
+fn nearest(from: Rect, down: bool, candidates: impl Iterator<Item = (Id, Rect)>) -> Option<Id> {
+    // As egui: ranges that overlap by half the shorter are level.
+    fn range_diff(a: egui::Rangef, b: egui::Rangef) -> f32 {
+        if a.intersection(b).span() >= 0.5 * b.span().min(a.span()) {
+            0.0
+        } else {
+            a.center() - b.center()
+        }
+    }
+    let way = if down { 1.0 } else { -1.0 };
+    candidates
+        .filter_map(|(id, rect)| {
+            let to = vec2(
+                range_diff(rect.x_range(), from.x_range()),
+                range_diff(rect.y_range(), from.y_range()),
+            );
+            let cos = to.normalized().y * way;
+            // Within 45° of straight up or down (a NaN, for a candidate level both ways, is not).
+            (cos >= std::f32::consts::FRAC_1_SQRT_2).then(|| {
+                (
+                    to.length() / (cos * cos),
+                    (rect.center().x - from.center().x).abs(),
+                    rect.left(),
+                    id,
+                )
+            })
+        })
+        .min_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+        })
+        .map(|(.., id)| id)
 }
 
 #[cfg(test)]

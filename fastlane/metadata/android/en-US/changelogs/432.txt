@@ -1,0 +1,4 @@
+• Audio output device setting (Automatic avoids DualSense/DS5Dongle USB audio stealing Fire TV/HDMI sound).
+• Customize Android 14+ stylus buttons (Primary, Secondary, Tertiary, Tail).
+• Clipboard hotkeys (Ctrl+Alt+Shift+V/C) & instant Diagnostics copy sync.
+• Fixed Trackpad cursor guard, Stream here too mirroring, Esc hold, AV1 Dolby Vision framing, and direct HDR10+ log status.

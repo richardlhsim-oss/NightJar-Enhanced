@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The TV library's cards: the chips over a poster and the colours they need beside the theme's amber. -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- A game running now: the dot of the Running chip. Green reads as "live" next to the amber the rest of the app uses. -->
     <!-- The night ok tone in both themes, because the chip always sits on the dark scrim over art. -->
     <color name="status_live">@color/night_status_ok</color>
@@ -13,6 +13,7 @@
 
     <style name="TextAppearance.Nightjar.CardChip" parent="TextAppearance.Nightjar.Caption">
         <item name="android:textSize">13sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">16sp</item>
         <item name="lineHeight">16sp</item>
         <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
         <item name="fontFamily">?attr/nightjarFaceStrong</item>
@@ -21,17 +22,20 @@
 
     <style name="TextAppearance.Nightjar.CardChip.Compact">
         <item name="android:textSize">11.5sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">14sp</item>
         <item name="lineHeight">14sp</item>
     </style>
 
     <style name="TextAppearance.Nightjar.CardChip.Small">
         <item name="android:textSize">10sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">12sp</item>
         <item name="lineHeight">12sp</item>
     </style>
 
     <!-- The count on a row's "All N" tile. -->
     <style name="TextAppearance.Nightjar.TileCount" parent="TextAppearance.Nightjar.ScreenTitle">
         <item name="android:textSize">40sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">48sp</item>
         <item name="lineHeight">48sp</item>
     </style>
 

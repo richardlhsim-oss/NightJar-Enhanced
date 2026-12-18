@@ -45,7 +45,7 @@ fn event(kind: SDL_EventType) -> SDL_Event {
 /// mark is cleared, so the queued button up still holds motion back after the down went out.
 #[test]
 fn a_stale_mark_does_not_let_motion_pass_a_queued_release() {
-    let (ordered, queued) = (AtomicU32::new(0), AtomicU32::new(0));
+    let (ordered, queued, queued_pads) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
     let mut down = event(SDL_EVENT_MOUSE_BUTTON_DOWN);
     mark(&mut down, ORDERED, Some(&ordered));
     let mut motion = down;
@@ -55,11 +55,11 @@ fn a_stale_mark_does_not_let_motion_pass_a_queued_release() {
     up.r#type = SDL_EVENT_MOUSE_BUTTON_UP.0;
     mark(&mut up, ORDERED, Some(&ordered));
     assert_eq!(ordered.load(Ordering::Acquire), 2);
-    release(&ordered, &queued, &down);
-    release(&ordered, &queued, &motion);
+    release(&ordered, &queued, &queued_pads, &down);
+    release(&ordered, &queued, &queued_pads, &motion);
     assert_eq!(ordered.load(Ordering::Acquire), 1, "the release still waits");
-    release(&ordered, &queued, &up);
-    release(&ordered, &queued, &up);
+    release(&ordered, &queued, &queued_pads, &up);
+    release(&ordered, &queued, &queued_pads, &up);
     assert_eq!(ordered.load(Ordering::Acquire), 0, "and never below zero");
 }
 
@@ -76,7 +76,7 @@ fn the_touchpads_pointer_stays_on_the_main_loop_while_contacts_go_out() {
     assert_eq!(verdict(SDL_EVENT_MOUSE_MOTION, SDL_MouseID(7), true, 0, false, false), Verdict::Sent);
 }
 
-const KEYS: KeyRules = KeyRules { system_keys: false, right_alt_as_meta: false };
+const KEYS: KeyRules = KeyRules { system_keys: false, right_alt_as_meta: false, swap_macos_modifiers: false };
 const PRESENTING: Rules = Rules { keys: Some(KEYS), clicks: Some(ClickRules { nav_buttons: true }), pads: true };
 
 /// Outside the present the main loop reads its events itself and may change what they do, so
@@ -84,7 +84,7 @@ const PRESENTING: Rules = Rules { keys: Some(KEYS), clicks: Some(ClickRules { na
 #[test]
 fn keys_clicks_and_controllers_leave_from_the_filter_only_during_the_present() {
     let a = direct_key(Some(PRESENTING), (0, 0), SDL_SCANCODE_A, SDL_KMOD_NONE, true).expect("A while presenting");
-    assert_eq!(Some(a), key_input(SDL_SCANCODE_A, SDL_KMOD_NONE, false, false), "mapped as the main loop maps it");
+    assert_eq!(Some(a), key_input(SDL_SCANCODE_A, SDL_KMOD_NONE, false, false, false), "mapped as the main loop maps it");
     assert!(direct_click(Some(PRESENTING), (0, 0), true).is_some());
     assert!(direct_pad(Some(PRESENTING), (0, 0)));
     assert_eq!(direct_key(None, (0, 0), SDL_SCANCODE_A, SDL_KMOD_NONE, true), None);
@@ -119,9 +119,9 @@ fn shortcuts_and_keys_without_a_code_stay_on_the_main_loop() {
     assert!(direct_key(Some(PRESENTING), (0, 0), SDL_SCANCODE_TAB, chord, false).is_some(), "the chord's release");
     assert!(direct_key(Some(PRESENTING), (0, 0), SDL_SCANCODE_TAB, SDL_KMOD_NONE, true).is_some(), "Tab alone");
     assert_eq!(direct_key(Some(PRESENTING), (0, 0), SDL_SCANCODE_UNKNOWN, SDL_KMOD_NONE, true), None);
-    let with_system_keys = Rules { keys: Some(KeyRules { system_keys: true, right_alt_as_meta: false }), ..PRESENTING };
+    let with_system_keys = Rules { keys: Some(KeyRules { system_keys: true, right_alt_as_meta: false, swap_macos_modifiers: false }), ..PRESENTING };
     for volume in [SDL_SCANCODE_MUTE, SDL_SCANCODE_VOLUMEDOWN, SDL_SCANCODE_VOLUMEUP] {
-        assert_eq!(key_input(volume, SDL_KMOD_NONE, true, false), None);
+        assert_eq!(key_input(volume, SDL_KMOD_NONE, true, false, false), None);
         assert_eq!(direct_key(Some(with_system_keys), (0, 0), volume, SDL_KMOD_NONE, true), None);
     }
 }
@@ -135,26 +135,30 @@ fn touch_pen_and_touchpad_clicks_stay_on_the_main_loop() {
 /// nothing back; queued keys, controller events and applied actions hold until handled.
 #[test]
 fn marks_tell_the_main_loop_what_was_sent_and_what_still_holds() {
-    let (ordered, queued) = (AtomicU32::new(0), AtomicU32::new(0));
+    let (ordered, queued, queued_pads) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
     let mut key = event(SDL_EVENT_KEY_DOWN);
     mark(&mut key, SENT, None);
     assert!(sent(&key));
     assert_eq!(acted(&key), None);
-    release(&ordered, &queued, &key);
-    assert_eq!((ordered.load(Ordering::Acquire), queued.load(Ordering::Acquire)), (0, 0));
+    release(&ordered, &queued, &queued_pads, &key);
+    assert_eq!((ordered.load(Ordering::Acquire), queued.load(Ordering::Acquire), queued_pads.load(Ordering::Acquire)), (0, 0, 0));
     mark(&mut key, QUEUED, Some(&queued));
     assert!(!sent(&key));
     let mut pad = event(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
     for action in ACTIONS {
-        mark(&mut pad, acted_mark(action), Some(&queued));
+        mark(&mut pad, acted_mark(action), Some(&queued_pads));
         assert_eq!(acted(&pad), Some(action));
         assert!(!sent(&pad));
-        release(&ordered, &queued, &pad);
+        release(&ordered, &queued, &queued_pads, &pad);
     }
+    mark(&mut pad, QUEUED_PAD, Some(&queued_pads));
+    assert_eq!(queued_pads.load(Ordering::Acquire), 1);
+    // Simulates SDL_FlushEvents discarding gamepad events without losing the queued key count.
+    queued_pads.store(0, Ordering::Release);
     assert_eq!(queued.load(Ordering::Acquire), 1, "the queued key still holds");
-    release(&ordered, &queued, &key);
+    release(&ordered, &queued, &queued_pads, &key);
     assert_eq!(queued.load(Ordering::Acquire), 0);
-    for other in [0, ORDERED, QUEUED, SENT] {
+    for other in [0, ORDERED, QUEUED, QUEUED_PAD, SENT] {
         assert_eq!(action_of(other), None, "{other:#x}");
     }
 }
@@ -226,7 +230,7 @@ fn focus_lost_barrier_blocks_direct_input_until_dispatched() {
         assert!(is_barrier(kind), "{:#x}", kind.0);
     }
     assert!(!is_barrier(SDL_EVENT_WINDOW_FOCUS_GAINED));
-    let (ordered, queued) = (AtomicU32::new(0), AtomicU32::new(0));
+    let (ordered, queued, queued_pads) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
     let mut focus_lost = event(SDL_EVENT_WINDOW_FOCUS_LOST);
     mark_barrier(&mut focus_lost, &ordered, &queued);
     let held = (ordered.load(Ordering::Acquire), queued.load(Ordering::Acquire));
@@ -235,7 +239,7 @@ fn focus_lost_barrier_blocks_direct_input_until_dispatched() {
     assert_eq!(direct_key(Some(PRESENTING), held, SDL_SCANCODE_A, SDL_KMOD_NONE, true), None);
     assert_eq!(direct_click(Some(PRESENTING), held, true), None);
     assert!(!direct_pad(Some(PRESENTING), held));
-    release(&ordered, &queued, &focus_lost);
+    release(&ordered, &queued, &queued_pads, &focus_lost);
     let held = (ordered.load(Ordering::Acquire), queued.load(Ordering::Acquire));
     assert_eq!(held, (0, 0));
     assert_eq!(verdict(SDL_EVENT_MOUSE_MOTION, SDL_MouseID(7), true, held.0, false, false), Verdict::Sent);
@@ -247,11 +251,32 @@ fn focus_lost_barrier_blocks_direct_input_until_dispatched() {
 #[test]
 fn controller_poller_relaxes_when_idle_and_speeds_up_on_input() {
     assert_eq!(POLL_ACTIVE_NS, 1_000_000, "1000 Hz in use, as SDL polls");
+    assert_eq!(POLL_IDLE_NS, 4_000_000, "idle controller relaxes to 250 Hz");
     const { assert!(POLL_IDLE_NS <= 4_000_000, "the first input after a pause waits at most 4 ms") };
     assert_eq!(poller_sleep_ns(500_000, 0), POLL_IDLE_NS, "no controller input seen yet");
     assert_eq!(poller_sleep_ns(1_000_000, 900_000), POLL_ACTIVE_NS, "recent input stays on 1000 Hz");
     assert_eq!(poller_sleep_ns(2_000_000, 1_000_001), POLL_ACTIVE_NS, "just inside the 1 s hold");
     assert_eq!(poller_sleep_ns(2_000_000, 1_000_000), POLL_IDLE_NS, "idle after 1 s relaxes to 250 Hz");
+    assert_eq!(
+        poller_sleep_ns_with_mouse(2_000_000, 1_000_000, None),
+        POLL_IDLE_NS,
+        "inactive controller mouse keeps normal idle sleep"
+    );
+    assert_eq!(
+        poller_sleep_ns_with_mouse(2_000_000, 1_000_000, Some(std::time::Duration::from_micros(1_500))),
+        1_500_000,
+        "active controller mouse clamps idle sleep to its next 250 Hz tick"
+    );
+    assert_eq!(
+        poller_sleep_ns_with_mouse(2_000_000, 1_000_000, Some(std::time::Duration::ZERO)),
+        MOUSE_TICK_SLEEP_FLOOR_NS,
+        "due mouse tick respects the minimum sleep floor without busy-spinning"
+    );
+    assert_eq!(
+        poller_sleep_ns_with_mouse(1_000_000, 900_000, Some(std::time::Duration::from_millis(3))),
+        POLL_ACTIVE_NS,
+        "active joystick polling never sleeps longer than 1 ms even if the next mouse tick is further out"
+    );
 }
 
 mod pad_jitter_tests {
@@ -333,6 +358,7 @@ fn poll_barrier_waits_for_inflight_update_and_blocks_reentry() {
                     let _ = entered_tx.send(());
                     let _ = release_rx.recv();
                 }
+                None
             },
             |_| std::thread::sleep(Duration::from_millis(1)),
         );
@@ -384,4 +410,183 @@ fn poll_barrier_waits_for_inflight_update_and_blocks_reentry() {
         cv.notify_one();
     }
     worker.join().unwrap();
+}
+
+#[test]
+fn direct_key_swaps_macos_modifiers_while_keeping_raw_stream_hotkeys() {
+    use nightjar_core::input::packets::modifier;
+    let swapped = Rules {
+        keys: Some(KeyRules { system_keys: true, right_alt_as_meta: true, swap_macos_modifiers: true }),
+        ..PRESENTING
+    };
+    assert_eq!(
+        direct_key(Some(swapped), (0, 0), SDL_SCANCODE_LGUI, SDL_KMOD_LGUI, true),
+        Some(KeyInput { code: 0xA4, modifiers: modifier::ALT, flags: 0 })
+    );
+    assert_eq!(
+        direct_key(Some(swapped), (0, 0), SDL_SCANCODE_RGUI, SDL_KMOD_RGUI, true),
+        Some(KeyInput { code: 0xA5, modifiers: modifier::ALT, flags: 0 }),
+        "right_alt_as_meta is skipped when swap_macos_modifiers is on"
+    );
+    assert_eq!(
+        direct_key(Some(swapped), (0, 0), SDL_SCANCODE_LALT, SDL_KMOD_LALT, true),
+        Some(KeyInput { code: 0x5B, modifiers: modifier::META, flags: 0 })
+    );
+    // Stream hotkeys still match raw physical Control+Option+Shift and stay on the main loop.
+    let raw_chord = SDL_Keymod(SDL_KMOD_LCTRL.0 | SDL_KMOD_LALT.0 | SDL_KMOD_LSHIFT.0);
+    assert_eq!(direct_key(Some(swapped), (0, 0), SDL_SCANCODE_TAB, raw_chord, true), None);
+    assert_eq!(direct_key(Some(swapped), (0, 0), SDL_SCANCODE_S, raw_chord, true), None);
+
+    // With system_keys = false, Command still sends Alt and Option drops symmetrically.
+    let swapped_no_sys = Rules {
+        keys: Some(KeyRules { system_keys: false, right_alt_as_meta: false, swap_macos_modifiers: true }),
+        ..PRESENTING
+    };
+    assert_eq!(
+        direct_key(Some(swapped_no_sys), (0, 0), SDL_SCANCODE_LGUI, SDL_KMOD_LGUI, true),
+        Some(KeyInput { code: 0xA4, modifiers: modifier::ALT, flags: 0 })
+    );
+    assert_eq!(direct_key(Some(swapped_no_sys), (0, 0), SDL_SCANCODE_LALT, SDL_KMOD_LALT, true), None);
+    assert_eq!(direct_key(Some(swapped_no_sys), (0, 0), SDL_SCANCODE_LALT, SDL_KMOD_NONE, false), None);
+
+    // `take_sent_win_keys_from` extracts only VK_LWIN/VK_RWIN and leaves other held keys intact.
+    let sent = Mutex::new(SentDown {
+        keys: HashSet::from([0xA2, 0xA0, 0x5B, 0x5C]),
+        buttons: HashSet::from([1]),
+    });
+    assert_eq!(take_sent_win_keys_from(&sent), [Some(0x5B), Some(0x5C)]);
+    assert_eq!(lock(&sent).keys, HashSet::from([0xA2, 0xA0]));
+    assert_eq!(lock(&sent).buttons, HashSet::from([1]));
+}
+
+#[test]
+fn lent_controller_mouse_ticks_on_poller_only_when_presenting_unblocked() {
+    use nightjar_core::control::HostCapabilities;
+    use nightjar_core::input::InputQueue;
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let frozen = Arc::new(Mutex::new(Frozen::default()));
+    let mut pads = Gamepads::default();
+    pads.push_test_mouse_pad((16_000, -8_000), (0, 0));
+    lock(&frozen).pads = Some(Lent(pads));
+
+    let mut queue = InputQueue::new(&HostCapabilities::default());
+    let mut packets = Vec::new();
+    // Drain the initial `EnableHaptics` event `InputQueue::new` enqueues on creation.
+    queue.drain(Instant::now(), false, &mut packets);
+    packets.clear();
+    let t0 = Instant::now();
+
+    // Outside present (rules == None): never ticks.
+    assert_eq!(
+        tick_frozen_controller_mouse(&frozen, || (0, 0), t0, |run| run(&mut queue)),
+        None
+    );
+    queue.drain(t0, false, &mut packets);
+    assert!(packets.is_empty());
+
+    // Menu visible / pads disabled (rules.pads == false): never ticks.
+    let menu_rules = Rules { keys: None, clicks: None, pads: false };
+    lock(&frozen).rules = Some(menu_rules);
+    assert_eq!(
+        tick_frozen_controller_mouse(&frozen, || (0, 0), t0, |run| run(&mut queue)),
+        None
+    );
+    queue.drain(t0, false, &mut packets);
+    assert!(packets.is_empty());
+
+    // Presenting with pads allowed, but queued events ahead (held != (0, 0)): never ticks.
+    lock(&frozen).rules = Some(PRESENTING);
+    assert_eq!(
+        tick_frozen_controller_mouse(&frozen, || (1, 0), t0, |run| run(&mut queue)),
+        None
+    );
+    assert_eq!(
+        tick_frozen_controller_mouse(&frozen, || (0, 1), t0, |run| run(&mut queue)),
+        None
+    );
+    queue.drain(t0, false, &mut packets);
+    assert!(packets.is_empty());
+
+    // A barrier published after the fast pre-check is caught by the locked recheck before send.
+    let calls = Cell::new(0u32);
+    assert_eq!(
+        tick_frozen_controller_mouse(
+            &frozen,
+            || {
+                let n = calls.get();
+                calls.set(n + 1);
+                if n == 0 { (0, 0) } else { (1, 1) }
+            },
+            t0,
+            |run| run(&mut queue),
+        ),
+        None
+    );
+    queue.drain(t0, false, &mut packets);
+    assert!(packets.is_empty(), "concurrent barrier must suppress controller-mouse send");
+
+    // A focus barrier or queued key arriving while waiting for the input queue lock is caught by
+    // the post-lock recheck inside `with_input` before mouse state advances.
+    let barrier = Cell::new((0u32, 0u32));
+    assert_eq!(
+        tick_frozen_controller_mouse(
+            &frozen,
+            || barrier.get(),
+            t0,
+            |run| {
+                barrier.set((1, 1));
+                run(&mut queue);
+            },
+        ),
+        None
+    );
+    queue.drain(t0, false, &mut packets);
+    assert!(
+        packets.is_empty(),
+        "barrier arriving while waiting on the input queue lock must suppress mouse advance"
+    );
+
+    // Main thread holds `Frozen` (e.g. `Loan::pads()` during overlay draw): non-blocking skip.
+    {
+        let _main_guard = lock(&frozen);
+        assert_eq!(
+            tick_frozen_controller_mouse(&frozen, || (0, 0), t0, |run| run(&mut queue)),
+            None
+        );
+    }
+
+    // Presenting, unblocked, due tick at t0: sends relative mouse motion and returns full 4 ms.
+    let next = tick_frozen_controller_mouse(&frozen, || (0, 0), t0, |run| run(&mut queue))
+        .expect("active controller mouse returns next tick delay");
+    assert_eq!(next, crate::controller_mouse::TICK_PERIOD);
+    queue.drain(t0, false, &mut packets);
+    assert!(
+        !packets.is_empty(),
+        "due controller-mouse tick during blocking present emitted relative mouse motion"
+    );
+    packets.clear();
+
+    // Deterministic +1 ms later (strictly before TICK_PERIOD): no send, returns 3 ms remaining.
+    let t1 = t0 + Duration::from_millis(1);
+    let mut called_t1 = false;
+    let rem = tick_frozen_controller_mouse(&frozen, || (0, 0), t1, |run| {
+        called_t1 = true;
+        run(&mut queue);
+    });
+    assert!(!called_t1, "must not double-tick before TICK_PERIOD elapses");
+    assert_eq!(rem, Some(crate::controller_mouse::TICK_PERIOD - Duration::from_millis(1)));
+    queue.drain(t1, false, &mut packets);
+    assert!(packets.is_empty());
+
+    // Deterministic +TICK_PERIOD + 1 ms later: ticks again AND emits a second relative mouse packet.
+    let t2 = t0 + crate::controller_mouse::TICK_PERIOD + Duration::from_millis(1);
+    let next2 = tick_frozen_controller_mouse(&frozen, || (0, 0), t2, |run| run(&mut queue));
+    assert_eq!(next2, Some(crate::controller_mouse::TICK_PERIOD));
+    queue.drain(t2, false, &mut packets);
+    assert!(
+        !packets.is_empty(),
+        "second due tick at t2 must emit a fresh relative mouse motion packet"
+    );
 }

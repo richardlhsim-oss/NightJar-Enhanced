@@ -7,10 +7,11 @@ mod pyrowave;
 
 use std::ops::Range;
 
+use super::queue::RtpTimestampUnwrapper;
 use super::{
-    is_before24, is_before32, le32, BufferType, Codec, Frame, FrameBuffer, FrameType, Io, Packet,
-    VideoConfig, VideoSignal, VideoSink, COLORSPACE_REC_2020, FLAG_CONTAINS_PIC_DATA, FLAG_EOF,
-    FLAG_SOF, NV_VIDEO_PACKET_SIZE,
+    BufferType, COLORSPACE_REC_2020, Codec, FLAG_CONTAINS_PIC_DATA, FLAG_EOF, FLAG_SOF, Frame,
+    FrameBuffer, FrameType, Io, NV_VIDEO_PACKET_SIZE, Packet, VideoConfig, VideoSignal, VideoSink,
+    is_before24, is_before32, le32,
 };
 
 const CONSECUTIVE_DROP_LIMIT: u32 = 120;
@@ -34,6 +35,7 @@ pub(super) struct Depacketizer {
     codec: Codec,
     sunshine: bool,
     header_size: fn(u8) -> u32,
+    capture_timing: bool,
     records: bool,
     /// Give each envelope packet to the sink as it is appended ([`VideoSink::chunk`]).
     early: bool,
@@ -56,6 +58,7 @@ pub(super) struct Depacketizer {
     last_packet_in_stream: u32,
     decoding_frame: bool,
     frame_type: FrameType,
+    frame_after_invalidation: bool,
     last_packet_payload_length: u16,
     strict_idr_frame_wait: bool,
     synthetic_pts_base_us: u64,
@@ -63,6 +66,11 @@ pub(super) struct Depacketizer {
     first_packet_receive_time_us: u64,
     first_packet_presentation_time: u64,
     first_packet_rtp_timestamp: u32,
+    gf16_rtp_unwrap: RtpTimestampUnwrapper,
+    frame_capture_start_host_us: u64,
+    /// The frame number (`start_frame_number`) at the moment `io.stats.frame_drops` last
+    /// incremented. Every intact frame already queued before that loss has `frame.number <` this.
+    last_drop_boundary: Option<u32>,
     drop_state_pending: bool,
     idr_frame_processed: bool,
     consecutive_frame_drops: u32,
@@ -73,6 +81,9 @@ pub(super) struct Depacketizer {
 
     pyro_last_block: u8,
     pyro_last_block_ended: bool,
+    /// Reusable buffer for stripping the 8-byte capture timestamp from a PyroWave frame-start
+    /// packet before passing the normalized 8-byte header into the records envelope.
+    pyro_header_buf: Vec<u8>,
 
     /// The SEI ranges a key frame's first packet holds back, kept for its capacity.
     held: Vec<Range<usize>>,
@@ -94,12 +105,14 @@ struct Rewind {
     last_packet_in_stream: u32,
     decoding_frame: bool,
     frame_type: FrameType,
+    frame_after_invalidation: bool,
     last_packet_payload_length: u16,
     synthetic_pts_base_us: u64,
     frame_host_processing_latency: u16,
     first_packet_receive_time_us: u64,
     first_packet_presentation_time: u64,
     first_packet_rtp_timestamp: u32,
+    frame_capture_start_host_us: u64,
 }
 
 /// Frame header length by host version and the header's first byte.
@@ -125,6 +138,7 @@ impl Depacketizer {
             codec: config.codec(),
             sunshine: config.sunshine(),
             header_size: header_size_for(config),
+            capture_timing: config.capture_timing,
             records: config.pyrowave_records,
             early: config.pyrowave_records && config.early_chunks,
             max_packet_bytes,
@@ -141,6 +155,7 @@ impl Depacketizer {
             last_packet_in_stream: u32::MAX,
             decoding_frame: false,
             frame_type: FrameType::P,
+            frame_after_invalidation: false,
             last_packet_payload_length: 0,
             strict_idr_frame_wait: !config.rfi,
             synthetic_pts_base_us: 0,
@@ -148,12 +163,16 @@ impl Depacketizer {
             first_packet_receive_time_us: 0,
             first_packet_presentation_time: 0,
             first_packet_rtp_timestamp: 0,
+            gf16_rtp_unwrap: RtpTimestampUnwrapper::default(),
+            frame_capture_start_host_us: 0,
+            last_drop_boundary: None,
             drop_state_pending: false,
             idr_frame_processed: false,
             consecutive_frame_drops: 0,
             decoder_overflow: false,
             pyro_last_block: 0,
             pyro_last_block_ended: false,
+            pyro_header_buf: Vec::new(),
             held: Vec::new(),
             ahead: 0,
             rewind_to: Rewind::default(),
@@ -162,6 +181,14 @@ impl Depacketizer {
 
     pub(super) fn reserve(&mut self, bytes: usize) {
         self.data.reserve(bytes);
+    }
+
+    /// Raises the PyroWave envelope cap when GF(2^16) FEC is active so frames above the legacy
+    /// 4092-packet limit are not truncated on reassembly.
+    pub(super) fn enable_gf16(&mut self) {
+        self.max_frame_bytes = self
+            .max_frame_bytes
+            .max(rubylight_protocol::pyrowave::MAX_FRAME_BYTES);
     }
 
     /// The largest frame this stream may assemble: 4092 packets of its negotiated size.
@@ -193,14 +220,21 @@ impl Depacketizer {
         self.idr_frame_processed
     }
 
+    /// The first lost/unconfirmed frame number recorded when `frame_drops` last incremented.
+    pub(super) fn last_drop_boundary(&self) -> Option<u32> {
+        self.last_drop_boundary
+    }
+
     fn cleanup_frame_state(&mut self) {
         self.data.clear();
         self.buffers.clear();
+        self.decoding_frame = false;
     }
 
     /// Drops the frame in progress and decides whether recovery needs a key frame or RFI.
     fn drop_frame_state<S: VideoSink>(&mut self, io: &mut Io<S>) {
         self.decoder_overflow = false;
+        self.last_drop_boundary = Some(self.start_frame_number);
         io.stats.frame_drops += 1;
         self.reset_dropped_frame(io);
     }
@@ -273,11 +307,14 @@ impl Depacketizer {
         let frame = Frame {
             number: frame_number,
             frame_type,
+            after_invalidation: self.frame_after_invalidation,
+            ltr: frame_is_ltr,
             host_processing_latency: self.frame_host_processing_latency,
             receive_time_us: self.first_packet_receive_time_us,
             enqueue_time_us: io.now_us,
             presentation_time_us: self.first_packet_presentation_time,
             rtp_timestamp: self.first_packet_rtp_timestamp,
+            capture_start_host_us: self.frame_capture_start_host_us,
             hdr_active: self.hdr_active,
             colorspace: if self.hdr_active {
                 COLORSPACE_REC_2020
@@ -375,6 +412,7 @@ impl Depacketizer {
 
             self.decoding_frame = true;
             self.frame_type = FrameType::P;
+            self.frame_after_invalidation = false;
             self.first_packet_receive_time_us = receive_time_us;
 
             // Some Sunshine versions send no PTS; synthesize one from the receive time.
@@ -387,6 +425,7 @@ impl Depacketizer {
                 presentation_time_us
             };
             self.first_packet_rtp_timestamp = rtp_timestamp;
+            self.frame_capture_start_host_us = 0;
         }
 
         self.last_packet_in_stream = stream_packet_index;
@@ -403,6 +442,9 @@ impl Depacketizer {
                             self.waiting_for_idr_frame = false;
                             self.waiting_for_next_successful_frame = false;
                             self.frame_type = FrameType::Idr;
+                        }
+                        if data[cur.offset + 3] == 5 {
+                            self.frame_after_invalidation = true;
                         }
                         if self.waiting_for_ref_inval_frame {
                             self.waiting_for_ref_inval_frame = false;
@@ -429,7 +471,26 @@ impl Depacketizer {
                     u16::from_le_bytes([data[cur.offset + 4], data[cur.offset + 5]]);
             }
 
-            frame_header_size = (self.header_size)(data[0]);
+            let base_header = (self.header_size)(data[0]);
+            if self.capture_timing && data[0] == 0x01 {
+                frame_header_size =
+                    base_header + rubylight_protocol::capture_latency::CAPTURE_TIMING_BYTES as u32;
+                if cur.length >= frame_header_size as usize {
+                    let start = cur.offset + base_header as usize;
+                    self.frame_capture_start_host_us = u64::from_le_bytes([
+                        data[start],
+                        data[start + 1],
+                        data[start + 2],
+                        data[start + 3],
+                        data[start + 4],
+                        data[start + 5],
+                        data[start + 6],
+                        data[start + 7],
+                    ]);
+                }
+            } else {
+                frame_header_size = base_header;
+            }
             if cur.length >= frame_header_size as usize {
                 cur.offset += frame_header_size as usize;
                 cur.length -= frame_header_size as usize;
@@ -483,6 +544,9 @@ impl Depacketizer {
         if last_packet {
             self.decoding_frame = false;
             self.next_frame_number = frame_index.wrapping_add(1);
+            if !first_packet && self.codec != Codec::Opaque {
+                self.finish_split_key_prefix();
+            }
 
             if self.waiting_for_idr_frame || self.waiting_for_ref_inval_frame {
                 if self.waiting_for_idr_frame {
@@ -521,19 +585,224 @@ impl Depacketizer {
         }
     }
 
+    /// Ask for recovery without rewinding queued blocks, skipping the frame, or
+    /// arming the post-loss freeze. Late shards can still complete this picture.
+    pub(super) fn predict_frame_loss<S: VideoSink>(&self, frame: u32, io: &mut Io<S>) -> bool {
+        if self.strict_idr_frame_wait || !self.idr_frame_processed || self.waiting_for_idr_frame {
+            return false;
+        }
+        self.detected_frame_loss(io, frame);
+        true
+    }
+
     /// The RTP queue found a frame unrecoverable (`notifyFrameLost`).
     pub(super) fn notify_frame_lost<S: VideoSink>(
         &mut self,
         frame_number: u32,
-        _speculative: bool,
+        already_reported: bool,
         io: &mut Io<S>,
     ) {
         self.rewind();
         self.drop_frame_state(io);
-        if !self.waiting_for_idr_frame {
-            self.next_frame_number = frame_number.wrapping_add(1);
+        // The queue already counted this loss. The first complete frame after it
+        // must not count the same gap again, even while waiting for an IDR.
+        self.next_frame_number = frame_number.wrapping_add(1);
+        if self.waiting_for_idr_frame {
+            self.waiting_for_next_successful_frame = true;
+        } else if !already_reported {
             self.detected_frame_loss(io, frame_number);
         }
+    }
+
+    /// Processes a whole frame reassembled from GF(2^16) FEC blocks.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn process_gf16_frame<S: VideoSink>(
+        &mut self,
+        gf: &mut crate::fec_gf16::Gf16Frame,
+        extra_flags: u8,
+        receive_time_us: u64,
+        rtp_timestamp: u32,
+        io: &mut Io<S>,
+    ) {
+        self.process_gf16_frame_with_envelope(
+            gf,
+            extra_flags,
+            receive_time_us,
+            rtp_timestamp,
+            false,
+            io,
+        );
+    }
+
+    /// Processes a whole frame reassembled from GF(2^16) FEC blocks, swapping `gf.data` directly
+    /// when `already_enveloped` is set so PyroWave+GF16 avoids extra copies and early-chunk churn.
+    pub(super) fn process_gf16_frame_with_envelope<S: VideoSink>(
+        &mut self,
+        gf: &mut crate::fec_gf16::Gf16Frame,
+        extra_flags: u8,
+        receive_time_us: u64,
+        rtp_timestamp: u32,
+        already_enveloped: bool,
+        io: &mut Io<S>,
+    ) {
+        let frame_index = gf.frame_index;
+        if is_before32(frame_index, self.next_frame_number) {
+            return;
+        }
+        if is_before32(self.next_frame_number, frame_index) {
+            self.next_frame_number = frame_index;
+            self.waiting_for_next_successful_frame = true;
+            self.drop_frame_state(io);
+        }
+        self.cleanup_frame_state();
+        self.decoding_frame = true;
+        self.frame_type = FrameType::P;
+        self.frame_after_invalidation = false;
+        self.frame_capture_start_host_us = gf.capture_start_host_us;
+        self.first_packet_receive_time_us = receive_time_us;
+        if self.synthetic_pts_base_us == 0 {
+            self.synthetic_pts_base_us = receive_time_us;
+        }
+        let presentation_time_us = self.gf16_rtp_unwrap.unwrap_us(rtp_timestamp);
+        self.first_packet_presentation_time = if presentation_time_us == 0 && frame_index > 0 {
+            receive_time_us.wrapping_sub(self.synthetic_pts_base_us)
+        } else {
+            presentation_time_us
+        };
+        self.first_packet_rtp_timestamp = rtp_timestamp;
+        if self.sunshine {
+            self.frame_host_processing_latency = gf.host_latency;
+        }
+        match gf.frame_type {
+            2 | 4 | 5 => {
+                if gf.frame_type == 2 && self.codec == Codec::Opaque {
+                    self.waiting_for_idr_frame = false;
+                    self.waiting_for_next_successful_frame = false;
+                    self.frame_type = FrameType::Idr;
+                }
+                if gf.frame_type == 5 {
+                    self.frame_after_invalidation = true;
+                }
+                if self.waiting_for_ref_inval_frame {
+                    self.waiting_for_ref_inval_frame = false;
+                    self.waiting_for_next_successful_frame = false;
+                }
+            }
+            _ => {}
+        }
+        if self.records {
+            if already_enveloped {
+                if gf.data.len() > self.max_frame_bytes {
+                    self.cleanup_frame_state();
+                    return;
+                }
+                self.queue_owned_fragment(&mut gf.data);
+            } else {
+                let chunk_cap = usize::from(rubylight_protocol::video_packet::MAX_VIDEO_PACKET);
+                if crate::fec_gf16::pyrowave_envelope_len(gf.data.len(), chunk_cap)
+                    > self.max_frame_bytes
+                {
+                    self.cleanup_frame_state();
+                    return;
+                }
+                crate::fec_gf16::write_pyrowave_envelope(
+                    [gf.data.as_slice()],
+                    0,
+                    gf.data.len(),
+                    gf.host_latency,
+                    chunk_cap,
+                    &mut self.data,
+                );
+                self.buffers.push(FrameBuffer {
+                    kind: BufferType::PicData,
+                    range: 0..self.data.len(),
+                });
+            }
+            self.frame_type = FrameType::Idr;
+            self.waiting_for_idr_frame = false;
+            self.waiting_for_next_successful_frame = false;
+            self.decoding_frame = false;
+            self.next_frame_number = frame_index.wrapping_add(1);
+            self.reassemble_frame(frame_index, false, io);
+            self.cleanup_frame_state();
+            return;
+        }
+        if self.codec != Codec::Opaque {
+            let mut cur = Desc {
+                offset: 0,
+                length: gf.data.len(),
+            };
+            if Self::start_sequence(&gf.data, cur).is_none() {
+                Self::skip_to_next_nal_or_end(&gf.data, &mut cur);
+            }
+            if self.is_access_unit_delimiter(&gf.data, cur) {
+                Self::skip_to_next_nal_or_end(&gf.data, &mut cur);
+            }
+            let mut sei = cur.offset..cur.offset;
+            while self.is_sei_nal(&gf.data, cur) {
+                Self::skip_to_next_nal_or_end(&gf.data, &mut cur);
+            }
+            sei.end = cur.offset;
+            if self.is_idr_frame_start(&gf.data, cur) {
+                self.process_avc_hevc_payload_slow(&gf.data, cur, sei);
+            } else {
+                let mut had_pps = false;
+                if self.is_picture_parameter_set_nal(&gf.data, cur) {
+                    had_pps = true;
+                    if !sei.is_empty() {
+                        self.queue_fragment(&gf.data[sei]);
+                    }
+                    Self::skip_to_next_nal_or_end(&gf.data, &mut cur);
+                } else {
+                    cur.length += cur.offset - sei.start;
+                    cur.offset = sei.start;
+                }
+                if !had_pps
+                    && cur.offset == 0
+                    && cur.length == gf.data.len()
+                    && self.data.is_empty()
+                {
+                    self.queue_owned_fragment(&mut gf.data);
+                } else {
+                    self.queue_fragment(&gf.data[cur.offset..cur.offset + cur.length]);
+                }
+            }
+        } else if self.data.is_empty() {
+            self.queue_owned_fragment(&mut gf.data);
+        } else {
+            self.queue_fragment(&gf.data);
+        }
+        self.decoding_frame = false;
+        self.next_frame_number = frame_index.wrapping_add(1);
+        if self.waiting_for_idr_frame || self.waiting_for_ref_inval_frame {
+            if self.waiting_for_idr_frame {
+                if self.waiting_for_next_successful_frame {
+                    io.sink.signal(VideoSignal::RequestIdr);
+                }
+            } else {
+                self.detected_frame_loss(io, frame_index);
+            }
+            self.waiting_for_next_successful_frame = false;
+            if self.decoder_overflow && self.waiting_for_idr_frame {
+                self.drop_frame_state_for_decoder(io);
+            } else {
+                self.drop_frame_state(io);
+            }
+            return;
+        }
+        if self.drop_state_pending {
+            if !self.buffers.is_empty() && self.frame_type == FrameType::Idr {
+                self.drop_state_pending = false;
+            } else {
+                self.drop_frame_state(io);
+                return;
+            }
+        }
+        self.reassemble_frame(
+            frame_index,
+            extra_flags & NV_VIDEO_PACKET_EXTRA_FLAG_LTR_FRAME != 0,
+            io,
+        );
     }
 
     /// `queueRtpPacket`: consumes a data packet in frame order.
@@ -604,12 +873,14 @@ impl Depacketizer {
                 last_packet_in_stream: self.last_packet_in_stream,
                 decoding_frame: self.decoding_frame,
                 frame_type: self.frame_type,
+                frame_after_invalidation: self.frame_after_invalidation,
                 last_packet_payload_length: self.last_packet_payload_length,
                 synthetic_pts_base_us: self.synthetic_pts_base_us,
                 frame_host_processing_latency: self.frame_host_processing_latency,
                 first_packet_receive_time_us: self.first_packet_receive_time_us,
                 first_packet_presentation_time: self.first_packet_presentation_time,
                 first_packet_rtp_timestamp: self.first_packet_rtp_timestamp,
+                frame_capture_start_host_us: self.frame_capture_start_host_us,
             };
         }
         self.process_rtp_payload(
@@ -648,11 +919,193 @@ impl Depacketizer {
         self.last_packet_in_stream = r.last_packet_in_stream;
         self.decoding_frame = r.decoding_frame;
         self.frame_type = r.frame_type;
+        self.frame_after_invalidation = r.frame_after_invalidation;
         self.last_packet_payload_length = r.last_packet_payload_length;
         self.synthetic_pts_base_us = r.synthetic_pts_base_us;
         self.frame_host_processing_latency = r.frame_host_processing_latency;
         self.first_packet_receive_time_us = r.first_packet_receive_time_us;
         self.first_packet_presentation_time = r.first_packet_presentation_time;
         self.first_packet_rtp_timestamp = r.first_packet_rtp_timestamp;
+        self.frame_capture_start_host_us = r.frame_capture_start_host_us;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fec_gf16::Gf16Frame;
+    use crate::video::{COLORSPACE_REC_709, Pools, VIDEO_FORMAT_MASK_AV1, VideoEvent, VideoStats};
+
+    fn av1_config() -> VideoConfig {
+        VideoConfig {
+            format: VIDEO_FORMAT_MASK_AV1,
+            packet_size: 1392,
+            app_version: [7, 1, 431, -1],
+            rfi: false,
+            pyrowave_records: false,
+            colorspace: COLORSPACE_REC_709,
+            encryption_key: None,
+            early_chunks: false,
+            capture_timing: false,
+        }
+    }
+
+    fn emitted_frames(events: &[VideoEvent]) -> Vec<&Frame> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                VideoEvent::Frame(f) => Some(f),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gf16_frames_unwrap_rtp_timestamps_across_32bit_boundary() {
+        let cfg = av1_config();
+        let mut depacketizer = Depacketizer::new(&cfg);
+        let mut pools = Pools {
+            packet_size: cfg.packet_size,
+            packets: Vec::new(),
+            frames: Vec::new(),
+        };
+        let mut stats = VideoStats::default();
+        let mut events = Vec::new();
+
+        for (idx, (frame_index, frame_type, rtp, recv_us)) in [
+            (1u32, 2u8, 0xFFFF_F000u32, 100_000u64),
+            (2, 1, 0xFFFF_FC00, 116_666),
+            (3, 1, 0, 133_333),
+            (4, 1, 1_500, 150_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut gf = Gf16Frame {
+                frame_index,
+                frame_type,
+                host_latency: 0,
+                capture_start_host_us: 0,
+                data: vec![0xAA; 16],
+                recovered: 0,
+            };
+            let mut io = Io {
+                sink: &mut events,
+                pools: &mut pools,
+                stats: &mut stats,
+                now_us: recv_us,
+            };
+            depacketizer.process_gf16_frame(&mut gf, 0, recv_us, rtp, &mut io);
+            let frames = emitted_frames(&events);
+            assert_eq!(frames.len(), idx + 1);
+        }
+
+        let frames = emitted_frames(&events);
+        assert!(frames[1].presentation_time_us > frames[0].presentation_time_us);
+        assert_eq!(
+            frames[2].presentation_time_us,
+            ((u128::from(1u64 << 32) * 1000) / 90) as u64
+        );
+        assert!(
+            frames[2].presentation_time_us > frames[1].presentation_time_us,
+            "wrapping onto rtp=0 at 13.25h must advance past pre-wrap PTS instead of rewinding"
+        );
+        assert!(frames[3].presentation_time_us > frames[2].presentation_time_us);
+    }
+
+    #[test]
+    fn gf16_zero_rtp_without_clock_preserves_synthetic_pts_fallback() {
+        let cfg = av1_config();
+        let mut depacketizer = Depacketizer::new(&cfg);
+        let mut pools = Pools {
+            packet_size: cfg.packet_size,
+            packets: Vec::new(),
+            frames: Vec::new(),
+        };
+        let mut stats = VideoStats::default();
+        let mut events = Vec::new();
+
+        for (frame_index, frame_type, recv_us) in [(1u32, 2u8, 1_000_000u64), (2, 1, 1_016_666)] {
+            let mut gf = Gf16Frame {
+                frame_index,
+                frame_type,
+                host_latency: 0,
+                capture_start_host_us: 0,
+                data: vec![0xBB; 16],
+                recovered: 0,
+            };
+            let mut io = Io {
+                sink: &mut events,
+                pools: &mut pools,
+                stats: &mut stats,
+                now_us: recv_us,
+            };
+            depacketizer.process_gf16_frame(&mut gf, 0, recv_us, 0, &mut io);
+        }
+
+        let frames = emitted_frames(&events);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].presentation_time_us, 0);
+        assert_eq!(frames[1].presentation_time_us, 16_666);
+    }
+
+    #[test]
+    fn gf16_pyrowave_oversized_frame_clears_decoding_frame() {
+        let mut cfg = av1_config();
+        cfg.pyrowave_records = true;
+        cfg.early_chunks = true;
+        let mut depacketizer = Depacketizer::new(&cfg);
+        let limit = depacketizer.max_frame_bytes();
+        let mut pools = Pools {
+            packet_size: cfg.packet_size,
+            packets: Vec::new(),
+            frames: Vec::new(),
+        };
+        let mut stats = VideoStats::default();
+        let mut events = Vec::new();
+
+        let mut oversized = Gf16Frame {
+            frame_index: 1,
+            frame_type: 2,
+            host_latency: 0,
+            capture_start_host_us: 0,
+            data: vec![0xCC; limit + 64],
+            recovered: 0,
+        };
+        let mut io = Io {
+            sink: &mut events,
+            pools: &mut pools,
+            stats: &mut stats,
+            now_us: 10_000,
+        };
+        depacketizer.process_gf16_frame(&mut oversized, 0, 10_000, 900, &mut io);
+        assert!(!depacketizer.decoding_frame);
+        assert!(emitted_frames(&events).is_empty());
+
+        // Same when already formatted as an envelope before process_gf16_frame_with_envelope.
+        let mut oversized_env = Gf16Frame {
+            frame_index: 2,
+            frame_type: 2,
+            host_latency: 0,
+            capture_start_host_us: 0,
+            data: vec![0; limit + 1],
+            recovered: 0,
+        };
+        let mut io = Io {
+            sink: &mut events,
+            pools: &mut pools,
+            stats: &mut stats,
+            now_us: 20_000,
+        };
+        depacketizer.process_gf16_frame_with_envelope(
+            &mut oversized_env,
+            0,
+            20_000,
+            1_800,
+            true,
+            &mut io,
+        );
+        assert!(!depacketizer.decoding_frame);
+        assert!(emitted_frames(&events).is_empty());
     }
 }

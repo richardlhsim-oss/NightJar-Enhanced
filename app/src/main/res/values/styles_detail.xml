@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Chip text on the TV screens: 13sp medium. -->
     <style name="TextAppearance.Nightjar.TvChip" parent="TextAppearance.Material3.LabelMedium">
         <item name="android:textSize">13sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">18sp</item>
         <item name="lineHeight">18sp</item>
         <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
         <item name="fontFamily">?attr/nightjarFaceStrong</item>

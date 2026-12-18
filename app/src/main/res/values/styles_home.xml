@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- The title in Home's hero on TV: the one thing on the screen read from the couch. -->
     <style name="TextAppearance.Nightjar.Display" parent="TextAppearance.Material3.HeadlineLarge">
         <item name="android:textSize">36sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">44sp</item>
         <item name="lineHeight">44sp</item>
-        <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
-        <item name="fontFamily">?attr/nightjarFaceStrong</item>
-        <item name="android:letterSpacing">0</item>
+        <item name="android:fontFamily">?attr/nightjarFaceBold</item>
+        <item name="fontFamily">?attr/nightjarFaceBold</item>
+        <item name="android:fontWeight" tools:targetApi="p">700</item>
+        <item name="android:letterSpacing">-0.02</item>
     </style>
 </resources>

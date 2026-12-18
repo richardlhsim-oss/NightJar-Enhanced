@@ -50,6 +50,7 @@ final class PadControlView extends View {
     private final int[] pointerIds = new int[MAX_POINTERS], pointerFlags = new int[MAX_POINTERS];
     private final float density;
     private boolean haptics = true;
+    private PadHapticStyle hapticStyle = PadHapticStyle.INHERIT;
     /** A stick's knob, drawn in a larger view of its own; null for every other control. */
     private final KnobLayer knobLayer;
     /** This control's glow past its edge, drawn in a larger view of its own under the controls. */
@@ -59,6 +60,9 @@ final class PadControlView extends View {
     private final PadStickHandler stickHandler;
     private final PadTrackpadHandler trackpadHandler;
     private final PadPointerHandler pointerHandler;
+    private final PadDragAimHelper dragAimHelper;
+    private boolean dragAim;
+    private int aimPointerId = MotionEvent.INVALID_POINTER_ID;
     /** Kept on this view so {@link PadPointerHandler} and tests share the same motion model field. */
     PadPointerMotion pointerMotion;
     /** The split cluster this control is a member of; null for every other control. */
@@ -82,6 +86,9 @@ final class PadControlView extends View {
         stickHandler = control.shape == PadLayout.Shape.STICK ? new PadStickHandler(this, keys) : null;
         trackpadHandler = control.shape == PadLayout.Shape.PAD ? new PadTrackpadHandler(this) : null;
         pointerHandler = control.shape == PadLayout.Shape.TOUCHPAD ? new PadPointerHandler(this) : null;
+        dragAimHelper = control.supportsDragAim()
+                ? new PadDragAimHelper(this, density, null, PadCustomOverlay.CONTROL_TOKEN_BASE + control.ordinal())
+                : null;
     }
 
     /**
@@ -309,6 +316,14 @@ final class PadControlView extends View {
         this.haptics = haptics;
     }
 
+    void setHapticStyle(PadHapticStyle style) {
+        this.hapticStyle = style == null ? PadHapticStyle.INHERIT : style;
+    }
+
+    PadHapticStyle hapticStyle() {
+        return hapticStyle;
+    }
+
     void setTouchSink(ModernController.TouchSink touchSink) {
         if (trackpadHandler != null) trackpadHandler.setTouchSink(touchSink);
     }
@@ -326,6 +341,25 @@ final class PadControlView extends View {
 
     void setPointerSink(ModernController.PointerSink sink) {
         if (pointerHandler != null) pointerHandler.setSink(sink);
+    }
+
+    void setAimForwarder(PadTouchZoneHandler.AimForwarder aimForwarder, int aimToken, Runnable prepareAim) {
+        if (dragAimHelper != null) {
+            dragAimHelper.setTarget(aimForwarder, aimToken, prepareAim);
+        }
+    }
+
+    void setDragAim(boolean dragAim) {
+        boolean next = dragAim && control.supportsDragAim();
+        if (this.dragAim == next) return;
+        this.dragAim = next;
+        if (!next) {
+            cancelAim();
+        }
+    }
+
+    boolean isDragAim() {
+        return dragAim;
     }
 
     /**
@@ -361,6 +395,7 @@ final class PadControlView extends View {
         super.onDetachedFromWindow();
         animator.detach();
         if (trackpadHandler != null) trackpadHandler.finishPadClick();
+        cancelAim();
     }
 
     /** Whether anything of this control is drawn: not at opacity 0, where it only takes touches. */
@@ -403,7 +438,12 @@ final class PadControlView extends View {
     }
 
     void clickHaptic() {
-        if (haptics) Haptics.perform(this, Haptics.Kind.CLICK);
+        if (!haptics) return;
+        if (hapticStyle == null || hapticStyle.isDefault()) {
+            Haptics.perform(this, Haptics.Kind.CLICK);
+        } else {
+            Haptics.performStyle(this, hapticStyle, Haptics.Kind.CLICK);
+        }
     }
 
     @Override
@@ -434,19 +474,22 @@ final class PadControlView extends View {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
+                if (dragAim) {
+                    requestUnbufferedDispatch(event);
+                }
                 int index = event.getActionIndex();
                 down(event.getPointerId(index), event.getX(index), event.getY(index), event.getEventTime());
                 break;
             }
             case MotionEvent.ACTION_MOVE:
-                // Historical samples carry their own times, so the pointer touchpad's speed is not one spike per
-                // frame. Every other control reports once per event, as it always has: extra stick, button and touch
-                // reports for intermediate positions would change existing input.
-                if (control.shape == PadLayout.Shape.TOUCHPAD) {
+                // Historical samples carry their own times, so the pointer touchpad and drag-aim buttons
+                // do not turn batched moves into velocity spikes. Every other control reports once per event.
+                if (control.shape == PadLayout.Shape.TOUCHPAD || (dragAim && dragAimHelper != null && dragAimHelper.isAiming())) {
                     for (int history = 0; history < event.getHistorySize(); history++) {
                         long time = eventTimeNs(event, history);
                         for (int i = 0; i < event.getPointerCount(); i++) {
-                            move(event.getPointerId(i), event.getHistoricalX(i, history), event.getHistoricalY(i, history), time);
+                            move(event.getPointerId(i), event.getHistoricalX(i, history),
+                                    event.getHistoricalY(i, history), time, true);
                         }
                     }
                 }
@@ -454,10 +497,15 @@ final class PadControlView extends View {
                 // between them is the finger's speed, and a late frame must not read as a slower one.
                 long timeNs = eventTimeNs(event, -1);
                 for (int i = 0; i < event.getPointerCount(); i++) {
-                    move(event.getPointerId(i), event.getX(i), event.getY(i), timeNs);
+                    move(event.getPointerId(i), event.getX(i), event.getY(i), timeNs, false);
                 }
                 break;
             case MotionEvent.ACTION_UP:
+                up(event.getPointerId(event.getActionIndex()), event.getEventTime());
+                if (aimPointerId != MotionEvent.INVALID_POINTER_ID) {
+                    cancelAim();
+                }
+                break;
             case MotionEvent.ACTION_POINTER_UP:
                 up(event.getPointerId(event.getActionIndex()), event.getEventTime());
                 break;
@@ -476,7 +524,14 @@ final class PadControlView extends View {
             if (free < 0) return;
             pointerIds[free] = pointer;
             pointerFlags[free] = 0;
-            memberMove(free, x, y);
+            if (dragAim) {
+                // Keep this split button held while dragging to aim instead of sliding off to neighbors.
+                pointerFlags[free] = 1 << control.memberIndex();
+                group.update(this);
+                beginAim(pointer, x, y);
+            } else {
+                memberMove(free, x, y);
+            }
             return;
         }
         switch (control.shape) {
@@ -505,6 +560,7 @@ final class PadControlView extends View {
                     gamepad.setButtons(slot(), state.pressed ? PadInput.buttonFlag(control) : 0);
                     feedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     changed();
+                    if (dragAim) beginAim(pointer, x, y);
                     break;
                 }
                 if (state.pressed) return;
@@ -517,12 +573,13 @@ final class PadControlView extends View {
                 }
                 feedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 changed();
+                if (dragAim) beginAim(pointer, x, y);
                 break;
         }
     }
 
     void move(int pointer, float x, float y) {
-        move(pointer, x, y, System.nanoTime());
+        move(pointer, x, y, System.nanoTime(), false);
     }
 
     /**
@@ -537,7 +594,25 @@ final class PadControlView extends View {
     }
 
     void move(int pointer, float x, float y, long eventTimeNs) {
+        move(pointer, x, y, eventTimeNs, false);
+    }
+
+    void move(int pointer, float x, float y, long eventTimeNs, boolean historical) {
+        if (historical) {
+            if (control.shape == PadLayout.Shape.TOUCHPAD) {
+                pointerHandler.move(pointer, x, y, eventTimeNs, true);
+            } else if (dragAim && pointer == aimPointerId && dragAimHelper != null) {
+                dragAimHelper.move(x, y, eventTimeNs, true);
+            }
+            return;
+        }
         if (group != null) {
+            if (dragAim) {
+                if (pointer == aimPointerId && dragAimHelper != null) {
+                    dragAimHelper.move(x, y, eventTimeNs, false);
+                }
+                return;
+            }
             int index = slotFor(pointer);
             if (index >= 0) memberMove(index, x, y);
             return;
@@ -572,11 +647,17 @@ final class PadControlView extends View {
                 pointerHandler.move(pointer, x, y, eventTimeNs);
                 break;
             default:
+                if (dragAim && pointer == aimPointerId && dragAimHelper != null) {
+                    dragAimHelper.move(x, y, eventTimeNs, false);
+                }
                 break;
         }
     }
 
     void up(int pointer, long time) {
+        if (pointer == aimPointerId) {
+            endAim();
+        }
         if (group != null) {
             int index = slotFor(pointer);
             if (index < 0) return;
@@ -614,6 +695,7 @@ final class PadControlView extends View {
 
     /** Lets go of everything this control holds, as a cancelled touch does; a grip lets go too. */
     void release() {
+        cancelAim();
         reachLayer.releaseOwner(SystemClock.uptimeMillis());
         if (group != null) {
             // Its own fingers let go; a member another member's finger still holds stays held until that one lifts.
@@ -648,6 +730,23 @@ final class PadControlView extends View {
         }
         if (was) changed();
         else redraw();
+    }
+
+    private void beginAim(int pointer, float x, float y) {
+        if (dragAimHelper == null || aimPointerId != MotionEvent.INVALID_POINTER_ID) return;
+        if (dragAimHelper.begin(x, y)) {
+            aimPointerId = pointer;
+        }
+    }
+
+    private void endAim() {
+        aimPointerId = MotionEvent.INVALID_POINTER_ID;
+        if (dragAimHelper != null) dragAimHelper.end();
+    }
+
+    private void cancelAim() {
+        aimPointerId = MotionEvent.INVALID_POINTER_ID;
+        if (dragAimHelper != null) dragAimHelper.cancel();
     }
 
     private void releaseButton() {
@@ -693,7 +792,12 @@ final class PadControlView extends View {
     }
 
     void feedback(int constant) {
-        if (haptics) performHapticFeedback(constant);
+        if (!haptics) return;
+        if (hapticStyle == null || hapticStyle.isDefault()) {
+            performHapticFeedback(constant);
+        } else {
+            Haptics.performStyle(this, hapticStyle, Haptics.Kind.CLICK);
+        }
     }
 
     /** The WASD stick's keys; null for every other control. */

@@ -50,6 +50,9 @@ public final class TrackpadPointer {
     private final int[] confinement = new int[4];
     private Handler handler;
     private final Runnable automaticUpdate = this::runAutomaticUpdate;
+    private long scheduledUpdateAt = -1L;
+    private int lastCursorVisibility = -1;
+    private boolean hostHasConfinement;
 
     private final Choreographer.FrameCallback momentumFrame = new Choreographer.FrameCallback() {
         @Override
@@ -119,6 +122,9 @@ public final class TrackpadPointer {
     public void setAutomaticMouse(AutomaticMouse mouse, Runnable listener) {
         boolean wasActive = isLocalCursor();
         uiHandler().removeCallbacks(automaticUpdate);
+        scheduledUpdateAt = -1L;
+        lastCursorVisibility = -1;
+        hostHasConfinement = false;
         automatic = mouse;
         decisionListener = mouse != null ? listener : null;
         decision = mouse != null ? mouse.decision() : 0;
@@ -134,7 +140,13 @@ public final class TrackpadPointer {
     public void setLocalCursor(boolean enabled) {
         stopMomentum();
         boolean wasActive = isLocalCursor();
+        boolean enablingTouch = enabled && !touchLocalCursor;
         touchLocalCursor = enabled;
+        if (enablingTouch) {
+            // Clear any stale host-hidden state (for example from a prior mouse/automatic hide)
+            // so switching to Local cursor shows the pointer immediately until the host says otherwise.
+            hostCursorHidden = false;
+        }
         onLocalCursorModeChanged(wasActive);
     }
 
@@ -160,7 +172,11 @@ public final class TrackpadPointer {
         cursorShown = shown && isLocalCursor();
         if (cursorView == null) return;
         boolean drawn = cursorShown && !hidesCursor();
-        cursorView.setVisibility(drawn ? View.VISIBLE : View.GONE);
+        int visibility = drawn ? View.VISIBLE : View.GONE;
+        if (lastCursorVisibility != visibility) {
+            lastCursorVisibility = visibility;
+            cursorView.setVisibility(visibility);
+        }
         if (drawn) syncCursor();
     }
 
@@ -183,7 +199,7 @@ public final class TrackpadPointer {
         setCursorShown(cursorShown);
     }
 
-    /** Android's own system cursor or an overlay keyboard is visible: avoid showing two cursors. */
+    /** Android's own system cursor is visible: avoid showing two cursors. */
     public void setSystemCursorVisible(boolean visible) {
         systemCursorVisible = visible;
         setCursorShown(cursorShown);
@@ -298,7 +314,7 @@ public final class TrackpadPointer {
             hasLocalMove = true;
             float minX = 0, minY = 0;
             float maxX = Math.max(0, referenceWidth - 1), maxY = Math.max(0, referenceHeight - 1);
-            if (automatic.confinement(now, confinement)) {
+            if (hostHasConfinement && automatic.confinement(now, confinement)) {
                 minX = toPixels(confinement[0], referenceWidth);
                 minY = toPixels(confinement[1], referenceHeight);
                 maxX = toPixels(confinement[2], referenceWidth);
@@ -322,6 +338,7 @@ public final class TrackpadPointer {
      */
     public void onCursorState(int flags, int xNorm, int yNorm, int clipLeft, int clipTop, int clipRight, int clipBottom) {
         if (automatic == null) return;
+        hostHasConfinement = (flags & AutomaticMouse.CLIPPED) != 0;
         long now = SystemClock.uptimeMillis();
         boolean local = AutomaticMouse.mode(decision) == AutomaticMouse.MODE_ABSOLUTE;
         long follow = automatic.state(now, flags, xNorm, yNorm, clipLeft, clipTop, clipRight, clipBottom,
@@ -373,14 +390,21 @@ public final class TrackpadPointer {
             if (warp != AutomaticMouse.NONE) placeAt(AutomaticMouse.x(warp), AutomaticMouse.y(warp));
         }
         setCursorShown(cursorShown);
-        Handler ui = uiHandler();
-        ui.removeCallbacks(automaticUpdate);
         long at = automatic.nextUpdate();
-        if (at >= 0) ui.postAtTime(automaticUpdate, Math.max(at, now));
+        long targetAt = at >= 0 ? Math.max(at, now) : -1L;
+        if (targetAt != scheduledUpdateAt) {
+            Handler ui = uiHandler();
+            ui.removeCallbacks(automaticUpdate);
+            scheduledUpdateAt = targetAt;
+            if (targetAt >= 0) {
+                ui.postAtTime(automaticUpdate, targetAt);
+            }
+        }
         if (next != previous && decisionListener != null) decisionListener.run();
     }
 
     private void runAutomaticUpdate() {
+        scheduledUpdateAt = -1L;
         if (automatic == null) return;
         long now = SystemClock.uptimeMillis();
         applyDecision(automatic.update(now), now);

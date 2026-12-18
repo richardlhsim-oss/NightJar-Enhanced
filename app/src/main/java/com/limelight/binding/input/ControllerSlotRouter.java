@@ -9,6 +9,7 @@ import android.widget.Toast;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.ui.StreamMessages;
 import com.limelight.binding.input.driver.DualSenseController;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarInputJni;
@@ -21,9 +22,21 @@ import java.util.Collections;
  */
 final class ControllerSlotRouter {
     private final ControllerHandler handler;
+    private volatile int activeMaskEpoch;
+    private boolean activeMaskValid;
+    private int cachedActiveEpoch;
+    private boolean cachedSendControllers;
+    private boolean cachedMultiController;
+    private boolean cachedOnscreenController;
+    private boolean cachedLayoutGamepadUsed;
+    private short cachedActiveMask;
 
     ControllerSlotRouter(ControllerHandler handler) {
         this.handler = handler;
+    }
+
+    void invalidateActiveMask() {
+        activeMaskEpoch++;
     }
 
     void onInputDeviceAdded(int deviceId) {
@@ -39,13 +52,35 @@ final class ControllerSlotRouter {
 
     void onInputDeviceRemoved(int deviceId) {
         LimeLog.info("Bluetooth or Android controller detached");
+        ControllerHandler.InputDeviceContext joyConPeer = handler.joyCon.onDeviceRemoved(deviceId);
         ControllerHandler.InputDeviceContext context = handler.inputDeviceContexts.get(deviceId);
         if (context != null) {
             LimeLog.info("Removed controller: " + context.name + " (" + deviceId + ")");
+            // If this Joy-Con half held the slot reservation while its partner remains connected,
+            // hand the reservation over so the surviving half keeps the slot active.
+            if (joyConPeer != null && joyConPeer.assignedControllerNumber &&
+                    joyConPeer.controllerNumber == context.controllerNumber && context.reservedControllerNumber) {
+                joyConPeer.reservedControllerNumber = true;
+                context.reservedControllerNumber = false;
+            }
             // Out of the map first, so a built-in device no longer holds player 1 in the mask.
             handler.inputDeviceContexts.remove(deviceId);
+            handler.gamepad.clearTouchDevice(deviceId);
+            invalidateActiveMask();
             releaseControllerNumber(context);
             context.destroy();
+            if (joyConPeer != null && joyConPeer.assignedControllerNumber && !handler.stopped &&
+                    handler.inputDeviceContexts.containsKey(joyConPeer.id)) {
+                // Clear any buttons/axes contributed by the removed half and refresh capabilities.
+                handler.sendControllerInputPacket(joyConPeer);
+                if (joyConPeer.inputDevice != null) {
+                    joyConPeer.sendControllerArrival();
+                }
+                // If the surviving half (e.g. Left) had deferred motion to the removed Right half,
+                // re-evaluate motion sensor ownership so it seamlessly resumes streaming.
+                reapplyMotionRates(joyConPeer.controllerNumber,
+                        joyConPeer.gyroReportRateHz, joyConPeer.accelReportRateHz);
+            }
             if (context.external && context.assignedControllerNumber) announceBuiltInControls(context.controllerNumber);
         }
         announcePresence();
@@ -71,6 +106,7 @@ final class ControllerSlotRouter {
         ControllerHandler.InputDeviceContext newContext = handler.createInputDeviceContextForDevice(device);
         newContext.migrateContext(existingContext);
         handler.inputDeviceContexts.put(deviceId, newContext);
+        invalidateActiveMask();
     }
 
     void announcePresence() {
@@ -155,7 +191,10 @@ final class ControllerSlotRouter {
                 stillAssigned, handler.deviceVibratorForPlayerOne);
         if ((rumbleRelease & 1) != 0) {
             handler.deviceVibratorForPlayerOne = false;
-            handler.deviceVibrator.cancel();
+            handler.rumble.clearStandardDeviceRumble();
+            if (handler.deviceVibrator != null) {
+                handler.deviceVibrator.cancel();
+            }
         }
 
         // If we reserved a controller number, remove that reservation
@@ -164,11 +203,15 @@ final class ControllerSlotRouter {
             handler.currentControllers &= ~(1 << context.controllerNumber);
         }
 
+        boolean pendingArrival = (context instanceof ControllerHandler.UsbDeviceContext
+                && ((ControllerHandler.UsbDeviceContext) context).arrivalPending)
+                || handler.gamepad.hasPendingControllerArrival(context.controllerNumber);
         int released = NightjarInputJni.releaseReservedSlot(
                 handler.slotStateHandle, context.controllerNumber, context.reservedControllerNumber,
                 context.assignedControllerNumber, handler.prefConfig.sendControllers, handler.prefConfig.multiController,
                 handler.prefConfig.onscreenController, handler.layoutGamepadUsed, hasBuiltInPlayerOne(),
-                handler.gamepad.hasPendingControllerArrival(context.controllerNumber));
+                pendingArrival);
+        invalidateActiveMask();
         short activeControllerMask = (short) (released & 0xFFFF);
         if ((released & (1 << 16)) != 0) {
             // A cleared slot can retire a pre-launch prepared pad even before arrival.
@@ -185,7 +228,9 @@ final class ControllerSlotRouter {
         if ((rumbleRelease & 2) != 0) {
             // The next pad in this slot must not play the old pad's levels when rumble resumes.
             handler.rumbleLevels.remove(context.controllerNumber);
+            handler.rumble.resetSlot(context.controllerNumber);
         }
+        handler.notifySlotTopologyChanged();
     }
 
     /** Whether another pad still plays as this controller slot, after {@code released} goes. */
@@ -214,8 +259,16 @@ final class ControllerSlotRouter {
         ControllerHandler.InputDeviceContext associatedContext = null;
         if (context instanceof ControllerHandler.InputDeviceContext) {
             ControllerHandler.InputDeviceContext devContext = (ControllerHandler.InputDeviceContext) context;
-            hasGamepadBtns = devContext.inputDevice != null && ControllerDeviceClassifier.hasGamepadButtons(devContext.inputDevice);
-            if (!devContext.hasJoystickAxes && hasGamepadBtns && handler.prefConfig.multiController) {
+            hasGamepadBtns = devContext.inputDevice != null
+                    && ControllerDeviceClassifier.hasRealGamepadButtons(devContext.inputDevice);
+            if (devContext.joyCon != null && devContext.joyCon.combineEnabled) {
+                handler.joyCon.refreshPairing(devContext);
+                ControllerHandler.InputDeviceContext joyConPeer = handler.joyCon.peer(devContext);
+                if (joyConPeer != null && joyConPeer.assignedControllerNumber) {
+                    associatedContext = joyConPeer;
+                }
+            }
+            if (associatedContext == null && !devContext.hasJoystickAxes && hasGamepadBtns && handler.prefConfig.multiController) {
                 InputDevice associatedDevice = InputDevice.getDevice(devContext.id + 1);
                 if (!ControllerDeviceClassifier.isAssociatedJoystick(devContext.inputDevice, associatedDevice)) {
                     associatedDevice = InputDevice.getDevice(devContext.id - 1);
@@ -233,6 +286,10 @@ final class ControllerSlotRouter {
             }
         }
         boolean notifyTypeChanged = false;
+        boolean recheckJoyConMotion = false;
+        short joyConSlot = 0;
+        short joyConGyroHz = 0;
+        short joyConAccelHz = 0;
         // Input on the main thread and launch preparation on the connection worker can both
         // assign a pad. Without one lock a pad could take two slots, or two pads share one.
         synchronized (handler) {
@@ -241,12 +298,23 @@ final class ControllerSlotRouter {
                     if (context instanceof ControllerHandler.UsbDeviceContext) {
                         ControllerHandler.UsbDeviceContext usbContext = (ControllerHandler.UsbDeviceContext) context;
                         if (handler.deviceSensorManager != null && !handler.motion.deviceSensorsInUse() &&
-                                ControllerHandler.takesDeviceMotion(handler.prefConfig.gamepadMotionSensorsFallbackToDevice,
+                                handler.takesDeviceMotionFor(handler.prefConfig.gamepadMotionSensorsFallbackToDevice,
                                         (short) (context.controllerNumber - handler.deviceFallbackSlot),
                                         usbContext.device.getCapabilities(), usbContext.buttonMap)) {
                             handler.motion.stopOnscreenSensors(false);
                             usbContext.deviceSensors = handler.deviceSensorManager;
-                            notifyTypeChanged = ControllerHandler.motionOverridesType(usbContext.device.getType(), true, usbContext.buttonMap);
+                            notifyTypeChanged = handler.motionOverridesTypeFor(usbContext.device.getType(), true, usbContext.buttonMap);
+                        }
+                    } else if (context instanceof ControllerHandler.InputDeviceContext) {
+                        ControllerHandler.InputDeviceContext devContext = (ControllerHandler.InputDeviceContext) context;
+                        if (devContext.joyCon != null && devContext.joyCon.combineEnabled &&
+                                associatedContext != null && associatedContext.joyCon != null &&
+                                associatedContext.joyCon.side != devContext.joyCon.side &&
+                                (devContext.gyroReportRateHz != 0 || devContext.accelReportRateHz != 0)) {
+                            recheckJoyConMotion = true;
+                            joyConSlot = devContext.controllerNumber;
+                            joyConGyroHz = devContext.gyroReportRateHz;
+                            joyConAccelHz = devContext.accelReportRateHz;
                         }
                     }
 
@@ -256,19 +324,55 @@ final class ControllerSlotRouter {
                 }
             }
         }
+        if (recheckJoyConMotion) {
+            reapplyMotionRates(joyConSlot, joyConGyroHz, joyConAccelHz);
+        }
         if (notifyTypeChanged) {
-            handler.mainThreadHandler.post(() -> Toast.makeText(handler.activityContext,
-                    R.string.toast_controller_type_changed, Toast.LENGTH_LONG).show());
+            handler.mainThreadHandler.post(() -> {
+                String text = handler.activityContext.getString(R.string.toast_controller_type_changed);
+                StreamMessages messages = StreamMessages.activeFor(handler.activityContext);
+                if (messages != null) {
+                    if (handler.prefConfig.disableWarnings) messages.note(text);
+                    else messages.alert(text, Toast.LENGTH_LONG);
+                } else {
+                    Toast.makeText(handler.activityContext, text, Toast.LENGTH_LONG).show();
+                }
+            });
         }
     }
 
-    private boolean assignControllerNumber(ControllerHandler.GenericControllerContext context,
-                                           boolean hasGamepadBtns,
-                                           ControllerHandler.InputDeviceContext associatedDeviceContext) {
+    /** Re-applies active host-requested motion rates so Joy-Con pair handoff/fallback updates listeners. */
+    void reapplyMotionRates(short controllerNumber, short gyroReportRateHz, short accelReportRateHz) {
+        if (handler.stopped) {
+            return;
+        }
+        if (gyroReportRateHz != 0) {
+            handler.motion.handleSetMotionEventState(controllerNumber, MoonBridge.LI_MOTION_TYPE_GYRO, gyroReportRateHz);
+        }
+        if (accelReportRateHz != 0) {
+            handler.motion.handleSetMotionEventState(controllerNumber, MoonBridge.LI_MOTION_TYPE_ACCEL, accelReportRateHz);
+        }
+    }
+
+    boolean assignControllerNumber(ControllerHandler.GenericControllerContext context,
+                                   boolean hasGamepadBtns,
+                                   ControllerHandler.InputDeviceContext associatedDeviceContext) {
         if (context instanceof ControllerHandler.InputDeviceContext) {
             ControllerHandler.InputDeviceContext devContext = (ControllerHandler.InputDeviceContext) context;
 
             LimeLog.info(devContext.name + " (" + context.id + ") needs a controller number assigned");
+            if (devContext.joyCon != null && devContext.joyCon.combineEnabled &&
+                    associatedDeviceContext != null && associatedDeviceContext.assignedControllerNumber &&
+                    associatedDeviceContext.joyCon != null &&
+                    associatedDeviceContext.joyCon.side != devContext.joyCon.side) {
+                context.controllerNumber = associatedDeviceContext.controllerNumber;
+                context.assignedControllerNumber = true;
+                devContext.gyroReportRateHz = associatedDeviceContext.gyroReportRateHz;
+                devContext.accelReportRateHz = associatedDeviceContext.accelReportRateHz;
+                LimeLog.info("Combined Joy-Con half with " + associatedDeviceContext.name +
+                        " on controller " + context.controllerNumber);
+                return true;
+            }
             ControllerHandler.InputDeviceContext builtInPad = handler.onscreenOwnPlayerSession && !devContext.external && !devContext.hasJoystickAxes ?
                     builtInPad(true) : null;
             int builtInSlot = builtInPad != null ? builtInPad.controllerNumber : -1;
@@ -311,12 +415,22 @@ final class ControllerSlotRouter {
                 }
             }
 
-            // If the gamepad doesn't have motion sensors, use the on-device sensors as a fallback for player 1
-            if (handler.prefConfig.gamepadMotionSensorsFallbackToDevice && context.controllerNumber == handler.deviceFallbackSlot && devContext.sensorManager == null &&
-                    !ControllerHandler.dropsMotionAndTouchpad(devContext.buttonMap) && !handler.motion.deviceSensorsInUse()) {
-                handler.motion.stopOnscreenSensors(false);
-                devContext.sensorManager = handler.deviceSensorManager;
+            // If the gamepad lacks motion sensors (or has only an accelerometer without a gyro),
+            // fall back to the on-device sensors for player 1 (nightjar#329).
+            if (handler.prefConfig.gamepadMotionSensorsFallbackToDevice
+                    && context.controllerNumber == handler.deviceFallbackSlot
+                    && !handler.dropsMotionAndTouchpadFor(devContext.buttonMap)
+                    && !handler.motion.deviceSensorsInUse()) {
+                if (devContext.sensorManager == null) {
+                    handler.motion.stopOnscreenSensors(false);
+                    devContext.sensorManager = handler.deviceSensorManager;
+                } else if (ControllerMotionBridge.findGyroscopeSensor(devContext.sensorManager) == null
+                        && ControllerMotionBridge.findGyroscopeSensor(handler.deviceSensorManager) != null) {
+                    handler.motion.stopOnscreenSensors(false);
+                    devContext.gyroSensorManager = handler.deviceSensorManager;
+                }
             }
+            handler.motion.recordMotionDiagnostics(devContext);
         }
         else {
             int decision = NightjarInputJni.assignUsbDeviceSlot(handler.slotStateHandle, handler.prefConfig.multiController);
@@ -333,6 +447,8 @@ final class ControllerSlotRouter {
 
         LimeLog.info("Assigned as controller " + context.controllerNumber);
         context.assignedControllerNumber = true;
+        invalidateActiveMask();
+        handler.notifySlotTopologyChanged();
         return true;
     }
 
@@ -368,7 +484,7 @@ final class ControllerSlotRouter {
     }
 
     boolean carriesTouchpadButton(ControllerHandler.InputDeviceContext context) {
-        if (!handler.touchpadButtonSession || context.controllerNumber != 0 || context.buttonMap.isConnectAsPinned()) return false;
+        if (!handler.touchpadButtonSession || context.controllerNumber != 0 || handler.isConnectAsForcedOrPinned(context.buttonMap)) return false;
         if (!context.external) return true;
         // Decided once, so the pad's type does not flip when another pad joins later.
         if (context.handheldControls == null) context.handheldControls = handler.classifier.isHandheldControls(context.inputDevice);
@@ -393,7 +509,8 @@ final class ControllerSlotRouter {
                 }
             }
         }
-        if ((onscreenDeviceMotionCapabilities() != 0
+        if ((handler.forcedControllerType != MoonBridge.LI_CTYPE_UNKNOWN
+                || onscreenDeviceMotionCapabilities() != 0
                 || (handler.prefConfig.reportDeviceBattery && handler.lifecycle.hasDeviceBattery()))
                 && handler.prefConfig.sendControllers
                 && (handler.prefConfig.onscreenController || handler.layoutGamepadUsed)
@@ -419,6 +536,7 @@ final class ControllerSlotRouter {
     short onscreenDeviceMotionCapabilities() {
         if (!handler.prefConfig.gamepadMotionSensors
                 || !handler.prefConfig.gamepadMotionSensorsFallbackToDevice
+                || NightjarInputJni.dropsMotionAndTouchpad(handler.forcedControllerType)
                 || handler.deviceSensorManager == null
                 || handler.motion.deviceSensorsInUse()) {
             return 0;
@@ -427,7 +545,7 @@ final class ControllerSlotRouter {
         if (handler.deviceSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) != null) {
             caps |= MoonBridge.LI_CCAP_ACCEL;
         }
-        if (handler.deviceSensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_GYROSCOPE) != null) {
+        if (ControllerMotionBridge.findGyroscopeSensor(handler.deviceSensorManager) != null) {
             caps |= MoonBridge.LI_CCAP_GYRO;
         }
         return caps;
@@ -436,6 +554,12 @@ final class ControllerSlotRouter {
     short onscreenPadCapabilities() {
         short caps = (short) (ControllerHandler.onscreenPadCapabilities(handler.steamControlsSession)
                 | onscreenDeviceMotionCapabilities());
+        if (handler.forcedControllerType != MoonBridge.LI_CTYPE_UNKNOWN) {
+            caps = NightjarInputJni.arrivalCapabilities(caps, handler.forcedControllerType);
+        }
+        if (onscreenPadType() == MoonBridge.LI_CTYPE_STEAM) {
+            caps |= SteamControls.LI_CCAP_STEAM_HAPTIC;
+        }
         if (handler.prefConfig.reportDeviceBattery && handler.lifecycle.hasDeviceBattery()) {
             caps |= MoonBridge.LI_CCAP_BATTERY_STATE;
         }
@@ -444,6 +568,9 @@ final class ControllerSlotRouter {
 
     // Its own player without the Touchpad button or motion: the host's default pad, announced for its number.
     byte onscreenPadType() {
+        if (handler.forcedControllerType != MoonBridge.LI_CTYPE_UNKNOWN) {
+            return handler.forcedControllerType;
+        }
         if (onscreenDeviceMotionCapabilities() != 0) {
             return MoonBridge.LI_CTYPE_PS;
         }
@@ -457,7 +584,8 @@ final class ControllerSlotRouter {
     /** A pad's arrival capabilities with the on-screen Steam Controller controls it carries; a pin to Xbox still drops the touchpad. */
     short withSteamControls(short controllerNumber, short capabilities, ControllerButtonMap map) {
         return NightjarInputJni.withSteamControlsCapabilities(
-                handler.steamControlsSession, handler.onscreenOwnPlayerSession, controllerNumber, capabilities, map.connectAs());
+                handler.steamControlsSession, handler.onscreenOwnPlayerSession, controllerNumber, capabilities,
+                handler.effectiveConnectAs(map));
     }
 
     int withSteamControlButtons(short controllerNumber, int buttons) {
@@ -466,9 +594,30 @@ final class ControllerSlotRouter {
     }
 
     short getActiveControllerMask() {
-        return NightjarInputJni.activeControllerMask(
-                handler.slotStateHandle, handler.prefConfig.sendControllers, handler.prefConfig.multiController,
-                handler.prefConfig.onscreenController, handler.layoutGamepadUsed, hasBuiltInPlayerOne());
+        boolean sendControllers = handler.prefConfig.sendControllers;
+        boolean multiController = handler.prefConfig.multiController;
+        boolean onscreenController = handler.prefConfig.onscreenController;
+        boolean layoutUsed = handler.layoutGamepadUsed;
+        int epoch = activeMaskEpoch;
+        if (activeMaskValid
+                && cachedActiveEpoch == epoch
+                && cachedSendControllers == sendControllers
+                && cachedMultiController == multiController
+                && cachedOnscreenController == onscreenController
+                && cachedLayoutGamepadUsed == layoutUsed) {
+            return cachedActiveMask;
+        }
+        short mask = NightjarInputJni.activeControllerMask(
+                handler.slotStateHandle, sendControllers, multiController,
+                onscreenController, layoutUsed, hasBuiltInPlayerOne());
+        cachedActiveEpoch = epoch;
+        cachedSendControllers = sendControllers;
+        cachedMultiController = multiController;
+        cachedOnscreenController = onscreenController;
+        cachedLayoutGamepadUsed = layoutUsed;
+        cachedActiveMask = mask;
+        activeMaskValid = true;
+        return mask;
     }
 
     // Called only on the connection worker. Give the USB service time to finish its
@@ -520,6 +669,9 @@ final class ControllerSlotRouter {
                 boolean isSc26 = com.limelight.binding.input.driver.SteamController2026Driver.isSc26Controller(context.device);
                 if (isSc26) {
                     caps = com.limelight.binding.input.driver.SteamController2026Driver.scopeDriverCapabilities(type, caps);
+                } else if (type == MoonBridge.LI_CTYPE_STEAM) {
+                    caps &= ~com.limelight.binding.input.driver.SteamController2026Driver.LI_CCAP_STEAM_ATTRIBUTES;
+                    caps |= SteamControls.LI_CCAP_STEAM_HAPTIC;
                 }
                 short scopedCaps = withSteamControls(context.controllerNumber, caps, context.buttonMap);
                 if (isSc26) {
@@ -565,7 +717,7 @@ final class ControllerSlotRouter {
 
     ControllerHandler.InputDeviceContext prepareInputDevice(int deviceId) {
         InputDevice device = InputDevice.getDevice(deviceId);
-        if (device == null || (!ControllerDeviceClassifier.hasJoystickAxes(device) && !ControllerDeviceClassifier.hasGamepadButtons(device))) return null;
+        if (device == null || !ControllerDeviceClassifier.isGamepadDevice(device)) return null;
         // Built-in or virtual devices that merely advertise gamepad keys (#29, #30) get a
         // number when they first send gamepad input, never ahead of the real pads.
         if (!ControllerDeviceClassifier.hasJoystickAxes(device) && !ControllerDeviceClassifier.isExternal(device)) return null;
@@ -575,14 +727,15 @@ final class ControllerSlotRouter {
     }
 
     void prepareInputDevices() {
-        // External pads with sticks first, then button-only ones (a remote advertising gamepad
-        // keys lands after any real pad), then USB pads, then built-in controls, which share
-        // player 1 and so must find the external pads already in place.
-        for (int pass = 0; pass < 3; pass++) {
-            if (pass == 2) {
+        // External pads with sticks first (0), then USB-driver pads (1), then external
+        // button-only pads with real face buttons (2), then built-in controls (3), which
+        // share player 1 and so must find external pads already in place (nightjar#318).
+        for (int pass = 0; pass < 4; pass++) {
+            if (pass == 1) {
                 for (ControllerHandler.UsbDeviceContext context : handler.usbDeviceContexts.values()) {
                     handler.assignControllerNumberIfNeeded(context);
                 }
+                continue;
             }
             for (int id : InputDevice.getDeviceIds()) {
                 InputDevice device = InputDevice.getDevice(id);

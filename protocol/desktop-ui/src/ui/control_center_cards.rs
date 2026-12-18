@@ -78,13 +78,30 @@ pub fn lines(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32, rows
 }
 
 /// The card surface under a control: fill, the lift of a pointer, 1 px hairline rim and focus ring.
+/// Strictly zero stream-time blur.
 pub fn surface(ui: &Ui, rect: Rect, on: bool, response: &Response) {
     let (fill, rim, width) = card_colors(on);
     ui.painter().rect_filled(rect, RADIUS, fill);
     let mut lift = Vec::new();
     super::lift_shapes(&mut lift, ui.ctx(), rect, f32::from(RADIUS), response.hovered(), response.is_pointer_button_down_on());
     ui.painter().extend(lift);
-    ui.painter().rect_stroke(rect, RADIUS, Stroke::new(width, rim), StrokeKind::Inside);
+    if crate::theme::high_contrast() {
+        ui.painter().rect_stroke(rect, RADIUS, Stroke::new(width, rim), StrokeKind::Inside);
+    } else {
+        let top_y = rect.top();
+        let h = rect.height().max(1.0);
+        let top_rim = if on {
+            ob::RUBY_TEXT.gamma_multiply(0.45)
+        } else {
+            ob::DRAWER_PANEL_RIM_TOP
+        };
+        let mut rim_shapes = Vec::new();
+        super::glass::rim(&mut rim_shapes, ui.ctx(), rect, f32::from(RADIUS), width, &|p| {
+            let t = ((p.y - top_y) / h).clamp(0.0, 1.0);
+            top_rim.lerp_to_gamma(rim, t)
+        });
+        ui.painter().extend(rim_shapes);
+    }
     super::focus_ring(ui, rect, response, RADIUS);
 }
 
@@ -118,9 +135,21 @@ pub fn card(ui: &mut Ui, id: Id, width: f32, card: &Card<'_>) -> Response {
     let trail_w = if let Some(cap) = card.cap {
         let cap_g = line(ui, cap, semibold(text::CAPTION), quiet, 42.0);
         let pill_w = cap_g.size().x + 10.0;
-        let pill = Rect::from_center_size(pos2(rect.right() - PAD_X - pill_w / 2.0, rect.center().y), vec2(pill_w, 20.0));
-        ui.painter().rect_stroke(pill, 6, Stroke::new(1.0, ob::NIGHT_OUTLINE_VARIANT), StrokeKind::Inside);
-        ui.painter().galley(pill.center() - cap_g.size() / 2.0, cap_g, quiet);
+        let pill = Rect::from_center_size(
+            pos2(rect.right() - PAD_X - pill_w / 2.0, rect.center().y),
+            vec2(pill_w, 20.0),
+        );
+        ui.painter().rect_stroke(
+            pill,
+            6,
+            Stroke::new(1.0, ob::NIGHT_OUTLINE_VARIANT),
+            StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            crate::glyphs::centred_on_ink(&cap_g, pill.center()),
+            cap_g,
+            quiet,
+        );
         pill_w + 8.0
     } else if card.on.is_none() {
         let c = pos2(rect.right() - PAD_X - 3.0, rect.center().y);
@@ -148,6 +177,14 @@ pub fn card(ui: &mut Ui, id: Id, width: f32, card: &Card<'_>) -> Response {
                 label
             };
             elided = label.elided || state_g.elided;
+            // Text and controller shortcuts take priority. Add the same visual switch as
+            // Android only where it fits without wrapping or truncating either line.
+            if switch_fits(card, elided, text_w - label.size().x.max(state_g.size().x)) {
+                let center = pos2(rect.right() - PAD_X - 13.0, rect.center().y);
+                let track = Rect::from_center_size(center, vec2(26.0, 14.0));
+                ui.painter().rect_stroke(track, 7, Stroke::new(1.5, state_ink), StrokeKind::Inside);
+                ui.painter().circle_filled(center + vec2(if on {6.0} else {-6.0},0.0), 4.0, state_ink);
+            }
             let gap = if label.rows.len() > 1 { 1.0 } else { 2.0 };
             let total_h = label.size().y + gap + state_g.size().y;
             let top = rect.center().y - total_h / 2.0;
@@ -177,6 +214,10 @@ pub fn card(ui: &mut Ui, id: Id, width: f32, card: &Card<'_>) -> Response {
         None => WidgetInfo::labeled(egui::Role::Button, enabled, &name),
     });
     response
+}
+
+fn switch_fits(card: &Card<'_>, elided: bool, space: f32) -> bool {
+    card.on.is_some() && card.cap.is_none() && !elided && space >= 32.0
 }
 
 /// How wide a card is in `ui`, [`COLUMNS`] to a row.

@@ -170,6 +170,15 @@ fn keys_never_show_in_debug_output() {
     assert!(!shown.contains("secret-3") && !shown.contains("client-2"), "{shown}");
 }
 
+#[test]
+fn the_twitch_token_request_puts_the_secret_in_the_body_not_the_url() {
+    let request = super::services::twitch_token("client-2", "secret-3");
+    assert_eq!(request.url, super::services::TWITCH_TOKEN);
+    assert!(!request.url.contains("secret-3") && !request.url.contains("client_secret"), "{}", request.url);
+    assert_eq!(request.body.as_deref(), Some("client_id=client-2&client_secret=secret-3&grant_type=client_credentials"));
+    assert!(request.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("Content-Type") && v == "application/x-www-form-urlencoded"));
+}
+
 // --- Pace --------------------------------------------------------------------------------------
 
 #[test]
@@ -352,7 +361,10 @@ fn a_steam_game_gets_art_and_facts_by_its_id() {
                 assert!(headers.contains(&"Authorization: Bearer tok-abcdef".to_owned()));
                 assert_eq!(request.method, "POST");
             }
-            Service::Twitch => assert!(request.url.starts_with("https://id.twitch.tv/oauth2/token?client_id=igdb-client-5678&client_secret=igdb-secret-9012&grant_type=client_credentials")),
+            Service::Twitch => {
+                assert_eq!(request.url, "https://id.twitch.tv/oauth2/token");
+                assert_eq!(request.body.as_deref(), Some("client_id=igdb-client-5678&client_secret=igdb-secret-9012&grant_type=client_credentials"));
+            }
             Service::Image => unreachable!(),
         }
     }
@@ -624,4 +636,41 @@ fn short_lived_twitch_tokens_do_not_spin_forever() {
         });
         assert_eq!(done.record.info, Outcome::Failed);
     }
+}
+
+#[test]
+fn igdb_games_parses_ratings_synopsis_release_year_and_publisher() {
+    let body = r#"[{
+        "id": 42,
+        "name": "Hades",
+        "genres": [{"name": "Action"}, {"name": "Roguelike"}],
+        "themes": [{"name": "Mythology"}],
+        "summary": "Defy the god of the dead as you hack and slash out of the Underworld.",
+        "rating": 91.6,
+        "rating_count": 2140,
+        "aggregated_rating": 93.2,
+        "aggregated_rating_count": 58,
+        "first_release_date": 1600300800,
+        "involved_companies": [
+            {"company": {"name": "Supergiant Games"}, "publisher": true}
+        ]
+    }]"#;
+    let parsed = super::services::igdb_games(body).expect("valid igdb games");
+    assert_eq!(parsed.len(), 1);
+    let (id, facts) = &parsed[0];
+    assert_eq!(*id, 42);
+    assert_eq!(facts.summary.as_deref(), Some("Defy the god of the dead as you hack and slash out of the Underworld."));
+    assert_eq!(facts.rating, Some(92));
+    assert_eq!(facts.rating_count, Some(2140));
+    assert_eq!(facts.aggregated_rating, Some(93));
+    assert_eq!(facts.aggregated_rating_count, Some(58));
+    assert_eq!(facts.release_year, Some(2020));
+    assert_eq!(facts.publisher.as_deref(), Some("Supergiant Games"));
+    assert!(!facts.is_empty());
+
+    // Old cached records without the new fields still deserialize cleanly.
+    let legacy: Facts = serde_json::from_str(r#"{"name":"Hades","genres":["Action"]}"#).unwrap();
+    assert_eq!(legacy.rating, None);
+    assert_eq!(legacy.summary, None);
+    assert_eq!(legacy.publisher, None);
 }

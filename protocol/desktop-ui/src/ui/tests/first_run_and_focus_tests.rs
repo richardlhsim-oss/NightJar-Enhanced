@@ -3,18 +3,58 @@
 use super::*;
 
 #[test]
-fn the_open_searchs_words_sit_on_the_closed_ones_line() {
+fn opening_search_hides_top_bar_pill_and_focuses_single_stage_input() {
     let mut f = store_mix();
     f.settle();
-    let closed = f.placed.iter().find(|(t, r, _)| t == "Search" && r.top() < 68.0).expect("the closed field").1;
+    assert!(
+        f.placed.iter().any(|(t, r, _)| t == "Search" && r.top() < 68.0),
+        "closed search pill sits in the top bar"
+    );
     f.l.open_search();
     f.settle();
-    let open = f.placed.iter().find(|(t, r, _)| t == "Search" && r.top() < 68.0).expect("the field's hint").1;
-    assert!((open.center().y - closed.center().y).abs() <= 0.5, "open {open:?}, closed {closed:?}");
-    f.l.library_query = "Search".into();
+    assert!(
+        !f.placed.iter().any(|(t, r, _)| t == "Search" && r.top() < 68.0),
+        "top-bar search pill hides while the full-screen Search stage is open so there is no duplicate search bar"
+    );
+    let stage_id = egui::Id::unique(crate::ui::search::STAGE_SEARCH_ID);
+    assert_eq!(f.ctx.memory(|m| m.focused()), Some(stage_id), "single stage search input receives focus");
+    f.frame(vec![egui::Event::Text("Dia".into())]);
     f.settle();
-    let typed = f.placed.iter().find(|(t, r, _)| t == "Search" && r.top() < 68.0).expect("the typed words").1;
-    assert!((typed.center().y - closed.center().y).abs() <= 0.5, "typed {typed:?}, closed {closed:?}");
+    assert_eq!(f.l.library_query, "Dia");
+    // Pressing ArrowDown surrenders text focus and hands off cleanly to the search results.
+    f.press(Key::ArrowDown);
+    f.settle();
+    assert_ne!(f.ctx.memory(|m| m.focused()), Some(stage_id), "ArrowDown steps out of search input into results");
+}
+
+/// Regression for Review Bug #2: disabling `settings.ui_sounds` suppresses all emitted `Sound`
+/// events from `Launcher::ui`, while keeping haptics intact; re-enabling restores sound output.
+#[test]
+fn ui_sounds_disabled_suppresses_all_emitted_sound_events() {
+    let mut f = store_mix();
+    f.l.settings.ui_sounds = false;
+    f.l.open(Screen::AllGames);
+    f.settle();
+    let _ = crate::ui::feedback_hook::drain(&f.ctx);
+    f.press(Key::Escape);
+    f.settle();
+    let muted = crate::ui::feedback_hook::drain(&f.ctx);
+    assert!(
+        muted.iter().all(|item| item.sound.is_none()),
+        "ui_sounds = false must suppress every Sound event: {muted:?}"
+    );
+    // Re-enable ui_sounds and confirm Back emits a Sound again.
+    f.l.settings.ui_sounds = true;
+    f.l.open(Screen::AllGames);
+    f.settle();
+    let _ = crate::ui::feedback_hook::drain(&f.ctx);
+    f.press(Key::Escape);
+    f.settle();
+    let audible = crate::ui::feedback_hook::drain(&f.ctx);
+    assert!(
+        audible.iter().any(|item| item.sound.is_some()),
+        "ui_sounds = true must emit Sound events on UI feedback: {audible:?}"
+    );
 }
 
 #[test]
@@ -135,7 +175,7 @@ fn glass_page_screenshots() {
                 store: (!store.is_empty()).then(|| Store { source: (*store).into(), id: n.to_string(), name: String::new() }),
                 installed: Some(true),
                 running: n == hero,
-                artwork: Artwork { cover: (!art_less.contains(&n)).then(|| format!("/cover/{n}")), version: "1".into() },
+                artwork: Artwork { cover: (!art_less.contains(&n)).then(|| format!("/cover/{n}")), hero: None, version: "1".into() },
                 last_played: None,
                 playtime_minutes: None,
                 collections: Vec::new(),
@@ -334,7 +374,7 @@ fn polish_screenshots() {
                 store: (!store.is_empty()).then(|| Store { source: (*store).into(), id: n.to_string(), name: String::new() }),
                 installed: Some(*title != "Frostline"),
                 running: n == 1,
-                artwork: Artwork { cover: Some(format!("/cover/{n}")), version: "1".into() },
+                artwork: Artwork { cover: Some(format!("/cover/{n}")), hero: None, version: "1".into() },
                 last_played: None,
                 playtime_minutes: None,
                 collections: Vec::new(),
@@ -409,7 +449,14 @@ fn polish_screenshots() {
         f.l.open(Screen::AllGames);
         shoot(&mut f, "all-games");
         f.settle();
-        let steam = f.placed.iter().find(|(t, r, _)| t == "Steam" && r.center().y < 200.0).map(|p| p.1).expect("the Steam chip");
+        let trigger = f
+            .ctx
+            .read_response(egui::Id::unique("all-games-platform-popover"))
+            .expect("All platforms trigger")
+            .rect;
+        f.click_at(trigger.center(), egui::PointerButton::Primary);
+        f.settle();
+        let steam = f.placed.iter().rev().find(|(t, ..)| t == "Steam").map(|p| p.1).expect("the Steam option");
         f.click_at(steam.center(), egui::PointerButton::Primary);
         shoot(&mut f, "all-games-store");
         f.l.library_filter = console::LibraryFilter::All;
@@ -536,7 +583,7 @@ fn polish_screenshots() {
         f.waking = None;
         // The launch scene: the game's cover in its ambient with its ring, then the card of a
         // start that failed; then the stream menu over a game, with More open.
-        let launch = ConnectingView { app: apps[0].name.clone(), host: "Living Room PC".into(), stage: "Checking network profile".into(), host_id: pc, app_id: apps[0].id };
+        let launch = ConnectingView { app: apps[0].name.clone(), host: "Living Room PC".into(), stage: "Checking network profile".into(), host_id: pc, app_id: apps[0].id, notice: None };
         f.connecting = Some(launch.clone());
         shoot(&mut f, "connecting");
         f.connecting = None;
@@ -587,7 +634,7 @@ fn polish_screenshots() {
             store: Some(Store { source: "steam".into(), id: n.to_string(), name: String::new() }),
             installed: Some(false),
             running: false,
-            artwork: Artwork { cover: None, version: String::new() },
+            artwork: Artwork { cover: None, hero: None, version: String::new() },
             last_played: None,
             playtime_minutes: None,
             collections: Vec::new(),

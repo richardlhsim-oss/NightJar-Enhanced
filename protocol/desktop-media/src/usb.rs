@@ -4,9 +4,15 @@
 //! requiring no driver beyond WinUSB ([`usb_winusb`](crate::usb_winusb) names any other driver so
 //! the picker explains why). On Linux isochronous devices prefer the kernel's USB/IP server
 //! ([`usb_linux`](crate::usb_linux)) when available and fall back to libusb's asynchronous
-//! isochronous transfers ([`iso`]) otherwise; macOS serves all devices through libusb ([`iso`]).
+//! isochronous transfers ([`nightjar_desktop_usb::iso`]) otherwise; macOS serves all devices
+//! through libusb, as root for one of its own drivers' ([`usb_macos_root`](crate::usb_macos_root)).
+//! The picker names each device without opening it: from Windows' device list, Linux's sysfs or
+//! macOS's I/O Registry ([`usb_macos`](crate::usb_macos)).
 //! A Linux device libusb may not open goes to the kernel's USB/IP server instead when the user
 //! attaches it by hand (or automatically when polkit authorizes it without a password prompt); a
+//! macOS device its driver keeps from libusb goes to a helper that runs as root, which is
+//! installed and allowed each device behind macOS's password prompt, once, and takes the device
+//! without one after that, for the automatic attach too ([`auto`]); a
 //! Windows device another driver holds goes through usbipd-win when the user asks for it, or
 //! automatically when it is already shared in usbipd-win (`usb_windows`). A controller being
 //! forwarded pauses as a gamepad ([`usb_arbitration`](crate::usb_arbitration)).
@@ -25,11 +31,16 @@ use rusb::UsbContext;
 use crate::strings::{en, tr, trf};
 
 mod auto;
-mod iso;
-mod libusb;
 mod winusb;
 
+// The devices themselves, through libusb: a crate of its own, which macOS's root helper is
+// built from without the rest of Nightjar.
+pub use nightjar_desktop_usb::busid;
+use nightjar_desktop_usb::{iso, libusb, plugged_in};
+
 pub use auto::auto_key;
+#[cfg(target_os = "macos")]
+pub(crate) use auto::note_password_asked;
 #[cfg(target_os = "linux")]
 pub(crate) use auto::note_password_failed;
 #[cfg(test)]
@@ -151,25 +162,36 @@ pub fn ports_of(busid: &str) -> Vec<u8> {
     busid.split_once('-').map(|(_, ports)| ports.split('.').filter_map(|p| p.parse().ok()).collect()).unwrap_or_default()
 }
 
-/// Linux's name for the device at `ports` on `bus`: `1-2.4`.
-pub fn busid(bus: u8, ports: &[u8]) -> String {
-    let ports: Vec<String> = ports.iter().map(u8::to_string).collect();
-    format!("{bus}-{}", ports.join("."))
-}
-
 #[cfg(any(windows, target_os = "linux"))]
 fn has_isochronous(config: &rusb::ConfigDescriptor) -> bool {
     config.interfaces().flat_map(|i| i.descriptors().collect::<Vec<_>>()).any(|setting| setting.endpoint_descriptors().any(|e| e.transfer_type() == TransferType::Isochronous))
 }
 
-#[cfg(target_os = "linux")]
-fn sysfs_name(busid: &str) -> Option<String> {
-    let read = |field: &str| std::fs::read_to_string(format!("/sys/bus/usb/devices/{busid}/{field}")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    match (read("manufacturer"), read("product")) {
+/// A device's name from the vendor and product strings it reported: the product, after the
+/// vendor unless it starts with it already.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) fn full_name(maker: Option<String>, product: Option<String>) -> Option<String> {
+    match (maker, product) {
         (Some(maker), Some(product)) if !product.starts_with(&maker) => Some(format!("{maker} {product}")),
         (_, Some(product)) => Some(product),
         (maker, None) => maker,
     }
+}
+
+/// `name` as it goes to the PC, which takes at most
+/// [`MAX_NAME_BYTES`](rubylight_protocol::usb::MAX_NAME_BYTES) of it and refuses an attach with
+/// more. A device's own vendor and product strings can be longer together: such a name is cut
+/// at a character for the PC, and the list here keeps it whole.
+fn sent_name(name: &str) -> &str {
+    let mut end = name.len().min(rubylight_protocol::usb::MAX_NAME_BYTES);
+    while !name.is_char_boundary(end) { end -= 1; }
+    name[..end].trim_end()
+}
+
+#[cfg(target_os = "linux")]
+fn sysfs_name(busid: &str) -> Option<String> {
+    let read = |field: &str| std::fs::read_to_string(format!("/sys/bus/usb/devices/{busid}/{field}")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    full_name(read("manufacturer"), read("product"))
 }
 
 /// The devices plugged in here, hubs left out, without opening any of them; on Windows, with
@@ -217,6 +239,28 @@ fn offer_usbipd(local: &mut [Local]) {
     }
 }
 
+/// What the list calls a device that reported no name.
+fn unnamed(vid: u16, pid: u16) -> String {
+    format!("USB device {vid:04x}:{pid:04x}")
+}
+
+/// macOS gives no other program a handle to a device one has captured, so libusb leaves out
+/// what Nightjar's own helper has ([`usb_macos_root`](crate::usb_macos_root)) though it is
+/// plugged in: the devices at `held` (bus ids) that macOS still has in its registry (`nodes`)
+/// and `listed` lacks. Without them an attached device has no row to detach it with, and the
+/// automatic attach forgets that the device had its attach ([`auto`]).
+#[cfg(any(target_os = "macos", test))]
+fn held_by_helper(nodes: &[crate::usb_macos::Node], held: &[String], listed: &[Local]) -> Vec<Local> {
+    let mut more: Vec<Local> = Vec::new();
+    for node in nodes {
+        let Some(at) = crate::usb_macos::busid(node.location) else { continue };
+        if !held.contains(&at) || listed.iter().chain(&more).any(|local| local.busid == at) { continue; }
+        let name = node.name.clone().unwrap_or_else(|| unnamed(node.vid, node.pid));
+        more.push(Local { busid: at, vid: node.vid, pid: node.pid, name, blocked: None, kernel: false, usbipd: UsbipdOffer::None });
+    }
+    more
+}
+
 /// Enumerates devices using a caller-owned `rusb::Context` so background polling avoids
 /// creating a fresh context and hotplug thread on every tick.
 fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
@@ -225,6 +269,8 @@ fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
     let nodes = crate::usb_winusb::nodes()?;
     #[cfg(target_os = "linux")]
     let missing = crate::usb_linux::System::real().missing();
+    #[cfg(target_os = "macos")]
+    let nodes = crate::usb_macos::nodes();
     let mut out = Vec::new();
     for device in devices.iter() {
         let Ok(descriptor) = device.device_descriptor() else { continue };
@@ -239,8 +285,8 @@ fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
         );
         #[cfg(target_os = "linux")]
         let (name, blocked) = (sysfs_name(&busid), None);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let (name, blocked) = (None::<String>, None);
+        #[cfg(target_os = "macos")]
+        let (name, blocked) = (crate::usb_macos::name(&nodes, vid, pid, device.bus_number(), &ports), None);
         #[cfg(target_os = "linux")]
         let kernel = {
             let isochronous = device.active_config_descriptor().is_ok_and(|c| has_isochronous(&c));
@@ -249,8 +295,13 @@ fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
         };
         #[cfg(not(target_os = "linux"))]
         let kernel = false;
-        let name = name.unwrap_or_else(|| format!("USB device {vid:04x}:{pid:04x}"));
+        let name = name.unwrap_or_else(|| unnamed(vid, pid));
         out.push(Local { busid, vid, pid, name, blocked, kernel, usbipd: UsbipdOffer::None });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let held = held_by_helper(&nodes, &crate::usb_macos_root::held(), &out);
+        out.extend(held);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.busid.cmp(&b.busid)));
     Ok(out)
@@ -259,9 +310,13 @@ fn list_with(context: &rusb::Context) -> Result<Vec<Local>, String> {
 /// Opens `local` and claims every interface, for [`nightjar_core::usb::Forwarder::attach`].
 /// `by_hand`: the user started this attach, so Linux's USB/IP server, behind a password prompt,
 /// may take a device that goes there first ([`kernel_by_hand`]) or one libusb is refused
-/// ([`open_or_kernel`]).
-pub fn open(local: &Local, by_hand: bool) -> Result<Arc<dyn UsbDevice>, String> {
+/// ([`open_or_kernel`]). macOS's helper takes one libusb is refused either way; the prompt that
+/// allows it the device, the first time, says which it was, and goes away when the attach is no
+/// longer `wanted` (the stream ended while it was up).
+pub fn open(local: &Local, by_hand: bool, wanted: &dyn Fn() -> bool) -> Result<Arc<dyn UsbDevice>, String> {
     if let Some(blocked) = &local.blocked { return Err(blocked.message()); }
+    #[cfg(not(target_os = "macos"))]
+    let _ = wanted;
     #[cfg(target_os = "linux")]
     if local.kernel {
         let system = crate::usb_linux::System::real();
@@ -275,10 +330,7 @@ pub fn open(local: &Local, by_hand: bool) -> Result<Arc<dyn UsbDevice>, String> 
     }
     let context = rusb::Context::new().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
     let devices = context.devices().map_err(|e| trf("USB devices could not be listed: {}", &[&e]))?;
-    let device = devices.iter()
-        .find(|d| busid(d.bus_number(), &d.port_numbers().unwrap_or_default()) == local.busid
-            && d.device_descriptor().is_ok_and(|desc| (desc.vendor_id(), desc.product_id()) == (local.vid, local.pid)))
-        .ok_or_else(|| tr("The device was unplugged.").to_owned())?;
+    let device = plugged_in(&devices, &local.busid, local.vid, local.pid).ok_or_else(|| tr("The device was unplugged.").to_owned())?;
     #[cfg(windows)]
     {
         let isochronous = device.active_config_descriptor().is_ok_and(|c| has_isochronous(&c));
@@ -308,13 +360,19 @@ pub fn open(local: &Local, by_hand: bool) -> Result<Arc<dyn UsbDevice>, String> 
         };
         (needs_password, kernel)
     };
-    #[cfg(not(target_os = "linux"))]
+    // macOS: a device one of its drivers keeps goes to a helper that runs as root. An
+    // administrator's password installs it and allows it the device, once; the automatic
+    // attach brings that prompt up too, and never again by itself after an attach that failed
+    // behind it ([`auto`]).
+    #[cfg(target_os = "macos")]
+    let (needs_password, kernel) = (false, || Some(crate::usb_macos_root::open(&device, local, by_hand, wanted)));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let (needs_password, kernel) = {
         let _ = by_hand;
         (false, || None)
     };
-    // Only Linux's fallback asks for a password unless polkit authorizes the helper without
-    // interaction, so an automatic attach never brings up a prompt.
+    // Linux's fallback asks for a password unless polkit authorizes the helper without
+    // interaction, so an automatic attach there never brings up a prompt.
     open_or_kernel(opened, needs_password, kernel)
 }
 
@@ -609,7 +667,10 @@ enum Route {
 /// advice stays when there is no such fallback, and follows the fallback's own failure. That
 /// server asks for the password (polkit's `auth_admin`, every time), so an `unattended` attach
 /// (the automatic one) never starts it: it keeps the udev advice and counts as a password that
-/// did not go through, which leaves the device to an attach by hand ([`auto`]).
+/// did not go through, which leaves the device to an attach by hand ([`auto`]). On macOS the
+/// other route is a helper that runs as root ([`usb_macos_root`](crate::usb_macos_root)), for
+/// the automatic attach too (never `unattended`: it needs the password once for a device, and
+/// asks for it by itself), and macOS's refusal takes the udev advice's place.
 fn open_or_kernel<T>(opened: Result<T, rusb::Error>, unattended: bool, kernel: impl FnOnce() -> Option<Result<T, String>>) -> Result<T, String> {
     match opened {
         Err(rusb::Error::Access) if unattended => {
@@ -651,6 +712,9 @@ fn kernel_by_hand<T>(unattended: bool, kernel: impl FnOnce() -> Result<T, String
 fn open_error(e: rusb::Error) -> String {
     match e {
         rusb::Error::Access if cfg!(windows) => tr("Windows refused to open the device; another program may be using it.").to_owned(),
+        // libusb takes a device from a macOS driver only as root or with Apple's
+        // com.apple.vm.device-access entitlement, which Nightjar's build doesn't carry.
+        rusb::Error::Access if cfg!(target_os = "macos") => tr("macOS refused to open the device: its own driver or another program is using it.").to_owned(),
         rusb::Error::Access => tr("No permission to open the device. Add a udev rule that gives your user access to it.").to_owned(),
         rusb::Error::Busy => tr("Another driver or program holds the device.").to_owned(),
         rusb::Error::NoDevice | rusb::Error::NotFound => tr("The device was unplugged.").to_owned(),
@@ -679,8 +743,12 @@ pub struct Panel {
     auto: Arc<Mutex<Vec<String>>>,
     /// Set when the user changed `auto`, until the settings are saved.
     auto_changed: bool,
+    /// The devices (by [`auto_key`]) hidden from forwarding and never offered or auto-attached.
+    ignored: Arc<Mutex<Vec<String>>>,
+    /// Set when the user changed `ignored`, until the settings are saved.
+    ignored_changed: bool,
     /// Dropped with the panel, which ends the thread that attaches `auto`'s devices.
-    auto_thread: Option<std::sync::mpsc::Sender<()>>,
+    auto_thread: Option<auto::AutoHandle>,
     /// The devices (by [`auto_key`]) whose password prompt was cancelled: the automatic attach
     /// leaves them alone until the user attaches one by hand or ticks Automatic again.
     quiet: Arc<Mutex<Vec<String>>>,
@@ -689,6 +757,8 @@ pub struct Panel {
     owner: u64,
     /// The shares Nightjar left in usbipd-win when it stopped, as the last list found them.
     usbipd_left: Arc<AtomicUsize>,
+    /// macOS's root helper is being removed, behind its password prompt.
+    removing_helper: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -741,12 +811,17 @@ fn attach_tracked(forwarder: &Forwarder, owner: u64, (route, by_hand): (Route, b
 
 impl Panel {
     /// `auto`: the devices to attach whenever they are plugged in (the `usb_auto` setting).
-    pub fn new(forwarder: Forwarder, auto: Vec<String>) -> Self {
+    /// `ignored`: the devices hidden from forwarding (the `usb_ignored` setting).
+    pub fn new(forwarder: Forwarder, mut auto: Vec<String>, ignored: Vec<String>) -> Self {
+        auto.retain(|k| !ignored.contains(k));
         let mut panel = Self {
             forwarder: Arc::new(forwarder), local: None, error: None, opening: Arc::default(),
             listing: Arc::new(AtomicBool::new(false)), listed: Arc::default(),
-            auto: Arc::new(Mutex::new(auto)), auto_changed: false, auto_thread: None, quiet: Arc::default(),
+            auto: Arc::new(Mutex::new(auto)), auto_changed: false,
+            ignored: Arc::new(Mutex::new(ignored)), ignored_changed: false,
+            auto_thread: None, quiet: Arc::default(),
             owner: crate::usb_arbitration::Registry::global().owner(), usbipd_left: Arc::default(),
+            removing_helper: Arc::default(),
         };
         panel.start_auto();
         panel
@@ -835,6 +910,51 @@ impl Panel {
         self.opening().failed.take()
     }
 
+    /// What the stream should say now about a device being attached, by hand or
+    /// automatically, or about its helper being removed: why macOS is asking for the password,
+    /// which its prompt may not say ([`usb_macos_root`](crate::usb_macos_root)).
+    pub fn take_notice(&mut self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::usb_macos_root::asking()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    /// Whether macOS's root helper is installed, which takes the devices an administrator
+    /// allowed it without asking again, and whether it is being removed.
+    pub fn helper_installed(&self) -> (bool, bool) {
+        #[cfg(target_os = "macos")]
+        let installed = crate::usb_macos_root::installed();
+        #[cfg(not(target_os = "macos"))]
+        let installed = false;
+        (installed, self.removing_helper.load(Ordering::Acquire))
+    }
+
+    /// Removes macOS's root helper and what it was allowed, as the user asked: macOS asks for
+    /// an administrator's password. What fails shows like a failed attach.
+    pub fn remove_helper(&mut self) {
+        self.error = None;
+        #[cfg(target_os = "macos")]
+        {
+            if self.removing_helper.swap(true, Ordering::AcqRel) { return; }
+            let (forwarder, opening, removing) = (self.forwarder.clone(), self.opening.clone(), self.removing_helper.clone());
+            let spawned = std::thread::Builder::new().name("usb-helper-remove".into()).spawn(move || {
+                if let Err(e) = crate::usb_macos_root::remove(&|| !forwarder.is_ended()) {
+                    opening.lock().unwrap_or_else(PoisonError::into_inner).failed = Some(e);
+                }
+                removing.store(false, Ordering::Release);
+            });
+            if let Err(e) = spawned {
+                self.removing_helper.store(false, Ordering::Release);
+                self.error = Some(trf("The USB helper could not be started: {}", &[&e]));
+            }
+        }
+    }
+
     pub fn attach_busid(&mut self, busid: &str) {
         if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
             self.attach(&device);
@@ -847,9 +967,16 @@ impl Panel {
         }
     }
 
+    pub fn set_ignored_busid(&mut self, busid: &str, on: bool) {
+        if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
+            self.set_ignored(&device, on);
+        }
+    }
+
     /// Forwards `local` through usbipd-win, as the user asked (Windows has another driver on it).
     pub fn attach_usbipd_busid(&mut self, busid: &str) {
         if let Some(device) = self.local().iter().find(|d| d.busid == busid).cloned() {
+            if self.is_ignored(&device) { return; }
             self.unhush(&device);
             self.start_attach(&device, Route::Usbipd);
         }
@@ -857,6 +984,7 @@ impl Panel {
 
     /// Attaches `local`, as the user asked: its password may be asked for again.
     pub fn attach(&mut self, local: &Local) {
+        if self.is_ignored(local) { return; }
         self.unhush(local);
         self.start_attach(local, Route::Direct);
     }
@@ -890,9 +1018,27 @@ impl Panel {
         if !self.opening().try_start(&local.busid) { return; }
         // Opening devices (SetupAPI/libusb string reads, WinUSB handles, usbip-host bind) runs off the drawing thread.
         let busid = local.busid.clone();
-        let (forwarder, opening, quiet, local, owner) = (self.forwarder.clone(), self.opening.clone(), self.quiet.clone(), local.clone(), self.owner);
+        let (forwarder, opening, quiet, ignored, local, owner) = (
+            self.forwarder.clone(),
+            self.opening.clone(),
+            self.quiet.clone(),
+            self.ignored.clone(),
+            local.clone(),
+            self.owner,
+        );
         let spawned = std::thread::Builder::new().name("usb-open".into()).spawn(move || {
-            let _ = attach_tracked(&forwarder, owner, (route, true), &opening, &quiet, &local);
+            let key = auto_key(local.vid, local.pid);
+            if attach_tracked(&forwarder, owner, (route, true), &opening, &quiet, &local)
+                && ignored.lock().unwrap_or_else(PoisonError::into_inner).contains(&key)
+            {
+                for active in forwarder
+                    .list()
+                    .into_iter()
+                    .filter(|a| a.is_active() && auto_key(a.vid, a.pid) == key)
+                {
+                    let _ = forwarder.detach(active.request_id);
+                }
+            }
         });
         if let Err(e) = spawned {
             self.opening().finish(&busid);
@@ -976,6 +1122,14 @@ fn attach_now(forwarder: &Forwarder, owner: u64, route: Route, by_hand: bool, lo
         None
     };
     #[cfg(windows)]
+    if forwarder.is_ended() {
+        // The stream can close while the user is answering the UAC bind prompt.
+        if let Some(shared) = pre_shared {
+            shared.undo_now();
+        }
+        return Err(attach_error(&AttachError::Ended));
+    }
+    #[cfg(windows)]
     let suspend_pads = {
         let info = device_class_info(local);
         let attached_pad = crate::gamepad::Gamepads::is_attached_usb_id(local.vid, local.pid);
@@ -993,7 +1147,7 @@ fn attach_now(forwarder: &Forwarder, owner: u64, route: Route, by_hand: bool, lo
         eprintln!("nightjar: USB {}: the controllers did not let go in time; opening it anyway", local.busid);
     }
     let opened = match route {
-        Route::Direct => open(local, by_hand),
+        Route::Direct => open(local, by_hand, &|| !forwarder.is_ended()),
         Route::Usbipd => open_usbipd(local, by_hand),
     };
     claim.finish_opening();
@@ -1007,7 +1161,7 @@ fn attach_now(forwarder: &Forwarder, owner: u64, route: Route, by_hand: bool, lo
         }
         (Err(e), None) => Err(e),
     };
-    let attached = opened.and_then(|device| forwarder.attach(Arbitrated::wrap(device, claim), &local.name).map_err(|e| attach_error(&e)));
+    let attached = opened.and_then(|device| forwarder.attach(Arbitrated::wrap(device, claim), sent_name(&local.name)).map_err(|e| attach_error(&e)));
     match &attached {
         Ok(request_id) => eprintln!("nightjar: USB {}: asked the PC to attach {} ({:04x}:{:04x}), request {request_id}", local.busid, local.name, local.vid, local.pid),
         Err(e) => eprintln!("nightjar: USB {}: attaching {} failed: {e}", local.busid, local.name),

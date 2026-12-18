@@ -77,9 +77,11 @@ public class GamePadKeyboardNavigationTest {
     }
 
     private static InputDevice device(int id, int sources) {
-        InputDevice device = gamepad();
+        InputDevice device = org.robolectric.shadows.ShadowInputDevice.makeInputDeviceNamed("Pad");
         ReflectionHelpers.setField(device, "mId", id);
         ReflectionHelpers.setField(device, "mSources", sources);
+        ReflectionHelpers.setField(device, "mKeyboardType", InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        ReflectionHelpers.setField(device, "mMotionRanges", new java.util.ArrayList<>());
         return device;
     }
 

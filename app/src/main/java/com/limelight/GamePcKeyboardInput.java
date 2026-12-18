@@ -7,7 +7,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.WindowManager;
+import android.view.Window;
 import android.widget.FrameLayout;
 
 import androidx.core.view.ViewCompat;
@@ -15,6 +15,7 @@ import androidx.core.view.WindowInsetsCompat;
 
 import com.limelight.binding.input.ControllerButtonMap;
 import com.limelight.binding.input.ControllerHandler;
+import com.limelight.binding.input.PhysicalKeyboardCapture;
 import com.limelight.binding.input.keyboard.PcKeyboardController;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.ui.DesktopControlsPanel;
@@ -31,6 +32,9 @@ import java.lang.reflect.Method;
 final class GamePcKeyboardInput {
     private final Game game;
     private final GameKeyboardInput owner;
+    private boolean metaKeyCaptureEnabled;
+    private boolean samsungMetaKeyCaptured;
+    private boolean metaKeyCaptureUnavailableLogged;
 
     GamePcKeyboardInput(Game game, GameKeyboardInput owner) {
         this.game = game;
@@ -38,15 +42,19 @@ final class GamePcKeyboardInput {
     }
 
     void setMetaKeyCaptureState(boolean enabled) {
-        // Android has native keyboard capture support starting in API 36.1
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
-            WindowManager.LayoutParams windowLayoutParams = game.getWindow().getAttributes();
-            windowLayoutParams.setKeyboardCaptureEnabled(enabled);
-            game.getWindow().setAttributes(windowLayoutParams);
+        metaKeyCaptureEnabled = enabled;
+        // Android has native physical keyboard capture starting in API 36.1 (Android 16.1),
+        // applied to both the main window and any active external display presentation window.
+        boolean nativeCaptured = false;
+        if (PhysicalKeyboardCapture.isNativeCaptureSupported()) {
+            Window externalWindow = game.externalPresentation != null ? game.externalPresentation.getWindow() : null;
+            boolean applied = PhysicalKeyboardCapture.applyToWindows(game.getWindow(), externalWindow, enabled);
+            nativeCaptured = !enabled || (applied && PhysicalKeyboardCapture.hasKeyboardCapture(game.getWindow()));
         }
-        else {
-            // This uses custom APIs present on some Samsung devices to allow capture of
-            // meta key events while streaming.
+        if (!nativeCaptured || (!enabled && samsungMetaKeyCaptured)) {
+            // Fall back to Samsung's SemWindowManager both on pre-Android 16.1 devices and on
+            // Samsung Android 16.1+ builds where the platform window flag did not grant capture.
+            boolean samsungCaptured = false;
             try {
                 Class<?> semWindowManager = Class.forName("com.samsung.android.view.SemWindowManager");
                 Method getInstanceMethod = semWindowManager.getMethod("getInstance");
@@ -58,18 +66,55 @@ final class GamePcKeyboardInput {
                     parameterTypes[1] = boolean.class;
                     Method requestMetaKeyEventMethod = semWindowManager.getDeclaredMethod("requestMetaKeyEvent", parameterTypes);
                     requestMetaKeyEventMethod.invoke(manager, game.getComponentName(), enabled);
+                    samsungCaptured = true;
+                    samsungMetaKeyCaptured = enabled;
                 }
                 else {
                     LimeLog.warning("SemWindowManager.getInstance() returned null");
                 }
             } catch (ClassNotFoundException ignored) {
+                samsungMetaKeyCaptured = false;
             } catch (NoSuchMethodException e) {
+                samsungMetaKeyCaptured = false;
                 e.printStackTrace();
             } catch (InvocationTargetException e) {
+                samsungMetaKeyCaptured = false;
                 e.printStackTrace();
             } catch (IllegalAccessException e) {
+                samsungMetaKeyCaptured = false;
                 e.printStackTrace();
             }
+            if (enabled && !samsungCaptured && !metaKeyCaptureUnavailableLogged) {
+                metaKeyCaptureUnavailableLogged = true;
+                LimeLog.info("System keys capture (Win/Meta): unavailable on Android API "
+                        + Build.VERSION.SDK_INT + " (requires Android 16.1+ or Samsung One UI)");
+            }
+        }
+    }
+
+    /**
+     * Re-applies physical keyboard capture when the stream window regains focus (Android 16.1 /
+     * Samsung One UI may drop system-key capture across dialogs, notifications, or split-screen).
+     */
+    void rearmMetaKeyCaptureIfEnabled() {
+        if (metaKeyCaptureEnabled) {
+            setMetaKeyCaptureState(true);
+        }
+    }
+
+    /**
+     * Synchronizes Android 16.1+ physical keyboard capture when an external display presentation
+     * attaches or detaches.
+     */
+    void syncExternalDisplayKeyboardCapture(Window externalWindow, boolean attached) {
+        if (!PhysicalKeyboardCapture.isNativeCaptureSupported()) {
+            return;
+        }
+        if (attached) {
+            PhysicalKeyboardCapture.applyToWindow(externalWindow, metaKeyCaptureEnabled);
+        } else {
+            PhysicalKeyboardCapture.applyToWindow(externalWindow, false);
+            PhysicalKeyboardCapture.applyToWindow(game.getWindow(), metaKeyCaptureEnabled);
         }
     }
 

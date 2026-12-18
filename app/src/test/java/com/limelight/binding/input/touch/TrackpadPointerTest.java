@@ -218,4 +218,24 @@ public class TrackpadPointerTest {
         assertFalse(pointer.isLocalCursor());
         assertEquals(View.GONE, cursorView.getVisibility());
     }
+
+    @Test
+    public void enablingTouchLocalCursorClearsStaleHostHiddenState() {
+        Context context = RuntimeEnvironment.getApplication();
+        StubConnection conn = new StubConnection();
+        View streamView = new View(context);
+        streamView.layout(0, 0, 1920, 1080);
+        LocalCursorView cursorView = new LocalCursorView(context);
+        TrackpadPointer pointer = new TrackpadPointer(conn, streamView, cursorView, false, null, null);
+        pointer.setReferenceSize(1920, 1080);
+
+        // Host hid the cursor while mouseLocalCursor was active.
+        pointer.setMouseLocalCursor(true);
+        pointer.setHostCursorHidden(true);
+        assertEquals(View.GONE, cursorView.getVisibility());
+
+        // Switching touchscreen mode to Local cursor must show the drawn pointer immediately.
+        pointer.setLocalCursor(true);
+        assertEquals(View.VISIBLE, cursorView.getVisibility());
+    }
 }

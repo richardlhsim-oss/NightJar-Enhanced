@@ -149,7 +149,7 @@ fn back_as_guide_sends_guide_for_back() {
 fn a_pinned_type_replaces_the_detected_one_and_automatic_keeps_it() {
     let mut mapping = Mapping::default();
     assert_eq!(mapping.connect_as, CTYPE_UNKNOWN);
-    for detected in [CTYPE_UNKNOWN, CTYPE_XBOX, CTYPE_PS, CTYPE_NINTENDO] {
+    for detected in [CTYPE_UNKNOWN, CTYPE_XBOX, CTYPE_PS, CTYPE_NINTENDO, CTYPE_STEAM] {
         assert_eq!(mapping.arrival_type(detected), detected);
     }
     // #53: a pad SDL reports as PlayStation can be told to the host as Xbox.
@@ -160,12 +160,14 @@ fn a_pinned_type_replaces_the_detected_one_and_automatic_keeps_it() {
     assert_eq!(mapping.arrival_type(CTYPE_XBOX), CTYPE_PS);
     mapping.connect_as = CTYPE_NINTENDO;
     assert_eq!(mapping.arrival_type(CTYPE_XBOX), CTYPE_NINTENDO);
+    mapping.connect_as = CTYPE_STEAM;
+    assert_eq!(mapping.arrival_type(CTYPE_XBOX), CTYPE_STEAM);
     assert!(mapping.valid());
     // A value this version does not know is Automatic and keeps the mapping valid.
     mapping.connect_as = 9;
     assert_eq!(mapping.arrival_type(CTYPE_PS), CTYPE_PS);
     assert!(mapping.valid());
-    assert_eq!(CONNECT_AS.map(|(kind, _)| kind), [0, 1, 2, 3]);
+    assert_eq!(CONNECT_AS.map(|(kind, _)| kind), [0, 1, 2, 3, 4]);
 }
 
 #[test]
@@ -175,7 +177,7 @@ fn an_xbox_pin_arrives_without_motion_or_touchpad() {
     let mut mapping = Mapping::default();
     // Automatic and the other types keep what the pad has.
     assert_eq!(mapping.arrival_capabilities(all), all);
-    for kind in [CTYPE_PS, CTYPE_NINTENDO] {
+    for kind in [CTYPE_PS, CTYPE_NINTENDO, CTYPE_STEAM] {
         mapping.connect_as = kind;
         assert_eq!(mapping.arrival_capabilities(all), all);
         assert!(!mapping.drops_motion_and_touchpad());

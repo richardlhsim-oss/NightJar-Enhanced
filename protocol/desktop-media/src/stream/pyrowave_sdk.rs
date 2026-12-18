@@ -55,6 +55,8 @@ pub(crate) mod tests;
 pub const DLL_NAME: &str = "libpyrowave-shared-1.dll";
 #[cfg(target_os = "macos")]
 pub const DLL_NAME: &str = "libpyrowave-shared.dylib";
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+pub const DLL_NAME: &str = "";
 #[cfg(target_os = "linux")]
 pub const DLL_NAME: &str = "libpyrowave-shared.so";
 /// The SDK's API major version this client is written against.

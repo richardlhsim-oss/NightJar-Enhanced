@@ -11,6 +11,36 @@ use std::sync::{Arc, OnceLock};
 const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 const VA_EXPORT_SURFACE_READ_ONLY: u32 = 0x0001;
 const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
+/// `VA_STATUS_ERROR_DECODING_ERROR` (`va/va.h`): GPU decode reported a damaged surface.
+pub const VA_STATUS_ERROR_DECODING_ERROR: c_int = 0x0000_0017;
+
+/// Typed VA-API sync vs DMA-BUF export failure so callers distinguish a damaged GPU decode
+/// (`DecodeError`, which must suppress publication and trigger recovery without disabling
+/// zero-copy) from an export/import incompatibility (`Export`, which may safely fall back to
+/// CPU memory mapping).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExportError {
+    /// `vaSyncSurface` returned `VA_STATUS_ERROR_DECODING_ERROR`.
+    DecodeError(String),
+    /// `libva` lookup, another `vaSyncSurface` status, or DMA-BUF export failed.
+    Export(String),
+}
+
+impl ExportError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::DecodeError(msg) | Self::Export(msg) => msg,
+        }
+    }
+}
+
+impl std::fmt::Display for ExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DecodeError(msg) | Self::Export(msg) => f.write_str(msg),
+        }
+    }
+}
 const EGL_EXTENSIONS: c_int = 0x3055;
 const EGL_LINUX_DMA_BUF_EXT: c_uint = 0x3270;
 const GL_TEXTURE_2D: c_uint = 0x0DE1;
@@ -112,6 +142,52 @@ unsafe fn export_surface(display: *mut c_void, surface: c_uint) -> Result<Descri
     Ok(descriptor)
 }
 
+/// Syncs one surface on `display` (`vaSyncSurface`), preserving `VA_STATUS_ERROR_DECODING_ERROR`
+/// separately from other failures.
+///
+/// # Safety
+/// `display` is a live `VADisplay` and `surface` belongs to it.
+pub(crate) unsafe fn sync_surface_typed(display: *mut c_void, surface: c_uint) -> Result<(), ExportError> {
+    let va = libva().map_err(ExportError::Export)?;
+    // SAFETY: Caller guarantees `display` is a live `VADisplay` and `surface` belongs to it.
+    let status = unsafe { (va.sync)(display, surface) };
+    if status == VA_STATUS_ERROR_DECODING_ERROR {
+        return Err(ExportError::DecodeError(format!("vaSyncSurface decoding error ({status:#x})")));
+    }
+    if status != 0 {
+        return Err(ExportError::Export(format!("vaSyncSurface failed ({status:#x})")));
+    }
+    Ok(())
+}
+
+/// Syncs one surface on `display` (`vaSyncSurface`): blocks until its decode finished.
+///
+/// # Safety
+/// `display` is a live `VADisplay` and `surface` belongs to it.
+pub(crate) unsafe fn sync_surface(display: *mut c_void, surface: c_uint) -> Result<(), String> {
+    // SAFETY: Caller upholds the `sync_surface_typed` safety contract.
+    unsafe { sync_surface_typed(display, surface).map_err(ExportError::into_message) }
+}
+
+/// Syncs a surface and exports it as a DMA-BUF [`Descriptor`]
+/// (`DRM_PRIME_2 | READ_ONLY | SEPARATE_LAYERS`), for a display/surface pair the caller owns
+/// (the native VA-API session's leases; the FFmpeg path above syncs separately because its
+/// `Export` defers the export until the presenter needs it). The descriptor's fds are the
+/// caller's to close.
+///
+/// # Safety
+/// `display` is a live `VADisplay` and `surface` belongs to it and has finished decoding (or
+/// the sync may wait for that).
+pub(crate) unsafe fn sync_and_export_surface(
+    display: *mut c_void,
+    surface: c_uint,
+) -> Result<Descriptor, String> {
+    // SAFETY: Caller guarantees the display/surface pair.
+    unsafe { sync_surface(display, surface)? };
+    // SAFETY: Same guarantee.
+    unsafe { export_surface(display, surface) }
+}
+
 /// Syncs a VAAPI frame's surface once its decoding is done (moonlight-qt syncs first too),
 /// and exports it unless imports are cached (`caching`): then the presenter exports it only
 /// when it has no import of the surface yet.
@@ -120,29 +196,54 @@ unsafe fn export_surface(display: *mut c_void, surface: c_uint) -> Result<Descri
 /// `frame` is a live `AV_PIX_FMT_VAAPI` frame with its frames context, which outlives the
 /// export (the export goes with the frame).
 pub unsafe fn export(frame: *const AVFrame, decline: &Arc<AtomicBool>) -> Result<Export, String> {
-    let va = libva()?;
+    // SAFETY: Caller upholds the `export_timed` safety contract.
+    unsafe { export_timed(frame, decline).map(|(export, _)| export) }
+}
+
+/// Like [`export_timed`], returning [`ExportError`] so callers distinguish a VA-API GPU
+/// decode error (`VA_STATUS_ERROR_DECODING_ERROR`) from a DMA-BUF export incompatibility.
+///
+/// # Safety
+/// `frame` is a live `AV_PIX_FMT_VAAPI` frame with its frames context, which outlives the
+/// export (the export goes with the frame).
+pub unsafe fn export_timed_typed(
+    frame: *const AVFrame,
+    decline: &Arc<AtomicBool>,
+) -> Result<(Export, std::time::Instant), ExportError> {
     // SAFETY: Caller guarantees `frame` is a live `AV_PIX_FMT_VAAPI` frame with its frames context.
     unsafe {
         let frame = &*frame;
         if frame.hw_frames_ctx.is_null() {
-            return Err("the picture has no VAAPI frames context".into());
+            return Err(ExportError::Export("the picture has no VAAPI frames context".into()));
         }
         let frames = &*((*frame.hw_frames_ctx).data.cast::<AVHWFramesContext>());
         let device: &AVHWDeviceContext = &*frames.device_ctx;
         // AVVAAPIDeviceContext begins with the VADisplay.
         let display = *device.hwctx.cast::<*mut c_void>();
         let surface = frame.data[3] as usize as c_uint;
-        let status = (va.sync)(display, surface);
-        if status != 0 {
-            return Err(format!("vaSyncSurface failed ({status:#x})"));
-        }
+        sync_surface_typed(display, surface)?;
+        let synced_at = std::time::Instant::now();
         let generation = Generation { frames: (*frame.hw_frames_ctx).data as usize, width: frame.width.max(0) as u32, height: frame.height.max(0) as u32 };
         let export = Export { display, surface, frames: frame.hw_frames_ctx, generation, exported: std::cell::OnceCell::new(), decline: decline.clone() };
         if !caching() {
-            export.descriptor()?;
+            export.descriptor().map_err(ExportError::Export)?;
         }
-        Ok(export)
+        Ok((export, synced_at))
     }
+}
+
+/// Like [`export`], also returning the monotonic instant right after `vaSyncSurface` completes so
+/// decode stage telemetry can separate GPU-decode synchronization from DMA-BUF export/hand-off.
+///
+/// # Safety
+/// `frame` is a live `AV_PIX_FMT_VAAPI` frame with its frames context, which outlives the
+/// export (the export goes with the frame).
+pub unsafe fn export_timed(
+    frame: *const AVFrame,
+    decline: &Arc<AtomicBool>,
+) -> Result<(Export, std::time::Instant), String> {
+    // SAFETY: Caller upholds the `export_timed_typed` safety contract.
+    unsafe { export_timed_typed(frame, decline).map_err(ExportError::into_message) }
 }
 
 unsafe extern "C" {
@@ -276,15 +377,15 @@ type BindTexture = unsafe extern "C" fn(c_uint, c_uint);
 type GetIntegerv = unsafe extern "C" fn(c_uint, *mut c_int);
 type GetError = unsafe extern "C" fn() -> c_uint;
 
-/// macOS holds its VideoToolbox `SDL_Texture` cache in `VideoTexture::importer` so `destroy()` drops it.
-#[cfg(target_os = "macos")]
+/// macOS and iOS hold their VideoToolbox `SDL_Texture` cache in `VideoTexture::importer` so `destroy()` drops it.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 pub struct Importer { slot: Option<Box<dyn std::any::Any>> }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 impl Importer {
-    pub fn new() -> Result<Self, String> { Err("DMA-BUF EGL import is unavailable on macOS".into()) }
+    pub fn new() -> Result<Self, String> { Err("DMA-BUF EGL import is unavailable on Apple platforms".into()) }
     /// # Safety
     /// Stub matching Linux `Importer::import`; never dereferences its arguments.
-    pub unsafe fn import(&mut self, _: *mut SDL_Renderer, _: *mut SDL_Texture, _: &Export, _: u32, _: u32) -> Result<(), String> { Err("DMA-BUF EGL import is unavailable on macOS".into()) }
+    pub unsafe fn import(&mut self, _: *mut SDL_Renderer, _: *mut SDL_Texture, _: &Export, _: u32, _: u32) -> Result<(), String> { Err("DMA-BUF EGL import is unavailable on Apple platforms".into()) }
     pub fn macos_slot<T: 'static>(value: T) -> Self { Self { slot: Some(Box::new(value)) } }
     pub fn macos_slot_mut<T: 'static>(&mut self) -> Option<&mut T> { self.slot.as_deref_mut()?.downcast_mut() }
 }
@@ -387,16 +488,11 @@ impl Importer {
         }
     }
 
-    /// Binds the exported picture's planes to `texture`, an NV12 texture of SDL's OpenGL
-    /// renderer (`imports_into`) made for imports (`SDL_RENDER_OPENGL_NV12_RG_SHADER`).
-    ///
-    /// # Safety
-    /// On the renderer's thread, with its context current; `texture` is live.
-    pub unsafe fn import(&mut self, renderer: *mut SDL_Renderer, texture: *mut SDL_Texture, export: &Export, width: u32, height: u32) -> Result<(), String> {
-        // SAFETY: Caller guarantees `renderer` and `texture` are live on this thread with EGL context current.
+    unsafe fn resolve_gl_texture_names(&mut self, texture: *mut SDL_Texture) -> Result<[c_uint; 2], String> {
+        // SAFETY: Caller guarantees `texture` is live on the renderer's thread.
         unsafe {
-            let names = match self.gl_names {
-                Some((cached, names)) if cached == texture as usize => names,
+            match self.gl_names {
+                Some((cached_texture, names)) if cached_texture == texture as usize => Ok(names),
                 _ => {
                     let properties = SDL_GetTextureProperties(texture);
                     let mut names = [
@@ -417,13 +513,43 @@ impl Importer {
                     if names.contains(&0) { return Err("the video texture has no GL textures for its planes".into()); }
                     let names = [names[0] as c_uint, names[1] as c_uint];
                     self.gl_names = Some((texture as usize, names));
-                    names
+                    Ok(names)
                 }
-            };
-            // SDL's queued drawing still samples the planes as they are; it goes to GL first,
-            // before a pool change destroys the images it may sample.
-            SDL_FlushRenderer(renderer);
-            let (images, cached) = self.images_of(export, width, height)?;
+            }
+        }
+    }
+
+    unsafe fn resolve_gl_names_or_cleanup(
+        &mut self,
+        replace_previous: bool,
+        images: [*mut c_void; 2],
+        resolve: impl FnOnce(&mut Self) -> Result<[c_uint; 2], String>,
+    ) -> Result<[c_uint; 2], String> {
+        match resolve(self) {
+            Ok(names) => Ok(names),
+            Err(err) => {
+                // Uncached imports belong only to this call until `self.images` adopts them,
+                // so an early name-lookup failure must destroy them instead of leaking.
+                // SAFETY: Caller guarantees `images` were created on `self.display`.
+                if replace_previous { unsafe { self.destroy_images(images); } }
+                Err(err)
+            }
+        }
+    }
+
+    /// Binds two EGL images to `texture`'s plane GL textures. `cached` images skip the
+    /// GL error drain, as `import` always did; `replace_previous` destroys the images
+    /// bound before (`self.images`) once the new ones are in.
+    ///
+    /// # Safety
+    /// On the renderer's thread, with its context current; `texture` is live and
+    /// `images` were made on `self.display`.
+    unsafe fn bind_images(&mut self, texture: *mut SDL_Texture, images: [*mut c_void; 2], cached: bool, replace_previous: bool) -> Result<(), String> {
+        // SAFETY: Caller guarantees current EGL context and a live `texture`.
+        unsafe {
+            let names = self.resolve_gl_names_or_cleanup(replace_previous, images, |this| {
+                this.resolve_gl_texture_names(texture)
+            })?;
             let mut bound = 0;
             (self.get_integer)(GL_TEXTURE_BINDING_2D, &mut bound);
             if !cached { while (self.get_error)() != 0 {} }
@@ -433,13 +559,50 @@ impl Importer {
             }
             let error = if cached { 0 } else { (self.get_error)() };
             (self.bind)(GL_TEXTURE_2D, bound as c_uint);
-            if !self.caching {
+            if replace_previous {
                 // The textures hold the new images now; the previous ones can go.
                 for image in std::mem::replace(&mut self.images, images.to_vec()) { (self.destroy)(self.display, image); }
             }
             if error != 0 { return Err(format!("glEGLImageTargetTexture2DOES failed ({error:#x})")); }
+            Ok(())
+        }
+    }
+
+    /// Binds the exported picture's planes to `texture`, an NV12 texture of SDL's OpenGL
+    /// renderer (`imports_into`) made for imports (`SDL_RENDER_OPENGL_NV12_RG_SHADER`).
+    ///
+    /// # Safety
+    /// On the renderer's thread, with its context current; `texture` is live.
+    pub unsafe fn import(&mut self, renderer: *mut SDL_Renderer, texture: *mut SDL_Texture, export: &Export, width: u32, height: u32) -> Result<(), String> {
+        // SAFETY: Caller guarantees `renderer` and `texture` are live on this thread with EGL context current.
+        unsafe {
+            // SDL's queued drawing still samples the planes as they are; it goes to GL first,
+            // before a pool change destroys the images it may sample.
+            SDL_FlushRenderer(renderer);
+            let (images, cached) = self.images_of(export, width, height)?;
+            self.bind_images(texture, images, cached, !self.caching)?;
             self.imports.0 += 1;
             self.imports.1 += u64::from(cached);
+            Ok(())
+        }
+    }
+
+    /// Binds a descriptor built caller-side (`v4l2_decode::dmabuf_descriptor`, from a
+    /// V4L2 lease's EXPBUF fds) to `texture` as `import` binds an exported VA-API
+    /// picture's: new images every time (no per-surface cache to key them on), the
+    /// previous ones destroyed once bound. The descriptor's fds stay the caller's; the
+    /// images hold their own references while bound.
+    ///
+    /// # Safety
+    /// On the renderer's thread, with its context current; `texture` is live and
+    /// `descriptor`'s fds are open for the call.
+    pub unsafe fn import_descriptor(&mut self, renderer: *mut SDL_Renderer, texture: *mut SDL_Texture, descriptor: &Descriptor, width: u32, height: u32) -> Result<(), String> {
+        // SAFETY: Caller guarantees `renderer` and `texture` are live on this thread with EGL context current.
+        unsafe {
+            SDL_FlushRenderer(renderer);
+            let images = self.create_images(descriptor, width, height)?;
+            self.bind_images(texture, images, false, true)?;
+            self.imports.0 += 1;
             Ok(())
         }
     }
@@ -460,5 +623,69 @@ impl Drop for Importer {
             for images in cached { self.destroy_images(images); }
             for image in self.images.drain(..) { (self.destroy)(self.display, image); }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static DESTROYED_IMAGES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "C" fn stub_create(
+        _display: *mut c_void,
+        _ctx: *mut c_void,
+        _target: c_uint,
+        _buf: *mut c_void,
+        _attrs: *const i32,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn record_destroy(_display: *mut c_void, image: *mut c_void) -> c_uint {
+        DESTROYED_IMAGES.with(|log| log.borrow_mut().push(image as usize));
+        1
+    }
+    unsafe extern "C" fn stub_target(_target: c_uint, _image: *mut c_void) {}
+    unsafe extern "C" fn stub_bind(_target: c_uint, _name: c_uint) {}
+    unsafe extern "C" fn stub_get_int(_pname: c_uint, _params: *mut c_int) {}
+    unsafe extern "C" fn stub_get_err() -> c_uint { 0 }
+
+    #[test]
+    fn failed_name_lookup_destroys_uncached_images_only_when_replacing() {
+        let mut importer = Importer {
+            display: std::ptr::null_mut(),
+            create: stub_create,
+            destroy: record_destroy,
+            target: stub_target,
+            bind: stub_bind,
+            get_integer: stub_get_int,
+            get_error: stub_get_err,
+            modifiers: false,
+            images: Vec::new(),
+            caching: false,
+            cache: SurfaceCache::new(CACHE_LIMIT),
+            frames: FramesRef::none(),
+            gl_names: None,
+            imports: (0, 0),
+        };
+        let fake_images = [0x101usize as *mut c_void, 0x202usize as *mut c_void];
+
+        DESTROYED_IMAGES.with(|log| log.borrow_mut().clear());
+        // Cached images (`replace_previous == false`) stay owned by the cache on lookup error.
+        let cached_err = unsafe {
+            importer.resolve_gl_names_or_cleanup(false, fake_images, |_| Err("bad target".into()))
+        };
+        assert!(cached_err.is_err());
+        DESTROYED_IMAGES.with(|log| assert!(log.borrow().is_empty()));
+
+        // Uncached images (`replace_previous == true`) must be destroyed on early error.
+        let uncached_err = unsafe {
+            importer.resolve_gl_names_or_cleanup(true, fake_images, |_| Err("no textures".into()))
+        };
+        assert!(uncached_err.is_err());
+        DESTROYED_IMAGES.with(|log| assert_eq!(*log.borrow(), vec![0x101, 0x202]));
     }
 }

@@ -81,6 +81,10 @@ final class AppViewChrome {
     }
 
     void onDestroy() {
+        if (libraryMenu != null) {
+            if (libraryMenu.isShowing()) libraryMenu.dismiss();
+            libraryMenu = null;
+        }
         if (chrome != null) chrome.stop();
     }
 
@@ -242,8 +246,12 @@ final class AppViewChrome {
             place.leftMargin = safeLeft + side;
             place.rightMargin = safeRight + side;
             place.bottomMargin = bar + gap;
-            foot = bar + capsule + (running == null ? 3 * side : 2 * side);
             View line = view.findViewById(R.id.library_focus_status);
+            // With nothing running the hint line floats over the foot on its own: the grid must
+            // keep the line's whole height free, or it sits over the last row. A running game's
+            // capsule already lifts the line, and the foot accounts for the capsule.
+            int lineH = running == null ? Math.max(line.getHeight(), line.getMinimumHeight()) : 0;
+            foot = bar + capsule + (running == null ? 3 * side + lineH : 2 * side);
             android.widget.FrameLayout.LayoutParams at = (android.widget.FrameLayout.LayoutParams) line.getLayoutParams();
             at.bottomMargin = bar + capsule + gap;
             line.setLayoutParams(at);
@@ -303,9 +311,15 @@ final class AppViewChrome {
     boolean onKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) onInput(InputSource.of(event), InputSource.vendorOf(event));
         // Up from the grid's first row goes to the current tab of the shell bar, as on Home; on a phone the tabs are at the foot.
-        return GlassForm.of(view) != GlassForm.PHONE && com.limelight.ui.ShellFocus.upToCurrentTab(view, event,
+        if (GlassForm.of(view) == GlassForm.PHONE) return false;
+        if (com.limelight.ui.ShellFocus.upToCurrentTab(view, event,
                 view.findViewById(R.id.fragmentView), view.findViewById(R.id.library_options),
-                view.findViewById(R.id.library_search_button));
+                view.findViewById(R.id.library_search_button))) {
+            return true;
+        }
+        return com.limelight.ui.ShellFocus.downFromTopRow(event, view.findViewById(R.id.library_top_row),
+                librarySearch, view.findViewById(R.id.library_retry_banner),
+                view.findViewById(R.id.fragmentView), view.findViewById(R.id.library_retry));
     }
 
     /** What the game in focus is, then what the keys do on it. What OK does is what a tap does: the word promises nothing else. */

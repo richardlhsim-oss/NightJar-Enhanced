@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use rubylight_protocol::capture_latency::{CAPTURE_CLOCK_REPLY_BYTES, CaptureClockReply};
 use rubylight_protocol::control::{
     ClockSyncReply, HOST_TIMING_EXTRA_BYTES, HOST_TIMING_HEADER_BYTES, HOST_TIMING_MAX_RECORDS,
     HOST_TIMING_RECORD_BYTES, HostTiming, HostTimingExtra, LINK_NOTICE_BYTES, LinkNotice,
@@ -261,6 +262,11 @@ pub enum ControlEvent {
         reply: ClockSyncReply,
         received: Instant,
     },
+    /// A Vibepollo / Rubylight capture-clock answer (0x5511) and when its datagram arrived.
+    CaptureClock {
+        reply: CaptureClockReply,
+        received: Instant,
+    },
     /// The host lowered, raised or restored the video bitrate for the network (0x5538), sent
     /// only after a [`ClientMessage::LinkNoticeRequest`](super::messages::ClientMessage).
     LinkNotice(LinkNotice),
@@ -348,15 +354,24 @@ impl ControlEvent {
 /// the same kind for the same controller, as the C's async callback thread does with a
 /// backlog. Everything else passes in order.
 pub fn coalesce(events: &mut Vec<ControlEvent>) {
-    let mut index = 0;
-    while index + 1 < events.len() {
-        match events[index].coalesce_key() {
-            Some(key) if events[index + 1].coalesce_key() == Some(key) => {
-                events.remove(index);
+    let len = events.len();
+    if len < 2 {
+        return;
+    }
+    let mut write = 0;
+    for read in 0..len {
+        let superseded = read + 1 < len
+            && events[read]
+                .coalesce_key()
+                .is_some_and(|key| events[read + 1].coalesce_key() == Some(key));
+        if !superseded {
+            if write != read {
+                events.swap(write, read);
             }
-            _ => index += 1,
+            write += 1;
         }
     }
+    events.truncate(write);
 }
 
 /// The termination code for a 0x0109 payload: a big-endian HRESULT when it has four bytes,
@@ -492,6 +507,14 @@ pub(crate) fn clock_sync(p: &[u8], received: Instant) -> Option<ControlEvent> {
         return None;
     }
     ClockSyncReply::decode(p).map(|reply| ControlEvent::ClockSync { reply, received })
+}
+
+/// A capture-clock reply (`0x5511`, exact 24 bytes LE).
+pub(crate) fn capture_clock(p: &[u8], received: Instant) -> Option<ControlEvent> {
+    if p.len() != CAPTURE_CLOCK_REPLY_BYTES {
+        return None;
+    }
+    CaptureClockReply::decode(p).map(|reply| ControlEvent::CaptureClock { reply, received })
 }
 
 /// A link notice: 12 bytes, and a newer host may append fields. Anything over 256 bytes is not

@@ -30,7 +30,19 @@
         android:layout_gravity="top|start"
         android:visibility="gone" />
 
+    <com.limelight.ui.OverlaySnapGuideView
+        android:id="@+id/overlaySnapGuides"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <include layout="@layout/view_performance_overlay" />
+
+    <com.limelight.ui.RadialQuickWheelView
+        android:id="@+id/radialQuickWheel"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/inputOnlyStatus"

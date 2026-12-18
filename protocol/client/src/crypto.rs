@@ -17,7 +17,7 @@ use aes_gcm::aead::consts::U16;
 use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::aes::Aes128;
-use ring::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, Tag, UnboundKey};
+use ring::aead::{AES_128_GCM, Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, Tag, UnboundKey};
 
 pub use rubylight_wire::crypto::{BLOCK_BYTES, CbcPadding, KEY_BYTES, TAG_BYTES, rikey_iv};
 
@@ -41,6 +41,76 @@ impl std::error::Error for CryptoError {}
 pub struct Gcm {
     iv12: LessSafeKey,
     iv16: AesGcm<Aes128, U16>,
+}
+
+/// A ChaCha20-Poly1305 key backed by `ring` (ARMv7/ARMv8 NEON/x86_64 SIMD) for clients
+/// without hardware AES acceleration.
+pub struct ChaCha(LessSafeKey);
+
+impl ChaCha {
+    pub fn new(key: &[u8; 32]) -> Self {
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, key).expect("32-byte ChaCha20 key");
+        Self(LessSafeKey::new(unbound))
+    }
+
+    pub fn seal_in_place(
+        &self,
+        iv: &[u8; 12],
+        aad: &[u8],
+        buffer: &mut [u8],
+    ) -> Result<[u8; TAG_BYTES], CryptoError> {
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(Nonce::assume_unique_for_key(*iv), Aad::from(aad), buffer)
+            .map_err(|_| CryptoError)?;
+        tag.as_ref().try_into().map_err(|_| CryptoError)
+    }
+
+    pub fn seal(
+        &self,
+        iv: &[u8; 12],
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<([u8; TAG_BYTES], Vec<u8>), CryptoError> {
+        let mut buffer = plaintext.to_vec();
+        let tag = self.seal_in_place(iv, aad, &mut buffer)?;
+        Ok((tag, buffer))
+    }
+
+    pub fn open_into(
+        &self,
+        iv: &[u8; 12],
+        aad: &[u8],
+        tag: &[u8],
+        ciphertext: &[u8],
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), CryptoError> {
+        let tag: [u8; TAG_BYTES] = tag.try_into().map_err(|_| CryptoError)?;
+        buffer.clear();
+        buffer.extend_from_slice(ciphertext);
+        self.0
+            .open_in_place_separate_tag(
+                Nonce::assume_unique_for_key(*iv),
+                Aad::from(aad),
+                Tag::from(tag),
+                buffer,
+                0..,
+            )
+            .map_err(|_| CryptoError)?;
+        Ok(())
+    }
+
+    pub fn open(
+        &self,
+        iv: &[u8; 12],
+        aad: &[u8],
+        tag: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let mut buffer = Vec::new();
+        self.open_into(iv, aad, tag, ciphertext, &mut buffer)?;
+        Ok(buffer)
+    }
 }
 
 impl Gcm {
@@ -267,6 +337,34 @@ mod tests {
         assert_eq!(&opened[13..], &[3, 3, 3]);
         assert_eq!(
             cbc_decrypt(&KEY, &iv, &sealed[..31], true),
+            Err(CryptoError)
+        );
+    }
+
+    #[test]
+    fn chacha_matches_wires_implementation() {
+        let key = [0x42u8; 32];
+        let iv = [0x17u8; 12];
+        let aad = b"header-binding";
+        let plain = b"authenticated chacha20 payload";
+
+        let ring_chacha = ChaCha::new(&key);
+        let wire_chacha = rubylight_wire::aead_media::ChaChaKey::new(&key);
+
+        let (tag, sealed) = ring_chacha.seal(&iv, aad, plain).unwrap();
+        assert_eq!(wire_chacha.open(&iv, aad, &tag, &sealed).unwrap(), plain);
+
+        let (wire_tag, wire_sealed) = wire_chacha.seal(&iv, aad, plain).unwrap();
+        assert_eq!((wire_tag, wire_sealed.as_slice()), (tag, sealed.as_slice()));
+        assert_eq!(
+            ring_chacha.open(&iv, aad, &wire_tag, &wire_sealed).unwrap(),
+            plain
+        );
+
+        let mut bad_tag = wire_tag;
+        bad_tag[0] ^= 1;
+        assert_eq!(
+            ring_chacha.open(&iv, aad, &bad_tag, &wire_sealed),
             Err(CryptoError)
         );
     }

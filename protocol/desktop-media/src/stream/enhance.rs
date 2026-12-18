@@ -76,6 +76,14 @@ pub fn plan(capability: Capability, hdr_picture: bool, ten_bit: bool, hdr_displa
     Plan { super_resolution, sdr_to_hdr, hdr_output: hdr_picture || sdr_to_hdr }
 }
 
+/// Whether `engine` can accurately decode the stream's range and transfer.
+/// Windows `DXGI_COLOR_SPACE_TYPE` defines no full-range YCbCr PQ (`G2084`) space, so
+/// D3D11 Video Processor engines (Intel VPE / NVIDIA) must skip full-range PQ pictures
+/// instead of clipping highlights above studio white (`Y = 940`).
+pub fn supports_range(engine: Engine, pq: bool, full_range: bool) -> bool {
+    !(engine != Engine::AmdAmf && pq && full_range)
+}
+
 /// Whether AI enhancement performs useful work for `input` displayed at `output`. Skips no-op
 /// video processor passes (NVIDIA HDR, Intel SDR) and native/downscaled AMD AMF passes so direct
 /// presentation stays active.
@@ -109,14 +117,48 @@ impl ProbeCache {
     /// Returns the cached probe outcome if complete (`Some`), or invokes `start` once to kick off
     /// the background probe and returns `None` immediately without blocking.
     pub(crate) fn poll_or_start(&self, key: usize, start: impl FnOnce()) -> Option<ProbeOutcome> {
+        self.poll_or_decide(key, start, |done| done.cloned())
+    }
+
+    /// Evaluates `decide` with a borrowed reference to the cached probe outcome (avoiding clones
+    /// on every frame), or invokes `start` once on cache miss and passes `None` to `decide`.
+    pub(crate) fn poll_or_decide<R>(
+        &self,
+        key: usize,
+        start: impl FnOnce(),
+        decide: impl FnOnce(Option<&ProbeOutcome>) -> R,
+    ) -> R {
         let mut state = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, done)) = state.iter().find(|(k, _)| *k == key) {
-            return done.clone();
+            return decide(done.as_ref());
         }
         state.push((key, None));
         drop(state);
         start();
-        None
+        decide(None)
+    }
+
+    /// Evaluates `decide` using a thread-local `(device_key, ProbeOutcome)` cache first so
+    /// steady-state frames avoid locking `cache` or cloning `ProbeOutcome`.
+    #[cfg(any(windows, test))]
+    pub(crate) fn cached_decide(
+        local: &mut Option<(usize, ProbeOutcome)>,
+        cache: &Self,
+        key: usize,
+        start: impl FnOnce(),
+        decide: impl FnOnce(Option<&ProbeOutcome>) -> bool,
+    ) -> bool {
+        if let Some((cached_key, outcome)) = local.as_ref()
+            && *cached_key == key
+        {
+            return decide(Some(outcome));
+        }
+        cache.poll_or_decide(key, start, |probed| {
+            if let Some(outcome) = probed {
+                *local = Some((key, outcome.clone()));
+            }
+            decide(probed)
+        })
     }
 
     /// Returns the cached probe outcome if already finished, without starting a new probe.
@@ -309,39 +351,43 @@ mod windows_impl {
         &CACHE
     }
 
-    /// Returns the cached probe outcome for `device` if ready, or kicks off the probe on a
-    /// background thread and returns `None` immediately without blocking the calling thread.
-    fn start_probe(device: *mut c_void) -> Option<super::ProbeOutcome> {
+    /// Spawns the asynchronous probe for `device` on cache miss; COM `AddRef`/`Release` only runs
+    /// when starting a new probe rather than on cached frames.
+    fn spawn_probe(key: usize, device: *mut c_void) {
         struct Owned(ID3D11Device);
         // SAFETY: D3D11 devices are free-threaded, and the probe thread holds its own reference,
         // so the renderer releasing its device cannot free it under the probe.
         unsafe impl Send for Owned {}
+        // SAFETY: A live device pointer from the renderer, borrowed only for this clone when a new
+        // background probe must start.
+        let Some(owned) = unsafe { ID3D11Device::from_raw_borrowed(&device) }.cloned() else {
+            probe_cache().remember(key, Err("AI enhancement needs the Direct3D 11 renderer".into()));
+            return;
+        };
+        let raw = Owned(owned);
+        let spawned = std::thread::Builder::new().name("nightjar-enhance-probe".into()).spawn(move || {
+            let raw = raw;
+            let result = probe(raw.0.as_raw());
+            if let Err(e) = &result {
+                eprintln!("nightjar: AI enhancement probe: {e}");
+            }
+            probe_cache().remember(key, result);
+        });
+        if let Err(e) = spawned {
+            let msg = format!("cannot start AI enhancement probe thread: {e}");
+            eprintln!("nightjar: AI enhancement probe: {msg}");
+            probe_cache().remember(key, Err(msg));
+        }
+    }
+
+    /// Returns the cached probe outcome for `device` if ready, or kicks off the probe on a
+    /// background thread and returns `None` immediately without blocking the calling thread.
+    fn start_probe(device: *mut c_void) -> Option<super::ProbeOutcome> {
         if device.is_null() {
             return Some(Err("AI enhancement needs the Direct3D 11 renderer".into()));
         }
         let key = device as usize;
-        // SAFETY: A live device pointer from the renderer, borrowed only for this clone if a new
-        // background probe must start.
-        let owned = unsafe { ID3D11Device::from_raw_borrowed(&device) }.cloned();
-        let Some(owned) = owned else {
-            return Some(Err("AI enhancement needs the Direct3D 11 renderer".into()));
-        };
-        probe_cache().poll_or_start(key, move || {
-            let raw = Owned(owned);
-            let spawned = std::thread::Builder::new().name("nightjar-enhance-probe".into()).spawn(move || {
-                let raw = raw;
-                let result = probe(raw.0.as_raw());
-                if let Err(e) = &result {
-                    eprintln!("nightjar: AI enhancement probe: {e}");
-                }
-                probe_cache().remember(key, result);
-            });
-            if let Err(e) = spawned {
-                let msg = format!("cannot start AI enhancement probe thread: {e}");
-                eprintln!("nightjar: AI enhancement probe: {msg}");
-                probe_cache().remember(key, Err(msg));
-            }
-        })
+        probe_cache().poll_or_start(key, || spawn_probe(key, device))
     }
 
     /// `probe` for settings screens: runs once per renderer device on a thread of its own (it loads
@@ -360,22 +406,82 @@ mod windows_impl {
         probe_cache().get(device as usize)
     }
 
+    /// Whether `space` carries full-range YCbCr codes.
+    pub(crate) fn is_full_range_colorspace(space: SDL_Colorspace) -> bool {
+        matches!(
+            space,
+            SDL_COLORSPACE_BT2020_FULL
+                | crate::stream::present::SDL_COLORSPACE_BT2020_SDR_FULL
+                | SDL_COLORSPACE_BT709_FULL
+                | SDL_COLORSPACE_BT601_FULL
+        )
+    }
+
+    /// Returns the user-facing stats reason when the probed GPU engine cannot enhance `source`'s
+    /// colour range (e.g. full-range PQ HDR on D3D11 Video Processor engines), or `None` when
+    /// range is supported or the probe has not completed.
+    pub fn unsupported_range_reason(renderer: *mut SDL_Renderer, source: Source) -> Option<&'static str> {
+        if source.transfer != Transfer::Pq || !is_full_range_colorspace(source.colorspace) {
+            return None;
+        }
+        let device = crate::render_device::live_renderer_pointer(renderer, SDL_PROP_RENDERER_D3D11_DEVICE_POINTER);
+        match cached_probe(device) {
+            Some(Ok(Some(cap))) if !super::supports_range(cap.engine, true, true) => {
+                Some("full-range PQ HDR unsupported by D3D11 video processor")
+            }
+            _ => None,
+        }
+    }
+
     /// Whether AI enhancement should run for `source` at `output`. Never blocks on Frame 1: kicks
     /// off the asynchronous probe on first miss and returns `false` (unenhanced passthrough) until
     /// the background probe completes; returns `true` on completed unsupported/error so `enhanced()`
     /// reports the failure visibly once.
     pub fn should_enhance(renderer: *mut SDL_Renderer, source: Source, output: (i32, i32)) -> bool {
+        thread_local! {
+            static PRESENT_PROBE: std::cell::RefCell<Option<(usize, super::ProbeOutcome)>> =
+                const { std::cell::RefCell::new(None) };
+        }
         if output.0 <= 0 || output.1 <= 0 || output.0 > 16384 || output.1 > 16384 { return false; }
         let device = crate::render_device::live_renderer_pointer(renderer, SDL_PROP_RENDERER_D3D11_DEVICE_POINTER);
-        let probed = start_probe(device);
-        super::decide_enhance_from_probe(
-            probed.as_ref(),
-            source.hdr(),
-            source.ten_bit,
-            crate::sdl::hdr_available(renderer),
-            source.picture,
-            output,
-        )
+        let hdr_out = crate::sdl::hdr_available(renderer);
+        let full_range = is_full_range_colorspace(source.colorspace);
+        if device.is_null() {
+            let missing: super::ProbeOutcome = Err("AI enhancement needs the Direct3D 11 renderer".into());
+            return super::decide_enhance_from_probe(
+                Some(&missing),
+                source.hdr(),
+                source.ten_bit,
+                hdr_out,
+                source.picture,
+                output,
+            );
+        }
+        let key = device as usize;
+        PRESENT_PROBE.with(|cell| {
+            let mut local = cell.borrow_mut();
+            super::ProbeCache::cached_decide(
+                &mut local,
+                probe_cache(),
+                key,
+                || spawn_probe(key, device),
+                |probed| {
+                    if let Some(Ok(Some(cap))) = probed
+                        && !super::supports_range(cap.engine, source.transfer == Transfer::Pq, full_range)
+                    {
+                        return false;
+                    }
+                    super::decide_enhance_from_probe(
+                        probed,
+                        source.hdr(),
+                        source.ten_bit,
+                        hdr_out,
+                        source.picture,
+                        output,
+                    )
+                },
+            )
+        })
     }
 
     /// The part of a `texture`-sized video texture AMD's HQ Scaler reads: the picture, rounded up
@@ -409,10 +515,23 @@ mod windows_impl {
     pub fn colors(space: SDL_Colorspace, transfer: Transfer, hdr_output: bool) -> (DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_TYPE) {
         let input = match space {
             _ if transfer == Transfer::Pq => DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
-            SDL_COLORSPACE_BT2020_FULL | SDL_COLORSPACE_BT709_FULL | SDL_COLORSPACE_BT601_FULL if transfer == Transfer::Hlg => DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020,
+            SDL_COLORSPACE_BT2020_FULL
+            | crate::stream::present::SDL_COLORSPACE_BT2020_SDR_FULL
+            | SDL_COLORSPACE_BT709_FULL
+            | SDL_COLORSPACE_BT601_FULL
+                if transfer == Transfer::Hlg =>
+            {
+                DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020
+            }
             _ if transfer == Transfer::Hlg => DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020,
-            SDL_COLORSPACE_BT2020_LIMITED => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
-            SDL_COLORSPACE_BT2020_FULL => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
+            SDL_COLORSPACE_BT2020_LIMITED
+            | crate::stream::present::SDL_COLORSPACE_BT2020_SDR_LIMITED => {
+                DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020
+            }
+            SDL_COLORSPACE_BT2020_FULL
+            | crate::stream::present::SDL_COLORSPACE_BT2020_SDR_FULL => {
+                DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020
+            }
             SDL_COLORSPACE_BT601_LIMITED => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
             SDL_COLORSPACE_BT601_FULL => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
             SDL_COLORSPACE_BT709_FULL => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
@@ -475,16 +594,6 @@ mod windows_impl {
                 context.VideoProcessorSetOutputBackgroundColor(p, false, &D3D11_VIDEO_COLOR { Anonymous: D3D11_VIDEO_COLOR_0 { RGBA: D3D11_VIDEO_COLOR_RGBA { R: 0.0, G: 0.0, B: 0.0, A: 1.0 } } });
                 context.VideoProcessorSetOutputColorSpace1(p, space.1);
                 if let Some((engine, plan)) = engine {
-                    // V+'s filters for both vendors with a video processor path, where the driver has them.
-                    let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
-                    if enumerator.GetVideoProcessorCaps(&mut caps).is_ok() {
-                        if caps.FilterCaps & D3D11_VIDEO_PROCESSOR_FILTER_CAPS_NOISE_REDUCTION.0 as u32 != 0 {
-                            context.VideoProcessorSetStreamFilter(p, 0, D3D11_VIDEO_PROCESSOR_FILTER_NOISE_REDUCTION, true, 30);
-                        }
-                        if caps.FilterCaps & D3D11_VIDEO_PROCESSOR_FILTER_CAPS_EDGE_ENHANCEMENT.0 as u32 != 0 {
-                            context.VideoProcessorSetStreamFilter(p, 0, D3D11_VIDEO_PROCESSOR_FILTER_EDGE_ENHANCEMENT, true, 20);
-                        }
-                    }
                     match engine {
                         Engine::NvidiaRtx => {
                             nvidia_super_resolution(&context, p, plan.super_resolution)?;
@@ -554,6 +663,8 @@ mod windows_impl {
         texture: *mut SDL_Texture,
         pass: Pass,
         pub label: String,
+        /// True when AI enhancement promotes SDR video into HDR10 PQ (NVIDIA RTX Video HDR).
+        pub sdr_to_hdr: bool,
     }
 
     /// Copies the SDR white point and HDR headroom of `from` into texture creation `props`.
@@ -623,16 +734,23 @@ mod windows_impl {
                         Ok::<_, String>(Pass::Amf { scaler, state: state.unwrap(), context, immediate, input, output, last_bridge: None })
                     })();
                     return match built {
-                        Ok(pass) => Ok(Self { key, texture, pass, label }),
+                        Ok(pass) => Ok(Self { key, texture, pass, label, sdr_to_hdr: plan.sdr_to_hdr }),
                         Err(e) => { SDL_DestroyTexture(texture); Err(e) }
                     };
+                }
+                if !super::supports_range(
+                    capability.engine,
+                    source.transfer == Transfer::Pq,
+                    is_full_range_colorspace(source.colorspace),
+                ) {
+                    return Err("the Direct3D 11 video processor does not support full-range PQ HDR".into());
                 }
                 let space = if plan.hdr_output { SDL_COLORSPACE_HDR10 } else { SDL_COLORSPACE_SRGB };
                 let (texture, output) = create_texture(renderer, SDL_PIXELFORMAT_ABGR2101010, SDL_TEXTUREACCESS_TARGET, key.output, space,
                     source.hdr().then_some(source.texture))?;
                 let picture = (source.picture.0 as u32, source.picture.1 as u32);
                 match Processor::new(device, &input, picture, &output, frame_rate, colors(source.colorspace, source.transfer, plan.hdr_output), Some((capability.engine, plan))) {
-                    Ok(processor) => Ok(Self { key, texture, pass: Pass::Processor(processor), label }),
+                    Ok(processor) => Ok(Self { key, texture, pass: Pass::Processor(processor), label, sdr_to_hdr: plan.sdr_to_hdr }),
                     Err(e) => { SDL_DestroyTexture(texture); Err(e) }
                 }
             }

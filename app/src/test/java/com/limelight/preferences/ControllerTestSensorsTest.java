@@ -92,4 +92,49 @@ public class ControllerTestSensorsTest {
         assertTrue("resuming asks for them again",
                 pad.motion.contains(accel + ":60") && pad.motion.contains(gyro + ":60"));
     }
+
+    @Test
+    public void usbDriverCallbacksFromWorkerThreadDispatchToMainLooper() throws Exception {
+        ActivityController<ControllerTestActivity> controller =
+                Robolectric.buildActivity(ControllerTestActivity.class).create().start().resume();
+        ControllerTestActivity activity = controller.get();
+        Pad pad = new Pad();
+        java.util.concurrent.atomic.AtomicReference<Throwable> workerError =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread worker = new Thread(() -> {
+            try {
+                activity.deviceAdded(pad);
+                activity.reportControllerState(pad.getControllerId(),
+                        com.limelight.nvstream.input.ControllerPacket.A_FLAG,
+                        0.5f, -0.5f, 0f, 0f, 1.0f, 0f);
+                activity.reportControllerTouch(pad.getControllerId(),
+                        (byte) com.limelight.nvstream.jni.MoonBridge.LI_TOUCH_EVENT_DOWN,
+                        0, 0.5f, 0.5f, 1.0f);
+                activity.reportControllerMotion(pad.getControllerId(),
+                        (byte) com.limelight.nvstream.jni.MoonBridge.LI_MOTION_TYPE_GYRO,
+                        1f, 2f, 3f);
+            } catch (Throwable t) {
+                workerError.set(t);
+            }
+        }, "usb-worker-test");
+        worker.start();
+        worker.join(5000);
+        org.junit.Assert.assertNull("worker thread must not touch UI directly", workerError.get());
+
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        android.widget.TextView pressed = activity.findViewById(com.limelight.R.id.controller_test_pressed);
+        assertTrue("button state updates once main looper runs", pressed.getText().toString().contains("A"));
+
+        Thread remover = new Thread(() -> {
+            try {
+                activity.deviceRemoved(pad);
+            } catch (Throwable t) {
+                workerError.set(t);
+            }
+        }, "usb-remove-test");
+        remover.start();
+        remover.join(5000);
+        org.junit.Assert.assertNull("deviceRemoved on worker thread must not crash", workerError.get());
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
 }

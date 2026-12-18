@@ -30,6 +30,9 @@ use super::d3d11::compile;
 const BINS: usize = 256;
 /// The share of sampled pixels allowed above the measured peak (libplacebo's 99.995th percentile).
 const ABOVE_PEAK: f64 = 0.00005;
+/// Consecutive histogram read-back failures after which measuring the content peak stops for
+/// this stream: a persistently failing `Map` must not log (or keep probing) every frame.
+const HISTOGRAM_FAILURE_LIMIT: u32 = 5;
 
 /// Whether the pass draws the pictures (`NIGHTJAR_D3D11_PASS=0` leaves it to SDL).
 pub fn enabled() -> bool {
@@ -225,7 +228,7 @@ impl PeakTracker {
 type Planes = [Option<ID3D11ShaderResourceView>; 2];
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Constants {
     picture: [f32; 2],
     texture: [f32; 2],
@@ -314,6 +317,10 @@ pub struct Direct {
     compute: ID3D11ComputeShader,
     sampler: [Option<ID3D11SamplerState>; 1],
     constants: [Option<ID3D11Buffer>; 1],
+    /// Contents of this pass's private buffer after the last executed command list.
+    uploaded: Option<Constants>,
+    #[cfg(test)]
+    constant_writes: usize,
     histogram: ID3D11Buffer,
     histogram_view: ID3D11UnorderedAccessView,
     /// Read-back copies of the histogram, measured in turn and read once the GPU is done.
@@ -332,8 +339,29 @@ pub struct Direct {
     bridge_id: Option<u64>,
     tracker: PeakTracker,
     source: Option<PeakSource>,
+    /// Consecutive histogram read-back failures; measuring stops at [`HISTOGRAM_FAILURE_LIMIT`].
+    histogram_failures: u32,
+    /// Measuring stopped after too many consecutive failures, until the next stream (`reset`).
+    histogram_disabled: bool,
+    /// The notice queued when measuring stopped, taken once by the caller to show.
+    histogram_failure_notice: Option<String>,
     /// Frame Warp's HUD mask (`t2`).
     mask: super::frame_warp::D3d11Mask,
+}
+
+/// Counts one histogram read-back failure against `failures`, tripping `disabled` at
+/// [`HISTOGRAM_FAILURE_LIMIT`]. Returns true only for the failure that trips it, so the
+/// caller logs and queues its notice exactly once. A success resets `failures` to 0.
+fn note_histogram_failure(failures: &mut u32, disabled: &mut bool) -> bool {
+    if *disabled {
+        return false;
+    }
+    *failures = failures.saturating_add(1);
+    if *failures >= HISTOGRAM_FAILURE_LIMIT {
+        *disabled = true;
+        return true;
+    }
+    false
 }
 
 impl Direct {
@@ -389,6 +417,9 @@ impl Direct {
                 compute: compute.unwrap(),
                 sampler: [sampler],
                 constants: [constants],
+                uploaded: None,
+                #[cfg(test)]
+                constant_writes: 0,
                 histogram,
                 histogram_view: histogram_view.unwrap(),
                 staging,
@@ -400,6 +431,9 @@ impl Direct {
                 bridge_id: None,
                 tracker: PeakTracker::default(),
                 source: None,
+                histogram_failures: 0,
+                histogram_disabled: false,
+                histogram_failure_notice: None,
                 mask: Default::default(),
             })
         }
@@ -407,13 +441,24 @@ impl Direct {
 
     /// Forgets the stream's measured peak and views (a new picture stream follows).
     pub fn reset(&mut self) {
+        self.uploaded = None;
         self.generation = self.generation.wrapping_add(1);
         self.tracker = PeakTracker::default();
         self.source = None;
+        self.histogram_failures = 0;
+        self.histogram_disabled = false;
+        self.histogram_failure_notice = None;
         self.views = None;
         self.facts.clear();
         self.decoder_generation = super::pipeline::decoder_generation();
         self.bridge_id = None;
+    }
+
+    /// The notice queued when HDR peak measurement stopped after repeated read-back
+    /// failures, taken once. The caller that owns the stream's notices shows it (the pass
+    /// itself has no notice path); `None` while measuring runs or once taken.
+    pub fn take_histogram_failure_notice(&mut self) -> Option<String> {
+        self.histogram_failure_notice.take()
     }
 
     /// Clears cached decoder texture SRVs (`views`) and descriptions (`facts`) whenever the
@@ -433,14 +478,15 @@ impl Direct {
     pub fn release_back_buffer(&mut self) {}
 
     /// Converts `picture` to RGB in `target` (its whole size), for what SDL draws or upscales
-    /// instead of a picture its own shaders would decode wrongly: 10-bit SDR as gamma-coded RGB,
-    /// HLG as linear light relative to SDR white (scRGB) for a display with `headroom` over SDR
-    /// white at `white_nits`.
+    /// instead of a picture its own shaders would decode wrongly: 10-bit SDR as gamma-coded RGB
+    /// (or linear scRGB when `linear` is true for a linear renderer), and HLG as linear light
+    /// relative to SDR white (scRGB) for a display with `headroom` over SDR white at `white_nits`.
     ///
     /// # Safety
     /// As `draw`.
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn convert(&mut self, target: &ID3D11RenderTargetView, size: (u32, u32), picture: &Picture,
-        white_nits: f32, headroom: f32, lock: impl FnMut(&mut dyn FnMut())) -> Result<(), String> {
+        linear: bool, white_nits: f32, headroom: f32, lock: impl FnMut(&mut dyn FnMut())) -> Result<(), String> {
         let gen_now = super::pipeline::decoder_generation();
         if self.decoder_generation != gen_now {
             self.decoder_generation = gen_now;
@@ -448,7 +494,7 @@ impl Direct {
             self.facts.clear();
         }
         let hlg = picture.transfer == Transfer::Hlg;
-        let output = Output { linear: hlg, color_scale: 1.0, headroom: if hlg { headroom } else { 1.0 } };
+        let output = Output { linear: hlg || linear, color_scale: 1.0, headroom: if hlg { headroom } else { 1.0 } };
         let tone = Tone { white_nits, ..Tone::default() };
         // SAFETY: caller upholds `draw` contract.
         unsafe { self.draw(target, [0.0, 0.0, size.0 as f32, size.1 as f32], picture, output, tone, lock) }
@@ -506,12 +552,31 @@ impl Direct {
                             counts
                         });
                         self.context.Unmap(&self.staging[slot], 0);
+                        self.histogram_failures = 0;
                         finish_pending_histogram(&mut self.pending, self.generation, &mut self.tracker, counts.as_ref().map(|c| c.as_slice()));
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => break,
                     Err(e) => {
-                        eprintln!("nightjar: reading the HDR peak histogram failed: {e}");
                         self.pending.pop_front();
+                        // First failure in a run is logged with its error; after
+                        // HISTOGRAM_FAILURE_LIMIT in a row measuring stops for this stream
+                        // (the `measure` gate in `draw_warped`), so a persistently failing
+                        // Map neither spams the log per frame nor keeps being probed, and
+                        // the notice below says the tone map now uses the static peak.
+                        let crossed = note_histogram_failure(&mut self.histogram_failures, &mut self.histogram_disabled);
+                        if self.histogram_failures == 1 {
+                            eprintln!("nightjar: reading the HDR peak histogram failed: {e} (further failures counted, not printed)");
+                        }
+                        if crossed {
+                            eprintln!(
+                                "nightjar: HDR peak measurement disabled after {} consecutive failures; tone mapping uses the stream's static peak",
+                                self.histogram_failures
+                            );
+                            self.histogram_failure_notice = Some(format!(
+                                "Measuring the HDR peak failed {} times in a row, so it was turned off; tone mapping uses the PC's static HDR peak.",
+                                self.histogram_failures
+                            ));
+                        }
                     }
                 }
             }
@@ -535,7 +600,7 @@ impl Direct {
     /// # Safety
     /// As `draw`.
     #[allow(clippy::too_many_arguments)] // `draw`'s arguments plus the warp
-    unsafe fn draw_warped(&mut self, target: &ID3D11RenderTargetView, viewport: [f32; 4], picture: &Picture,
+    pub unsafe fn draw_warped(&mut self, target: &ID3D11RenderTargetView, viewport: [f32; 4], picture: &Picture,
         output: Output, tone: Tone, warp: &super::frame_warp::WarpDraw, mut lock: impl FnMut(&mut dyn FnMut())) -> Result<(), String> {
         // SAFETY: caller guarantees `target` and `picture.texture` belong to `self.device` on this thread.
         unsafe {
@@ -546,14 +611,16 @@ impl Direct {
             let pq = picture.transfer == Transfer::Pq;
             let measure = pq && tone.dolby_vision.is_none() && tone.hdr10_plus.is_none()
                 && tone.static_peak.is_none_or(|s| tonemap_factors(s, tone.white_nits, output.headroom).is_some());
-            let hlg = hlg_display(output.headroom, tone.white_nits);
-            let (peak, white, source) = match picture.transfer {
+            let (peak, white, source, hlg) = match picture.transfer {
                 Transfer::Pq => {
                     let (peak, source) = content_peak(tone.dolby_vision, tone.hdr10_plus, self.tracker.value(), tone.static_peak);
-                    (peak, tone.white_nits, source)
+                    (peak, tone.white_nits, source, [0.0; 2])
                 }
-                Transfer::Hlg => (Some(hlg.peak), hlg.white, PeakSource::Hlg),
-                Transfer::Sdr => (None, tone.white_nits, PeakSource::None),
+                Transfer::Hlg => {
+                    let display = hlg_display(output.headroom, tone.white_nits);
+                    (Some(display.peak), display.white, PeakSource::Hlg, [display.peak, display.gamma])
+                }
+                Transfer::Sdr => (None, tone.white_nits, PeakSource::None, [0.0; 2]),
             };
             if picture.transfer != Transfer::Sdr && self.source != Some(source) {
                 let peak = peak.map_or(String::new(), |peak| format!(", peak {peak:.0} nits"));
@@ -570,20 +637,26 @@ impl Direct {
                 sdr_white: white.max(1e-3),
                 color_scale: output.color_scale,
                 tonemap: factors.map_or([0.0; 2], |(a, b)| [a, b]),
-                hlg: [hlg.peak, hlg.gamma],
+                hlg,
                 warp: warp.row(mask.is_some()),
                 warp_lens: warp.lens_row(),
                 warp_v2: warp.v2_row(),
             };
             let c = &self.deferred;
             c.ClearState();
-            let cb = self.constants[0].as_ref().unwrap();
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            c.Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped)).map_err(|e| format!("Map constants: {e}"))?;
-            std::ptr::copy_nonoverlapping(std::ptr::from_ref(&constants).cast::<u8>(), mapped.pData.cast::<u8>(), std::mem::size_of::<Constants>());
-            c.Unmap(cb, 0);
-            let free = free_staging_slot(&self.pending, self.staging.len());
-            let measured = if let (true, Some(slot)) = (measure, free) {
+            // ClearState drops bindings, not buffer contents. Rebind every draw,
+            // but only discard and rewrite when the shader inputs changed.
+            let changed = self.uploaded.as_ref() != Some(&constants);
+            if changed {
+                self.uploaded = None;
+                let cb = self.constants[0].as_ref().unwrap();
+                super::d3d11::write_cb(c, cb, &constants).map_err(|e| format!("Map constants: {e}"))?;
+                #[cfg(test)]
+                { self.constant_writes += 1; }
+            }
+            let measured = if measure && !self.histogram_disabled
+                && let Some(slot) = free_staging_slot(&self.pending, self.staging.len())
+            {
                 c.ClearUnorderedAccessViewUint(&self.histogram_view, &[0; 4]);
                 c.CSSetShader(&self.compute, None);
                 c.CSSetShaderResources(0, Some(&planes));
@@ -622,8 +695,11 @@ impl Direct {
                 context.ExecuteCommandList(&commands, true);
                 executed = true;
             });
-            if executed && let Some(slot) = measured {
-                self.pending.push_back((slot, self.generation));
+            // A failed bridge wait can skip the closure. A recorded write alone
+            // must never let a later command list skip its upload.
+            if executed {
+                if changed { self.uploaded = Some(constants); }
+                if let Some(slot) = measured { self.pending.push_back((slot, self.generation)); }
             }
             Ok(())
         }
@@ -648,14 +724,14 @@ impl Direct {
         }
         // SAFETY: caller guarantees `renderer` is the live D3D11 renderer on this thread.
         unsafe {
-            let properties = SDL_GetRendererProperties(renderer);
-            let swapchain_raw = SDL_GetPointerProperty(properties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, std::ptr::null_mut());
             // Never cache the back-buffer RTV across frames or flushes: DXGI `ResizeBuffers`
             // (which SDL3 may run inside `SDL_PollEvent` on resize, HDR, fullscreen, or DPI
             // transitions, or inside `SDL_FlushRenderer`) fails with `DXGI_ERROR_INVALID_CALL`
             // while any COM reference to buffer 0 survives. Acquire transiently after flush and
             // drop immediately after `draw_warped`.
             if !SDL_FlushRenderer(renderer) { return Err(format!("SDL_FlushRenderer: {}", crate::sdl::error())); }
+            let properties = SDL_GetRendererProperties(renderer);
+            let swapchain_raw = SDL_GetPointerProperty(properties, SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, std::ptr::null_mut());
             let swapchain = windows::Win32::Graphics::Dxgi::IDXGISwapChain::from_raw_borrowed(&swapchain_raw).ok_or("the renderer has no swap chain")?;
             let buffer = swapchain.GetBuffer::<ID3D11Texture2D>(0).map_err(|e| format!("the back buffer: {e}"))?;
             let mut target = None;
@@ -695,6 +771,15 @@ mod tests {
     }
 
     #[test]
+    fn sdr_path_clamps_rgb_before_scrgb_linearization() {
+        let shader = include_str!("../direct.hlsl");
+        let sdr = shader.find("} else {").expect("SDR else branch");
+        let sat = shader[sdr..].find("rgb = saturate(rgb);").expect("SDR saturate clamp");
+        let lin = shader[sdr..].find("srgbToLinear(rgb.r)").expect("scRGB srgbToLinear");
+        assert!(sat < lin, "SDR must clamp superwhites/undershoot before srgbToLinear on RGBA16F");
+    }
+
+    #[test]
     fn the_switches_follow_v_plus() {
         assert!(pass_wanted(None) && pass_wanted(Some("1")) && !pass_wanted(Some("0")) && !pass_wanted(Some(" 0 ")));
         // Nightjar #112: Intel UHD Graphics removed the device with the decoder's textures bound,
@@ -704,6 +789,23 @@ mod tests {
         assert!(binds(0x8086, true, Some("1")) && binds(0x10de, true, Some("1")), "unless told");
         assert!(!binds(0x8086, true, Some("0")) && !binds(0x10de, true, Some("0")));
         assert!(!binds(0x8086, false, Some("1")), "without the pass nothing reads the decoder's textures");
+    }
+
+    #[test]
+    fn histogram_measuring_stops_after_repeated_failures_and_reports_once() {
+        let (mut failures, mut disabled) = (0u32, false);
+        for _ in 1..HISTOGRAM_FAILURE_LIMIT {
+            assert!(!note_histogram_failure(&mut failures, &mut disabled), "not yet");
+            assert!(!disabled);
+        }
+        assert_eq!(failures, HISTOGRAM_FAILURE_LIMIT - 1);
+        failures = 0; // a success in between starts the count over
+        for _ in 1..HISTOGRAM_FAILURE_LIMIT {
+            assert!(!note_histogram_failure(&mut failures, &mut disabled));
+        }
+        assert!(note_histogram_failure(&mut failures, &mut disabled), "the tripping failure");
+        assert!(disabled);
+        assert!(!note_histogram_failure(&mut failures, &mut disabled), "reported once only");
     }
 
     #[test]
@@ -884,7 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_draw_retains_no_back_buffer_references_after_return() {
+    fn direct_draw_reuses_only_submitted_constants_and_releases_the_back_buffer() {
         use windows::Win32::Foundation::HMODULE;
         use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
 
@@ -961,7 +1063,21 @@ mod tests {
                 centred_chroma: false,
             };
             let output = Output { linear: true, color_scale: 1.0, headroom: 1.0 };
-            pass.draw(&rtv, [0.0, 0.0, 16.0, 16.0], &picture, output, Tone::default(), |f| f()).unwrap();
+            let viewport = [0.0, 0.0, 16.0, 16.0];
+            for _ in 0..2 {
+                pass.draw(&rtv, viewport, &picture, output, Tone::default(), |f| f()).unwrap();
+            }
+            assert_eq!(pass.constant_writes, 1, "same inputs only need one map");
+
+            let brighter = Output { color_scale: 2.0, ..output };
+            pass.draw(&rtv, viewport, &picture, brighter, Tone::default(), |_| {}).unwrap();
+            assert!(pass.uploaded.is_none(), "a skipped submission never commits its constants");
+            pass.draw(&rtv, viewport, &picture, brighter, Tone::default(), |f| f()).unwrap();
+            assert_eq!(pass.constant_writes, 3, "retry the unexecuted write");
+            assert_eq!(pass.uploaded.unwrap().color_scale, 2.0);
+            pass.reset();
+            pass.draw(&rtv, viewport, &picture, brighter, Tone::default(), |f| f()).unwrap();
+            assert_eq!(pass.constant_writes, 4, "a new stream starts with a fresh upload");
             drop(rtv);
             pass.context.Flush();
 

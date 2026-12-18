@@ -57,11 +57,16 @@ public class GameKeyboardOverlayTest {
         Game game = game(new RecordingConnection());
         int softInputMode = game.getPackageManager().getActivityInfo(
                 new ComponentName(game, Game.class), 0).softInputMode;
-        // StreamView must retain text-editor support for the explicit keyboard action, but
-        // its initial focus must not trigger Android's large-screen automatic IME policy.
+        // StreamView stays out of text-editor mode by default so Android 13+ stylus handwriting
+        // IMEs never hijack pen strokes, and exposes an InputConnection only when explicitly enabled.
         assertEquals(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN,
                 softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE);
-        assertTrue(new StreamView(game).onCheckIsTextEditor());
+        StreamView stream = new StreamView(game);
+        assertFalse(stream.onCheckIsTextEditor());
+        assertNull(stream.onCreateInputConnection(new EditorInfo()));
+        stream.setTextInputEnabled(true);
+        assertTrue(stream.onCheckIsTextEditor());
+        assertNotNull(stream.onCreateInputConnection(new EditorInfo()));
     }
 
     @Test
@@ -263,6 +268,11 @@ public class GameKeyboardOverlayTest {
     @Test
     public void anOldChordSaysOnceWhereItMoved() {
         Game game = pcKeyboardGame(new RecordingConnection());
+        // Ctrl+Alt+Shift+C now fetches the clipboard on Android (nightjar#269); when turned off,
+        // cursor's legacy C chord resurfaces and says once where it moved.
+        com.limelight.binding.input.StreamHotkeys.turnOff(
+                android.preference.PreferenceManager.getDefaultSharedPreferences(game),
+                com.limelight.binding.input.StreamHotkeys.FETCH_CLIPBOARD);
         int[] chord = {KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_C};
         for (int press = 0; press < 2; press++) {
             org.robolectric.shadows.ShadowToast.reset();
@@ -374,6 +384,17 @@ public class GameKeyboardOverlayTest {
         ReflectionHelpers.setField(device, "mSources", InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
         ReflectionHelpers.setField(device, "mKeyboardType", InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
         ReflectionHelpers.setField(device, "mMotionRanges", new java.util.ArrayList<>());
+        android.hardware.input.InputManager im = (android.hardware.input.InputManager)
+                org.robolectric.RuntimeEnvironment.getApplication().getSystemService(Context.INPUT_SERVICE);
+        if (im != null) {
+            shadowOf(im).addInputDevice(device);
+            shadowOf(im).addInputDeviceKeys(PAD_ID, new int[] {
+                    KeyEvent.KEYCODE_BUTTON_A,
+                    KeyEvent.KEYCODE_BUTTON_B,
+                    KeyEvent.KEYCODE_BUTTON_X,
+                    KeyEvent.KEYCODE_BUTTON_Y
+            });
+        }
         return device;
     }
 
@@ -459,6 +480,32 @@ public class GameKeyboardOverlayTest {
         }
         @Override public void sendKeyboardInput(short key, byte direction, byte modifiers, byte flags) {
             keys.add(new int[] {key & 0xffff, direction, modifiers});
+        }
+    }
+
+    /** AAU-19: stopConnection releases held keys while input can still send and cancels pending shortcut release. */
+    @Test
+    public void stopConnectionReleasesHeldShortcutKeysAndCancelsPendingRelease() {
+        RecordingConnection connection = new RecordingConnection();
+        Game game = game(connection);
+        try {
+            sendShortcut(game, KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_TAB);
+            assertEquals(2, connection.keys.size());
+            assertNotNull(ReflectionHelpers.getField(game.keyboardInput, "pendingShortcutRelease"));
+
+            game.streamConnection.stopConnection();
+            assertNull("pending shortcut release cleared on stop",
+                    ReflectionHelpers.getField(game.keyboardInput, "pendingShortcutRelease"));
+            assertEquals("KEY_UP sent for both ALT and TAB before teardown closes input", 4, connection.keys.size());
+            assertEquals(KeyboardPacket.KEY_UP, connection.keys.get(2)[1]);
+            assertEquals(KeyboardPacket.KEY_UP, connection.keys.get(3)[1]);
+
+            connection.inputAllowed = false;
+            ReflectionHelpers.setField(game, "conn", null);
+            holdShortcut(250);
+            assertEquals("no delayed KEY_UP fires after stopConnection", 4, connection.keys.size());
+        } finally {
+            ReflectionHelpers.setField(game, "conn", null);
         }
     }
 }

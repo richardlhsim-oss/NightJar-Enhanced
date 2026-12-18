@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hdr_calibration_title">Calibração HDR da tela</string>
+    <string name="hdr_calibration_summary">Medir o nível de preto, o brilho máximo e a luminância em tela cheia para o Rubylight HDR</string>
+    <string name="hdr_calibration_not_calibrated">Não calibrado</string>
+    <string name="hdr_calibration_step_badge">Etapa %1$d de 3</string>
+    <string name="hdr_calibration_step_min_title">Luminância mínima (nível de preto)</string>
+    <string name="hdr_calibration_step_min_hint">Reduza até o quadrado interno quase desaparecer na área preta.</string>
+    <string name="hdr_calibration_step_peak_title">Luminância máxima (janela de 10%)</string>
+    <string name="hdr_calibration_step_peak_hint">Aumente até o quadrado interno quase desaparecer na área clara.</string>
+    <string name="hdr_calibration_step_fall_title">Luminância sustentada em tela cheia</string>
+    <string name="hdr_calibration_step_fall_hint">Aumente até o quadrado interno quase desaparecer no campo em tela cheia.</string>
+    <string name="hdr_calibration_sdr_preview">Modo de prévia SDR — ative o HDR nesta tela para uma calibração precisa.</string>
+    <string name="hdr_calibration_nits_fine">%1$.3f nits</string>
+    <string name="hdr_calibration_nits_int">%1$d nits</string>
+    <string name="hdr_calibration_pq_code">PQ %1$d / 1023</string>
+    <string name="hdr_calibration_previous">Anterior</string>
+    <string name="hdr_calibration_cancel">Cancelar</string>
+    <string name="hdr_calibration_next">Próximo</string>
+    <string name="hdr_calibration_save">Salvar calibração</string>
+    <string name="hdr_calibration_reset_step">Redefinir etapa</string>
+    <string name="hdr_calibration_clear_saved">Limpar salva</string>
+    <string name="hdr_calibration_controls_hint">Esq./Dir.: fino · Segurar, L1/R1 ou −−/++: grosso · OK/A: próximo · Voltar/B: anterior</string>
+    <string name="hdr_calibration_saved_toast">Calibração HDR salva: %1$s</string>
+    <string name="hdr_calibration_cleared_toast">Calibração HDR salva removida</string>
+    <string name="hdr_calibration_coarse_down_cd">Diminuir bastante</string>
+    <string name="hdr_calibration_fine_down_cd">Diminuir</string>
+    <string name="hdr_calibration_fine_up_cd">Aumentar</string>
+    <string name="hdr_calibration_coarse_up_cd">Aumentar bastante</string>
+    <string name="hdr_calibration_enter_values">Inserir valores</string>
+    <string name="hdr_calibration_enter_values_title">Inserir valores de luminância</string>
+    <string name="hdr_calibration_enter_min_label">Nível de preto (0,000–0,500 nits)</string>
+    <string name="hdr_calibration_enter_peak_label">Brilho máximo (200–4000 nits)</string>
+    <string name="hdr_calibration_enter_fall_label">Brilho contínuo em tela cheia (100–2000 nits)</string>
+    <string name="hdr_calibration_enter_apply">Aplicar</string>
+    <string name="hdr_calibration_enter_invalid">Insira valores de luminância válidos em nits.</string>
+</resources>

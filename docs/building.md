@@ -57,7 +57,7 @@ CI rebuilds the Rust protocol libraries from source and runs all native regressi
 bash scripts/test-native.sh
 ```
 
-This requires a C/C++ compiler, OpenSSL development headers and Rust. Gradle and the native runner apply the checked-in native fixes before compiling and fail if the patches do not apply. [The Android workflow](../.github/workflows/android.yml) runs in parallel jobs: the documentation checks below; the desktop client's tests and Clippy on Linux; a build of the debug and release APKs, uploading the debug APK as the `nightjar-debug` artifact; lint of debug and release; unit tests; and `scripts/test-native.sh`. Run by hand with a `prerelease_tag`, it also runs the emulator smoke test below and publishes a debug-signed arm64 APK as that prerelease. [The macOS workflow](../.github/workflows/macos.yml) builds, tests and packages the desktop client on Apple Silicon and Intel. The optional [emulator smoke script](../scripts/emulator-smoke.py) requires an already configured Android SDK, Python and its expected AVD.
+This requires a C/C++ compiler, OpenSSL development headers and Rust. Gradle and the native runner apply the checked-in native fixes before compiling and fail if the patches do not apply. [The Android workflow](../.github/workflows/android.yml) runs in parallel jobs: the documentation checks below; the desktop client's tests and Clippy on Linux; a build of the debug and release APKs, uploading the debug APK as the `nightjar-debug` artifact; lint of debug and release; unit tests; and `scripts/test-native.sh`. Run by hand with a `prerelease_tag`, it also runs the emulator smoke test below and publishes a debug-signed arm64 APK as that prerelease. [The macOS workflow](../.github/workflows/macos.yml) builds, tests and packages the desktop client on Apple Silicon and Intel. [The iOS workflow](../.github/workflows/ios.yml) builds and verifies the release `.ipa` and simulator `.app` and launches Nightjar in the iOS Simulator. The optional [emulator smoke script](../scripts/emulator-smoke.py) requires an already configured Android SDK, Python and its expected AVD.
 
 ### UI smoke captures
 
@@ -86,6 +86,7 @@ Emulator runs verify layout and navigation. Decoder, custom GPU driver and laten
 | `:app:assembleRelease` | `app/build/outputs/apk/release/app-release.apk` (`com.butterpollo.client`) |
 | `:app:bundleRelease` | `app/build/outputs/bundle/release/app-release.aab` (`com.butterpollo.client`) |
 | `protocol/build-webos.sh` | `protocol/target/webos/com.butterpollo.nightjar_<version>_arm.ipk`, the LG webOS app; needs rustup and zig ([Nightjar on LG webOS TVs](webos.md)). |
+| `protocol/desktop/package-ios.py --ipa` | `protocol/target/aarch64-apple-ios/release/Nightjar-<version>-ios-arm64.ipa`, the iOS / iPadOS app; needs macOS, Xcode and `aarch64-apple-ios` ([Nightjar on iOS and iPadOS](ios.md)). |
 
 For Google Play or another store that updates the app itself, add `-PgithubUpdates=false` to the release build: it hides the in-app updater and removes `REQUEST_INSTALL_PACKAGES` from the manifest (`app/src/store`). Every release build checks its merged manifest: the GitHub build must keep that permission, the store build must not have it.
 
@@ -147,10 +148,15 @@ Rubylight's CI mirrors `client/` here once Nightjar's checks passed on its main 
 
 Pushing a tag such as `v4.0.1` first checks that the tag equals `v` plus `versionName` in `app/build.gradle`, then runs five jobs:
 
-- **`desktop-windows` and `desktop-linux`** build the desktop client with `protocol/desktop/package-windows.ps1` and `package-linux.sh`, including the PyroWave SDK (`scripts/build-pyrowave-sdk.*`, pinned by `protocol/desktop/pyrowave-sdk.pin`; patch 0002 and the Windows build script come from the public Rubylight repository at the `RUBYLIGHT_SHA` in `release.yml`), and check that each unpacked package loads it. The Windows job runs natively for x86_64 (`windows-latest`, MSYS2 UCRT64 and Rust's GNU toolchain) and ARM64 (`windows-11-arm`, MSYS2 CLANGARM64 and Rust's gnullvm toolchain); both packages and installers must pass. The Linux job runs for x86_64 and aarch64 and installs and starts the packages in clean distributions; a failed aarch64 leg leaves a warning and the release ships without it.
-- **`desktop-macos`** builds the release `Nightjar.app` with `protocol/desktop/package-macos.py --zip` on an Apple Silicon and an Intel runner, and checks and launches the unpacked zip on each. The app carries an ad-hoc signature and is not notarized. A failed Mac leg, like a failed Linux aarch64 leg, leaves a warning and the release ships without it.
+- **`desktop-windows` and `desktop-linux`** build the desktop client with `protocol/desktop/package-windows.ps1` and `package-linux.sh`, including the PyroWave SDK (`scripts/build-pyrowave-sdk.*`, pinned by `protocol/desktop-media/pyrowave-sdk.pin`; patch 0002 and the Windows build script come from the public Rubylight repository at the `RUBYLIGHT_SHA` in `release.yml`), and check that each unpacked package loads it. The Windows job runs natively for x86_64 (`windows-latest`, MSYS2 UCRT64 and Rust's GNU toolchain) and ARM64 (`windows-11-arm`, MSYS2 CLANGARM64 and Rust's gnullvm toolchain); both packages and installers must pass. The Linux job runs for x86_64 and aarch64 and installs and starts the packages in clean distributions; a failed aarch64 leg leaves a warning and the release ships without it.
+- **`desktop-macos` and `desktop-macos-universal`** build the release `Nightjar.app` with `protocol/desktop/package-macos.py --zip` on an Apple Silicon (`macos-26` with KosmicKrisp + PyroWave SDK) and an Intel (`macos-15-intel`) runner, check and launch each slice, and merge them with `protocol/desktop/package-macos-universal.py` into a single Universal `.dmg` (`nightjar-desktop-<version>-macos-universal.dmg`) containing `Nightjar.app` and an `Applications` shortcut. The app carries an ad-hoc signature and is not notarized.
+- **`ios`** builds the universal iOS & iPadOS 16+ `.ipa` (`nightjar-ios-<version>-arm64.ipa`) with `protocol/desktop/package-ios.py --ipa` and verifies it with `protocol/desktop/tests/verify_ios_bundle.py`. The app carries an ad-hoc signature for sideloading via AltStore, SideStore, Sideloadly or Xcode.
 - **`android`**, beside the desktop jobs, builds the APK and the Google Play bundle with the release key, and checks that both are signed with the Nightjar certificate (SHA-256 `312ed322c7c29d1aec4fae4a3979ebcb557af44d821d7f4746c0968548eb630b`) and that the APK's ID is `com.butterpollo.client`. It hands them to `release` as an artifact kept for one day.
-- **`release`** waits for the other four, so a failed build publishes nothing, and publishes their files.
+- **`release`** waits for the other jobs, so a failed required build publishes nothing, and publishes their files.
+
+A stable dry run requires both the macOS disk image and the iOS package. If GitHub cannot assign a Mac runner and every failed job stopped before starting for that reason, [Retry unavailable Apple release runners](../.github/workflows/retry-apple-runner.yml) requests up to three retries on the same main run or stable tag push. Successful builds stay in place. If capacity is still unavailable, use **Re-run failed jobs** on the original run. Wait for a successful dry run before tagging.
+
+Prereleases can ship without Apple packages. A manual stable tag publication can also override the package check with `allow_incomplete`. The override never qualifies an incomplete dry run for promotion.
 
 The release then receives these assets:
 
@@ -161,7 +167,8 @@ The release then receives these assets:
 | `nightjar-<version>-mapping.txt`, `nightjar-<version>-play-mapping.txt`, `nightjar-<version>-native-debug-symbols.zip` | R8 mappings of the APK and of the bundle, and their native symbols, for reading crash traces |
 | `nightjar-desktop-<version>-windows-<x86_64 or arm64>-setup.exe`, `…-windows-<x86_64 or arm64>.zip` | The Windows installer and portable archive, for x64 and ARM64 PCs |
 | `nightjar-desktop-<version>-linux-<x86_64 or aarch64>.deb`, `.rpm`, `.tar.gz`, `nightjar-desktop-<version>-<x86_64 or aarch64>.AppImage`, `.flatpak` | The Linux packages |
-| `nightjar-desktop-<version>-macos-arm64.zip`, `…-macos-x86_64.zip` | `Nightjar.app` for Apple Silicon and Intel Macs |
+| `nightjar-desktop-<version>-macos-universal.dmg` | Universal `Nightjar.app` disk image for Apple Silicon and Intel Macs |
+| `nightjar-ios-<version>-arm64.ipa` | Universal iOS & iPadOS 16+ sideloadable `.ipa` (ad-hoc signed; re-signed by AltStore, SideStore, Sideloadly or Xcode) |
 | `SHA256SUMS-<version>.txt` | SHA-256 of every file above |
 
 A tag with a `-` suffix publishes a prerelease that is not marked Latest. CI replaces assets only on a draft release; on a published release it refuses to overwrite an existing asset. If the release does not exist, the workflow creates it with placeholder text; replace that with `gh release edit <tag> --notes-file <file>`. The release job does not run tests, so tag a commit whose `android.yml` run on main is green. Running the workflow by hand with `dry_run` (the default) builds and verifies everything without publishing; do that before the first real tag of a release.
@@ -192,9 +199,22 @@ The workflow passes them to Gradle as the `BP_*` variables above, so local build
 
 **Defender scan before the tag.** Download the dry run's `windows-release` artifact (the files the release ships, signed when `CERTUM_SIGNING` is on) as one zip (`gh api repos/RamazanKara/nightjar/actions/artifacts/<artifact id>/zip > desktop-windows.zip` from cmd; `gh run download` unpacks it and writes the setup exe to disk) and run `scripts\defender-scan.ps1 <zip>` on a Windows PC with Microsoft Defender. It scans report-only and exits 2 on a threat; don't tag until it is clean. It sees the PC's signatures and already-flagged files, not the cloud's verdict on a first launch (Nightjar 4.4.0's first build passed it and was flagged when started), so start the unpacked build once on that PC as well. That verdict belonged to the one file: a rebuild of the same commit and the same exe with a new PE timestamp both started clean, so a build flagged on first launch is rebuilt and checked again, and goes to Microsoft as a false positive if it stays flagged.
 
+### Refresh the release feeds
+
+If GitHub has the latest stable release but Flatpak, LG webOS or the Homebrew tap still lists an older version, run **Release** on `main` with `refresh_repositories` enabled. Leave `dry_run` enabled to check the feeds, then turn it off to publish them. The workflow verifies the existing downloads against both the release checksums and GitHub's asset digests. It leaves the apps, tags and Google Play unchanged.
+
 ### Google Play
 
-Publishing a GitHub release (directly from `.github/workflows/release.yml` via `workflow_call`, or making a draft public by hand; prereleases and release candidates are skipped) runs `.github/workflows/play.yml`. It downloads that release's `nightjar-<version>.aab`, the bundle's mapping and the native symbols and runs `scripts/play_upload.py`, which uploads them to Google Play and sets the release on one track with the notes from `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt` (`de` becomes `de-DE`; Play allows 500 characters per language). The track is the `PLAY_TRACK` repository variable (`production` when unset; set `alpha` for closed testing). Committing the upload sends it, with any other pending Play Console changes, for review straight away (managed publishing is off). If Play accepts only a draft release, the script uploads a draft and says so, and the release is rolled out in Play Console. To upload a release again or to another track, run the workflow by hand with the tag and track.
+Publishing a GitHub release (directly from `.github/workflows/release.yml` via `workflow_call`, or making a draft public by hand; prereleases and release candidates are skipped) runs `.github/workflows/play.yml`. It downloads that release's `nightjar-<version>.aab`, the bundle's mapping and the native symbols and runs `scripts/play_upload.py`, which uploads them to Google Play and sets the release on one track with the notes from `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt` (`de` becomes `de-DE`; Play allows 500 characters per language). The track is the `PLAY_TRACK` repository variable (`production` when unset; set `alpha` for closed testing).
+
+Set the `PLAY_AUTO_UPLOAD` repository variable to `false` to pause automatic uploads on GitHub releases while still allowing manual `workflow_dispatch` runs:
+
+```sh
+gh variable set PLAY_AUTO_UPLOAD --body false -R RamazanKara/nightjar
+gh variable delete PLAY_AUTO_UPLOAD -R RamazanKara/nightjar
+```
+
+Commits pass `changesInReviewBehavior=ERROR_IF_IN_REVIEW` by default so neither an automatic release nor a store listing sync silently cancels a Google Play review that is already in progress. When a review is active, automatic runs discard the uncommitted edit and exit cleanly with a warning; manual runs fail without cancelling the active review unless `cancel_in_review=true` is passed (for urgent hotfixes). If Play accepts only a draft release, the script uploads a draft and says so, and the release is rolled out in Play Console. To upload a release again or to another track, run the workflow by hand with the tag and track.
 
 It needs the `PLAY_SERVICE_ACCOUNT_JSON` secret: the JSON key of a Google Cloud service account with the Google Play Android Developer API enabled in its project, invited in Play Console (Users and permissions) with release rights for Nightjar. Without it the run only leaves a notice. Set it from the key file and delete the file afterwards:
 

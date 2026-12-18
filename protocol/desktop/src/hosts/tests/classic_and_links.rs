@@ -25,10 +25,12 @@ fn a_pinned_address_wins_until_the_pin_is_removed() {
     let pinned = &hosts.list[0].record;
     assert_eq!((pinned.address.as_str(), pinned.pinned_address.as_deref()), ("fd00::5", Some("fd00::5")), "streams go to it");
     assert_eq!(poll_addresses(pinned), ["fd00::5"], "the only address polled");
-    // An answer from the old address, still in flight when the user pinned, keeps the pin.
+    // A reply already in flight cannot establish reachability at the newly pinned address.
     let seq = hosts.get(id).unwrap().info_seq + 1;
     send(&mut hosts, Event::Info { path: InfoPath::Pinned, id, seq, address: "192.0.2.1".into(), result: Ok(Box::new(native_info())) });
     assert_eq!(hosts.list[0].record.address, "fd00::5");
+    assert_ne!(hosts.list[0].reach, Reach::Online);
+    assert!(hosts.list[0].info.is_none());
     assert!(hosts.pin_address(id, None));
     let automatic = &hosts.list[0].record;
     assert_eq!(automatic.pinned_address, None);
@@ -104,9 +106,11 @@ fn a_saved_app_list_shows_while_the_pc_is_away_unless_a_native_library_is_saved(
     let titles = |pc: &Host| pc.library().map(|l| l.games.iter().map(|g| g.title.clone()).collect::<Vec<_>>());
     assert_eq!(titles(&hosts.list[0]), Some(vec!["Celeste".to_owned()]));
     assert!(crate::console::Source::of(&hosts.list[0].ui_view()).classic);
+    assert_eq!(hosts.list[0].ui_view().cover_request(4), Some("v4"));
     assert_ne!(titles(&hosts.list[1]), Some(vec!["Celeste".to_owned()]), "the native library wins");
     assert!(!crate::console::Source::of(&hosts.list[1].ui_view()).classic);
     assert!(hosts.list[2].library().is_none(), "nothing for a PC not paired");
+    assert_eq!(hosts.list[2].ui_view().cover_request(4), None);
     let _ = std::fs::remove_dir_all(dir);
 }
 

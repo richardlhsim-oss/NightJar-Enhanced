@@ -24,7 +24,7 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Condvar, Mutex, RwLock,
     },
     thread,
@@ -104,6 +104,8 @@ pub enum State {
 /// Maximum unread incoming bytes buffered across local connection writers before applying
 /// backpressure to the reliable receive window.
 pub(super) const MAX_RECEIVE_QUEUE: usize = crate::stream::SEND_BUFFER;
+/// Maximum concurrent TCP streams bridged per host tunnel.
+pub(super) const MAX_CONNECTIONS: usize = 64;
 
 struct QueuedData {
     data: Vec<u8>,
@@ -115,11 +117,23 @@ impl QueuedData {
         queued.fetch_add(data.len(), Ordering::AcqRel);
         Self { data, queued }
     }
+
+    /// Atomically accounts for freeing this chunk and returns `(previous_queued, new_queued)`
+    /// so backpressure wake decisions never race between `load` and `Drop::drop`.
+    fn release(mut self) -> (usize, usize) {
+        let len = self.data.len();
+        self.data.clear();
+        let prev = self.queued.fetch_sub(len, Ordering::AcqRel);
+        (prev, prev.saturating_sub(len))
+    }
 }
 
 impl Drop for QueuedData {
     fn drop(&mut self) {
-        self.queued.fetch_sub(self.data.len(), Ordering::Release);
+        let len = self.data.len();
+        if len != 0 {
+            self.queued.fetch_sub(len, Ordering::Release);
+        }
     }
 }
 
@@ -146,10 +160,13 @@ struct Inner {
 }
 
 /// Lock-free `Option<SocketAddr>` for IPv4 endpoints (all internet-play paths), with an
-/// `RwLock` fallback if an IPv6 endpoint is ever stored.
+/// `RwLock` fallback if an IPv6 endpoint is ever stored, plus an atomic outer-IP-family
+/// snapshot (0 unknown, 4 IPv4, 6 IPv6) for cheap hot-path checks.
 struct AtomicAddr {
     /// `0` = None, bit 63 set = IPv4 `(port << 32) | ip_u32`, `1` = IPv6 stored in `v6`.
     packed: AtomicU64,
+    /// `0` = None/unknown, `4` = IPv4, `6` = IPv6.
+    family: AtomicU8,
     v6: RwLock<Option<SocketAddr>>,
 }
 
@@ -160,6 +177,7 @@ impl AtomicAddr {
     fn new() -> Self {
         Self {
             packed: AtomicU64::new(0),
+            family: AtomicU8::new(0),
             v6: RwLock::new(None),
         }
     }
@@ -178,6 +196,12 @@ impl AtomicAddr {
         }
     }
 
+    /// Cheap lock-free outer family: 0 unknown, 4 IPv4, 6 IPv6.
+    #[inline]
+    fn family(&self) -> u8 {
+        self.family.load(Ordering::Acquire)
+    }
+
     fn store(&self, addr: Option<SocketAddr>) {
         // Serialize all transitions under `v6.write()` (writes only happen on endpoint
         // change/roam, never on steady-state packets) so concurrent stores cannot tear
@@ -188,6 +212,7 @@ impl AtomicAddr {
         match addr {
             None => {
                 self.packed.store(0, Ordering::Release);
+                self.family.store(0, Ordering::Release);
                 *v6 = None;
             }
             Some(SocketAddr::V4(v4)) => {
@@ -195,10 +220,12 @@ impl AtomicAddr {
                     | (u64::from(v4.port()) << 32)
                     | u64::from(u32::from(*v4.ip()));
                 self.packed.store(bits, Ordering::Release);
+                self.family.store(4, Ordering::Release);
             }
             Some(addr_v6 @ SocketAddr::V6(_)) => {
                 *v6 = Some(addr_v6);
                 self.packed.store(Self::V6_SENTINEL, Ordering::Release);
+                self.family.store(6, Ordering::Release);
             }
         }
     }
@@ -216,6 +243,11 @@ struct Shared {
     /// media needs no `inner` lock or `RwLock` on the IPv4 hot path. Written only with `inner`
     /// held ([`Tunnel::publish`]).
     connected: AtomicAddr,
+    /// Monotonic revision shared with the host (or local to this tunnel): bumped whenever the
+    /// outer peer connects, roams or disconnects, and by the host on tunnel replacement/removal.
+    outer_revision: Arc<AtomicU64>,
+    /// Local media-socket sends dropped because the nonblocking bridge socket was congested.
+    local_congestion_drops: AtomicU64,
     /// When an authenticated datagram last came in.
     last_heard: AtomicU64,
     /// When the path last carried media or a stream segment, or a connection opened.
@@ -265,6 +297,20 @@ impl Tunnel {
         candidates: Vec<SocketAddr>,
         bridge: Bridge,
     ) -> io::Result<Self> {
+        Self::start_with_revision(node, role, keys, session, candidates, bridge, None)
+    }
+
+    /// Like [`Tunnel::start`], publishing outer-peer changes into `revision` so the host can
+    /// expose one monotonic route revision across every tunnel plus replacement/removal.
+    pub(crate) fn start_with_revision(
+        node: Node,
+        role: Role,
+        keys: PathKeys,
+        session: [u8; 16],
+        candidates: Vec<SocketAddr>,
+        bridge: Bridge,
+        outer_revision: Option<Arc<AtomicU64>>,
+    ) -> io::Result<Self> {
         let (send_key, receive_key) = match role {
             Role::Host | Role::WakeRelay => (keys.host_to_client, keys.client_to_host),
             Role::Client | Role::WakeRequester => (keys.client_to_host, keys.host_to_client),
@@ -276,7 +322,7 @@ impl Tunnel {
                 Bridge::Device { local, ports } => {
                     match media_port(ports, channel).filter(|port| *port != 0) {
                         Some(port) => Some(Arc::new(MediaEnd {
-                            socket: node::bind_udp(SocketAddr::new(*local, port))?,
+                            socket: node::bind_media_udp(SocketAddr::new(*local, port))?,
                             client: AtomicAddr::new(),
                             _mark: None,
                         })),
@@ -284,7 +330,7 @@ impl Tunnel {
                     }
                 }
                 Bridge::Host { source, device, .. } => {
-                    let socket = node::bind_udp(SocketAddr::new(*source, 0))?;
+                    let socket = node::bind_media_udp(SocketAddr::new(*source, 0))?;
                     // Registered before the first datagram reaches the host's media ports.
                     let mark = peers::register(socket.local_addr()?, device);
                     Some(Arc::new(MediaEnd {
@@ -296,8 +342,7 @@ impl Tunnel {
             });
         }
         for end in media_ends.iter().flatten() {
-            end.socket
-                .set_read_timeout(Some(Duration::from_millis(500)))?;
+            end.socket.set_nonblocking(true)?;
         }
         let media = media_ends
             .iter()
@@ -323,6 +368,8 @@ impl Tunnel {
                 closed: None,
             }),
             connected: AtomicAddr::new(),
+            outer_revision: outer_revision.unwrap_or_else(|| Arc::new(AtomicU64::new(0))),
+            local_congestion_drops: AtomicU64::new(0),
             last_heard: AtomicU64::new(now),
             last_used: AtomicU64::new(now),
             node,
@@ -400,6 +447,45 @@ impl Tunnel {
         self.shared.epoch.load(Ordering::Relaxed)
     }
 
+    /// The connected outer peer address this path currently sends to, if connected.
+    pub fn outer_peer(&self) -> Option<SocketAddr> {
+        self.shared.connected.load()
+    }
+
+    /// Whether the connected outer path is IPv6: `Some(false)` for IPv4, `Some(true)` for IPv6,
+    /// `None` while not connected.
+    pub fn outer_is_ipv6(&self) -> Option<bool> {
+        match self.shared.connected.family() {
+            4 => Some(false),
+            6 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Monotonic revision of outer peer connect/roam/disconnect (and host replacement/removal).
+    pub fn outer_revision(&self) -> u64 {
+        self.shared.outer_revision.load(Ordering::Acquire)
+    }
+
+    /// The host-side inner source address this tunnel connects from, if it is a host tunnel.
+    pub(crate) fn host_source(&self) -> Option<IpAddr> {
+        match &self.shared.bridge {
+            Bridge::Host { source, .. } => Some(source.to_canonical()),
+            Bridge::Device { .. } => None,
+        }
+    }
+
+    /// Congestion drops seen by this tunnel: its own local media-socket send drops plus the
+    /// node socket's congestion drops from [`Node::congestion_drops`]. The node counter is
+    /// shared across every tunnel and rendezvous datagram on that socket, not broken down per
+    /// tunnel.
+    pub fn congestion_drops(&self) -> u64 {
+        self.shared
+            .node
+            .congestion_drops()
+            .saturating_add(self.shared.local_congestion_drops.load(Ordering::Relaxed))
+    }
+
     /// The path is connected and its peer was heard from lately ([`HEALTHY_FOR`]): there is
     /// nothing to look for in the DHT on its behalf.
     pub fn healthy(&self) -> bool {
@@ -459,6 +545,7 @@ impl Tunnel {
         // Written only when it changes: the media threads read it for every datagram.
         if self.shared.connected.load() != peer {
             self.shared.connected.store(peer);
+            self.shared.outer_revision.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -688,14 +775,22 @@ impl Tunnel {
             return;
         };
         let (writer, writes) = mpsc::channel();
-        self.shared.inner.lock().unwrap().connections.insert(
-            stream,
-            Connection {
-                writer,
-                finished_in: false,
-                finished_out: false,
-            },
-        );
+        {
+            let mut inner = self.shared.inner.lock().unwrap();
+            if inner.connections.len() >= MAX_CONNECTIONS || inner.connections.contains_key(&stream)
+            {
+                inner.reliable.reset(stream);
+                return;
+            }
+            inner.connections.insert(
+                stream,
+                Connection {
+                    writer,
+                    finished_in: false,
+                    finished_out: false,
+                },
+            );
+        }
         let (service, source) = (SocketAddr::new(*service, port), *source);
         let device = device.clone();
         let tunnel = self.clone();

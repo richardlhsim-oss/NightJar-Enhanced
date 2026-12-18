@@ -9,7 +9,9 @@ use crate::gamepad_constants::button;
 pub use super::combos::{
     apply_emulated_combos_on_down, apply_emulated_combos_on_up, apply_usb_clickpad, held_buttons,
 };
-pub use super::maps::{AxisMap, ButtonMap, is_remappable_source};
+pub use super::maps::{
+    AxisMap, ButtonMap, is_remappable_source, lenient_connect_as, valid_connect_as,
+};
 
 /// Android `KeyEvent` keycodes, flags, and extended `ControllerButtonMap` targets.
 pub mod keycode {

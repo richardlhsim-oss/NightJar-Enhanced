@@ -1,0 +1,5 @@
+• Fixed Local cursor disappearing after typing or keyboard overlays, and restored HEVC low-latency flags (Auto/On/Off).
+• Fixed Shield TV Pro extra display latency, HDR restarts, 5.1 AVR reconnect audio, VPN probes, and Wake-on-LAN off.
+• Added GameSir G8+ USB rumble, Steam haptics routing, and per-game emulated controller selection.
+• Fixed DualSense speaker crackle, 2026 Steam Controller lizard mode, and RTX HDR profile resets.
+• Improved video, FEC, and input latency.

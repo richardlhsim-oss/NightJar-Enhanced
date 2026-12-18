@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Binder;
 import android.os.IBinder;
 import android.preference.PreferenceManager;
@@ -59,6 +60,8 @@ import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -73,6 +76,7 @@ public class ComputerManagerService extends Service {
     private final ComputerManagerBinder binder = new ComputerManagerBinder();
 
     private final Object hostManagerLock = new Object();
+    private final Object internetPlayLock = new Object();
     private volatile IdentityManager idManager;
     private volatile long hostManagerHandle;
     private volatile boolean hostManagerInitStarted;
@@ -83,7 +87,9 @@ public class ComputerManagerService extends Service {
     private ExecutorService internetPlayCalls;
     private ExecutorService networkChanges;
     private ExecutorService vpnStunCalls;
-    private volatile Network vpnNetwork;
+    private volatile boolean vpnActive;
+    // Guarded by hostManagerLock.
+    private final Set<Network> activeVpnNetworks = new HashSet<>();
     private final SharedPreferences.OnSharedPreferenceChangeListener internetPlaySetting =
             (preferences, key) -> {
                 if (PreferenceConfiguration.INTERNET_PLAY_PREF_STRING.equals(key)) {
@@ -94,8 +100,49 @@ public class ComputerManagerService extends Service {
     private volatile boolean pollingActive;
     private volatile boolean destroyed;
     private boolean discoveryServiceBound;
+    private static final class HubSyncClientFactory implements com.limelight.nativeapi.HubSyncController.ClientFactory {
+        private final java.lang.ref.WeakReference<ComputerManagerService> serviceRef;
+        private volatile Context appContext;
+        private volatile String uniqueId;
+        private volatile boolean cleared;
+
+        HubSyncClientFactory(ComputerManagerService service) {
+            this.serviceRef = new java.lang.ref.WeakReference<>(service);
+        }
+
+        void setUniqueId(String uniqueId) {
+            this.uniqueId = uniqueId;
+        }
+
+        void clear() {
+            cleared = true;
+            appContext = null;
+            uniqueId = null;
+            serviceRef.clear();
+        }
+
+        @Override
+        public com.limelight.nativeapi.NativeApiClient create(ComputerDetails d) {
+            if (cleared) return null;
+            Context ctx = appContext;
+            if (ctx == null) {
+                ComputerManagerService service = serviceRef.get();
+                if (service == null) return null;
+                ctx = service.getApplicationContext();
+                if (ctx != null) {
+                    appContext = ctx;
+                } else {
+                    ctx = service;
+                }
+            }
+            return com.limelight.nativeapi.HubSyncController.nativeClientFor(ctx, d, uniqueId);
+        }
+    }
+
+    private final HubSyncClientFactory hubSyncClients = new HubSyncClientFactory(this);
 
     private ConnectivityManager.NetworkCallback networkCallback;
+    private ConnectivityManager.NetworkCallback vpnCallback;
     private volatile DiscoveryService.DiscoveryBinder discoveryBinder;
     private final ServiceConnection discoveryServiceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
@@ -220,6 +267,10 @@ public class ComputerManagerService extends Service {
             }
         }
 
+        public boolean waitForHostManagerReady() {
+            return awaitHostManagerHandle() != 0 && !destroyed;
+        }
+
         public void waitForPollingStopped() {
             long handle = awaitHostManagerHandle();
             if (handle != 0) NightjarHostsJni.hostManagerWaitForPollingStopped(handle);
@@ -276,8 +327,9 @@ public class ComputerManagerService extends Service {
         }
 
         public ComputerDetails getComputer(String uuid) {
+            if (uuid == null) return null;
             long handle = awaitHostManagerHandle();
-            if (handle == 0 || uuid == null) return null;
+            if (handle == 0) return null;
             String raw = NightjarHostsJni.hostManagerGetSnapshot(handle, uuid);
             if (raw == null || raw.isEmpty()) return null;
             try {
@@ -459,10 +511,16 @@ public class ComputerManagerService extends Service {
     }
 
     private void applyInternetPlay(SharedPreferences preferences) {
-        final boolean on = preferences.getBoolean(PreferenceConfiguration.INTERNET_PLAY_PREF_STRING, true);
         try {
-            internetPlayCalls.execute(() -> InternetPlay.setEnabled(on));
+            internetPlayCalls.execute(() -> syncInternetPlay(preferences));
         } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    private void syncInternetPlay(SharedPreferences preferences) {
+        synchronized (internetPlayLock) {
+            boolean on = preferences.getBoolean(PreferenceConfiguration.INTERNET_PLAY_PREF_STRING, true);
+            InternetPlay.setEnabled(on);
         }
     }
 
@@ -497,6 +555,33 @@ public class ComputerManagerService extends Service {
         preferences.registerOnSharedPreferenceChangeListener(internetPlaySetting);
         applyInternetPlay(preferences);
 
+        ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connMgr != null) {
+            synchronized (hostManagerLock) {
+                seedActiveVpnNetworksLocked(connMgr);
+            }
+            vpnCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    onVpnNetworkAvailable(network);
+                }
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
+                    onVpnCapabilitiesChanged(connMgr, network, caps);
+                }
+                @Override public void onLost(Network network) {
+                    onVpnNetworkLost(connMgr, network);
+                }
+            };
+            try {
+                NetworkRequest vpnRequest = new NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build();
+                connMgr.registerNetworkCallback(vpnRequest, vpnCallback);
+            } catch (RuntimeException ignored) {
+                vpnCallback = null;
+            }
+        }
+
         hostManagerInitStarted = true;
         eventThread = new Thread(() -> {
             initializeHostManager();
@@ -504,27 +589,19 @@ public class ComputerManagerService extends Service {
         }, "HostManager-events");
         eventThread.start();
 
-        ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         if (connMgr != null) {
             networkCallback = new ConnectivityManager.NetworkCallback() {
                 @Override public void onAvailable(Network network) {
-                    updateVpnState(connMgr, network, connMgr.getNetworkCapabilities(network));
+                    onDefaultNetworkChanged(connMgr, network, null, true);
                     long handle = hostManagerHandle;
                     long atMs = handle == 0 ? 0L : NightjarHostsJni.hostManagerNowMs(handle);
                     applyNetworkChange(true, atMs);
                 }
                 @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                    updateVpnState(connMgr, network, caps);
+                    onDefaultNetworkChanged(connMgr, network, caps, true);
                 }
                 @Override public void onLost(Network network) {
-                    synchronized (hostManagerLock) {
-                        if (network != null && network.equals(vpnNetwork)) {
-                            vpnNetwork = null;
-                            if (hostManagerHandle != 0) {
-                                NightjarHostsJni.hostManagerSetVpnActive(hostManagerHandle, false);
-                            }
-                        }
-                    }
+                    onDefaultNetworkChanged(connMgr, network, null, false);
                     long handle = hostManagerHandle;
                     long atMs = handle == 0 ? 0L : NightjarHostsJni.hostManagerNowMs(handle);
                     applyNetworkChange(false, atMs);
@@ -545,6 +622,7 @@ public class ComputerManagerService extends Service {
             if (destroyed) return;
             IdentityManager ids = new IdentityManager(this);
             idManager = ids;
+            hubSyncClients.setUniqueId(ids.getUniqueId());
             String certPem = "";
             String keyPem = "";
             LimelightCryptoProvider crypto = PlatformBinding.getCryptoProvider(this);
@@ -556,6 +634,7 @@ public class ComputerManagerService extends Service {
                 }
             }
             if (destroyed) return;
+            syncInternetPlay(PreferenceManager.getDefaultSharedPreferences(this));
             opened = NightjarHostsJni.hostManagerOpen(
                     getFilesDir().getAbsolutePath(), ids.getUniqueId(), certPem, keyPem);
             if (opened != 0) {
@@ -577,7 +656,7 @@ public class ComputerManagerService extends Service {
                 hostManagerHandle = opened;
                 opened = 0;
                 if (hostManagerHandle != 0) {
-                    if (vpnNetwork != null) NightjarHostsJni.hostManagerSetVpnActive(hostManagerHandle, true);
+                    NightjarHostsJni.hostManagerSetVpnActive(hostManagerHandle, vpnActive);
                     if (pollingActive) NightjarHostsJni.hostManagerStartPolling(hostManagerHandle);
                 }
             }
@@ -593,13 +672,126 @@ public class ComputerManagerService extends Service {
         }
     }
 
-    private void updateVpnState(ConnectivityManager connMgr, Network network, NetworkCapabilities caps) {
-        boolean isVpn = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-        synchronized (hostManagerLock) {
-            vpnNetwork = isVpn ? network : null;
-            if (hostManagerHandle != 0) {
-                NightjarHostsJni.hostManagerSetVpnActive(hostManagerHandle, isVpn);
+    private static boolean isVpnNetwork(ConnectivityManager connMgr, Network net) {
+        if (connMgr == null || net == null) return false;
+        NetworkCapabilities caps = connMgr.getNetworkCapabilities(net);
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    private void seedActiveVpnNetworksLocked(ConnectivityManager connMgr) {
+        activeVpnNetworks.clear();
+        if (connMgr != null) {
+            Network active = connMgr.getActiveNetwork();
+            if (isVpnNetwork(connMgr, active)) {
+                activeVpnNetworks.add(active);
             }
+            Network[] all = connMgr.getAllNetworks();
+            if (all != null) {
+                for (Network net : all) {
+                    if (isVpnNetwork(connMgr, net)) {
+                        activeVpnNetworks.add(net);
+                    }
+                }
+            }
+        }
+        vpnActive = !activeVpnNetworks.isEmpty();
+    }
+
+    @VisibleForTesting
+    static boolean hasActiveVpn(ConnectivityManager connMgr, Network excluding) {
+        if (connMgr == null) return false;
+        Network active = connMgr.getActiveNetwork();
+        if (active != null && !active.equals(excluding) && isVpnNetwork(connMgr, active)) {
+            return true;
+        }
+        Network[] all = connMgr.getAllNetworks();
+        if (all != null) {
+            for (Network net : all) {
+                if (net == null || net.equals(excluding)) continue;
+                if (isVpnNetwork(connMgr, net)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    @VisibleForTesting
+    void seedActiveVpnNetworks(ConnectivityManager connMgr) {
+        synchronized (hostManagerLock) {
+            seedActiveVpnNetworksLocked(connMgr);
+        }
+    }
+
+    @VisibleForTesting
+    boolean isVpnActive() {
+        return vpnActive;
+    }
+
+    @VisibleForTesting
+    void onVpnNetworkAvailable(Network network) {
+        synchronized (hostManagerLock) {
+            if (network != null) {
+                activeVpnNetworks.add(network);
+            }
+            applyVpnStateLocked(true);
+        }
+    }
+
+    private void onVpnCapabilitiesChanged(ConnectivityManager connMgr, Network network, NetworkCapabilities caps) {
+        synchronized (hostManagerLock) {
+            if (network != null && caps != null) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    activeVpnNetworks.add(network);
+                } else {
+                    activeVpnNetworks.remove(network);
+                }
+                applyVpnStateLocked(!activeVpnNetworks.isEmpty());
+            } else {
+                seedActiveVpnNetworksLocked(connMgr);
+                applyVpnStateLocked(vpnActive);
+            }
+        }
+    }
+
+    @VisibleForTesting
+    void onVpnNetworkLost(ConnectivityManager connMgr, Network network) {
+        synchronized (hostManagerLock) {
+            if (network != null) {
+                activeVpnNetworks.remove(network);
+            }
+            applyVpnStateLocked(!activeVpnNetworks.isEmpty() || hasActiveVpn(connMgr, network));
+        }
+    }
+
+    private void onDefaultNetworkChanged(ConnectivityManager connMgr, Network network,
+                                         NetworkCapabilities caps, boolean available) {
+        synchronized (hostManagerLock) {
+            if (vpnCallback == null) {
+                applyVpnStateLocked(hasActiveVpn(connMgr, available ? null : network));
+                return;
+            }
+            if (network != null) {
+                if (!available) {
+                    activeVpnNetworks.remove(network);
+                } else if (caps != null) {
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        activeVpnNetworks.add(network);
+                    } else {
+                        activeVpnNetworks.remove(network);
+                    }
+                } else if (isVpnNetwork(connMgr, network)) {
+                    activeVpnNetworks.add(network);
+                }
+            }
+            applyVpnStateLocked(!activeVpnNetworks.isEmpty() || hasActiveVpn(connMgr, available ? null : network));
+        }
+    }
+
+    private void applyVpnStateLocked(boolean isVpn) {
+        vpnActive = isVpn;
+        if (hostManagerHandle != 0) {
+            NightjarHostsJni.hostManagerSetVpnActive(hostManagerHandle, isVpn);
         }
     }
 
@@ -618,9 +810,11 @@ public class ComputerManagerService extends Service {
                 if (snap.optBoolean("needs_vpn_stun", false) && details.uuid != null) {
                     scheduleVpnStun(details.uuid, details.externalPort);
                 }
-                if (details.state == ComputerDetails.State.ONLINE) wakeTargets.polled(details);
+                // Offline invalidates a pending read and lets the next wake refresh immediately.
+                wakeTargets.polled(details);
                 final Context appCtx = getApplicationContext();
-                com.limelight.nativeapi.HubSyncController.onPumpSnapshot(this, details, d -> com.limelight.nativeapi.HubSyncController.nativeClientFor(appCtx, d));
+                com.limelight.nativeapi.HubSyncController.onPumpSnapshot(
+                        appCtx == null ? this : appCtx, details, hubSyncClients);
                 ComputerManagerListener currentListener = listener;
                 if (currentListener != null && !destroyed) currentListener.notifyComputerUpdated(details);
             } catch (Json.SyntaxException ignored) {
@@ -682,6 +876,8 @@ public class ComputerManagerService extends Service {
 
     @Override
     public void onDestroy() {
+        hubSyncClients.clear();
+        com.limelight.nativeapi.HubSyncController.clearPendingClients(hubSyncClients);
         synchronized (discoveryServiceConnection) {
             destroyed = true;
             discoveryServiceConnection.notifyAll();
@@ -691,6 +887,12 @@ public class ComputerManagerService extends Service {
         if (connMgr != null && networkCallback != null) {
             try {
                 connMgr.unregisterNetworkCallback(networkCallback);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (connMgr != null && vpnCallback != null) {
+            try {
+                connMgr.unregisterNetworkCallback(vpnCallback);
             } catch (IllegalArgumentException ignored) {
             }
         }
@@ -709,13 +911,42 @@ public class ComputerManagerService extends Service {
         synchronized (hostManagerLock) {
             handle = hostManagerHandle;
             hostManagerHandle = 0;
+            activeVpnNetworks.clear();
             hostManagerLock.notifyAll();
         }
-        if (handle != 0) NightjarHostsJni.hostManagerDestroy(handle);
+        if (handle != 0) {
+            NightjarHostsJni.hostManagerStopPolling(handle);
+        }
         Thread events = eventThread;
         eventThread = null;
         if (events != null) {
             events.interrupt();
+        }
+        if (handle != 0) {
+            Thread destroyThread = new Thread(() -> {
+                if (events != null && events != Thread.currentThread()) {
+                    try {
+                        events.join(500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                awaitTermination(networkChanges, 200);
+                awaitTermination(internetPlayCalls, 200);
+                awaitTermination(wakeRequests, 200);
+                NightjarHostsJni.hostManagerDestroy(handle);
+            }, "host-manager-destroy");
+            destroyThread.setDaemon(true);
+            destroyThread.start();
+        }
+    }
+
+    private static void awaitTermination(ExecutorService executor, long timeoutMs) {
+        if (executor == null) return;
+        try {
+            executor.awaitTermination(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -757,8 +988,7 @@ public class ComputerManagerService extends Service {
         String certB64 = optNull(snap, "server_cert_b64");
         if (certB64 != null) target.serverCert = decodeCert(certB64);
         if (si != null) {
-            int port = target.activeAddress != null ? target.activeAddress.port : NvHTTP.DEFAULT_HTTP_PORT;
-            NvHTTP.applyServerInfoSnapshot(target, si, port);
+            NvHTTP.applyServerInfoSnapshot(target, si);
         } else {
             String capsRaw = optNull(snap, "capabilities_json");
             if (capsRaw != null && !capsRaw.isEmpty()) {

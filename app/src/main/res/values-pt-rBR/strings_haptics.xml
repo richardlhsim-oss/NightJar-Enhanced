@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_audio_haptics">Áudio para háptica</string>
+    <string name="summary_checkbox_audio_haptics">Converte o áudio do stream em vibração em tempo real neste dispositivo ou em controles conectados. Funciona com qualquer host; a vibração real do jogo sempre tem prioridade.</string>
+    <string name="title_list_audio_haptics_scene">Cena de áudio para háptica</string>
+    <string name="summary_list_audio_haptics_scene">Jogo destaca graves contínuos e impactos, Música realça batidas rítmicas e Detecção automática alterna suavemente entre ambos.</string>
+    <string name="audio_haptics_scene_auto">Automático</string>
+    <string name="audio_haptics_scene_game">Jogo</string>
+    <string name="audio_haptics_scene_music">Música</string>
+    <string name="title_list_audio_haptics_target">Saída de áudio para háptica</string>
+    <string name="summary_list_audio_haptics_target">Escolha se a vibração vai para este dispositivo, controles conectados ou ambos simultaneamente.</string>
+    <string name="audio_haptics_target_device">Motor do dispositivo</string>
+    <string name="audio_haptics_target_controller">Controle</string>
+    <string name="audio_haptics_target_both">Ambos</string>
+    <string name="title_seekbar_audio_haptics_intensity">Intensidade de áudio para háptica</string>
+    <string name="summary_seekbar_audio_haptics_intensity" formatted="false">Ajusta a força da vibração de 10% a 200%.</string>
+    <string name="title_seekbar_audio_haptics_noise_gate">Corte de ruído de áudio para háptica</string>
+    <string name="summary_seekbar_audio_haptics_noise_gate">Ignora sons baixos de fundo abaixo desse limite para manter diálogos e ambiente calmos.</string>
+    <string name="stream_audio_haptics_menu">Áudio para háptica</string>
+    <string name="audio_haptics_sheet_toggle">Ativar áudio para háptica</string>
+    <string name="audio_haptics_sheet_scene">Modo de cena</string>
+    <string name="audio_haptics_sheet_detected">Detecção automática ajustada para %1$s</string>
+    <string name="audio_haptics_sheet_target">Destino de saída</string>
+    <string name="audio_haptics_sheet_tuning">Intensidade e limite</string>
+    <string name="audio_haptics_sheet_intensity">Intensidade</string>
+    <string name="audio_haptics_sheet_noise_gate">Corte de ruído</string>
+    <string name="audio_haptics_sheet_priority_note">A vibração real do jogo e a háptica de onda por hardware sempre têm prioridade sobre áudio para háptica.</string>
+    <string name="title_waveform_rumble_fallback">Conversão de onda para vibração</string>
+    <string name="summary_waveform_rumble_fallback">Converte a háptica de onda DualSense em vibração padrão suave em controles sem suporte por hardware.</string>
+    <string name="stream_waveform_haptics_menu">Háptica de onda</string>
+    <string name="waveform_haptics_sheet_routes">Controles USB com háptica de onda</string>
+    <string name="waveform_haptics_sheet_none">Nenhum controle USB DualSense ou Razer Kishi Sensa HD detectado. Conecte por USB para usar háptica de onda por hardware.</string>
+    <string name="waveform_haptics_status_ready">Pronto</string>
+    <string name="waveform_haptics_status_active">Reproduzindo onda</string>
+    <string name="waveform_haptics_status_initializing">Inicializando</string>
+    <string name="waveform_haptics_status_permission">Permissão USB necessária</string>
+    <string name="waveform_haptics_status_association">Aguardando slot de controle</string>
+    <string name="waveform_haptics_status_busy">Em uso pelo encaminhamento USB</string>
+    <string name="waveform_haptics_status_unsupported">Layout USB ou versão do Android sem suporte</string>
+    <string name="waveform_haptics_status_failed">Não foi possível abrir a interface háptica USB</string>
+    <string name="waveform_haptics_player_slot">Jogador %1$d</string>
+    <string name="waveform_haptics_grant_permission">Permitir acesso USB</string>
+    <string name="waveform_haptics_test_pulse">Pulso de teste (E → D)</string>
+    <string name="waveform_haptics_stop_test">Parar pulso de teste</string>
+    <string name="waveform_haptics_fallback_section">Fallback de vibração padrão</string>
+    <string name="waveform_haptics_fallback_note">Converte pacotes de onda DualSense em vibração suave de dois motores em controles sem suporte por hardware. Reconecte se a háptica de onda não foi negociada ao iniciar o stream.</string>
+</resources>

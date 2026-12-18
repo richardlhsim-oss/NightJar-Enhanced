@@ -61,7 +61,7 @@ macro_rules! settings_fields {
             }
         }
 
-        pub(super) fn field_differs(a: &Settings, b: &Settings, key: &str) -> Option<bool> {
+        pub fn field_differs(a: &Settings, b: &Settings, key: &str) -> Option<bool> {
             match key {
                 $(stringify!($field) => Some(a.$field != b.$field),)*
                 $(stringify!($bool_field) => Some(a.$bool_field != b.$bool_field),)*
@@ -74,6 +74,48 @@ macro_rules! settings_fields {
             }
         }
 
+        fn hash_key(
+            settings: &Settings,
+            key: &str,
+            seed: u64,
+            h: &mut std::collections::hash_map::DefaultHasher,
+        ) {
+            use std::hash::Hash;
+            key.hash(h);
+            match key {
+                "stream_menu_buttons" => {
+                    hash_stream_menu_buttons(&settings.stream_menu_buttons, seed, h);
+                }
+                "packet_size" => settings.packet_size.hash(h),
+                $(stringify!($field) => hash_serialized(&settings.$field, h),)*
+                $(stringify!($bool_field) => settings.$bool_field.hash(h),)*
+                "virtual_display_scale" => settings.virtual_display_scale.hash(h),
+                "virtual_display_dpi" => settings.virtual_display_dpi.hash(h),
+                $($retired_key => hash_serialized(&settings.$retired_field, h),)*
+                _ => {}
+            }
+        }
+
+        fn hash_all(
+            settings: &Settings,
+            seed: u64,
+            h: &mut std::collections::hash_map::DefaultHasher,
+        ) {
+            use std::hash::Hash;
+            seed.hash(h);
+            settings.packet_size.hash(h);
+            $(
+                if stringify!($field) == "stream_menu_buttons" {
+                    hash_stream_menu_buttons(&settings.stream_menu_buttons, seed, h);
+                } else {
+                    hash_serialized(&settings.$field, h);
+                }
+            )*
+            $(settings.$bool_field.hash(h);)*
+            settings.virtual_display_scale.hash(h);
+            settings.virtual_display_dpi.hash(h);
+        }
+
         impl Settings {
             /// Reads a boolean setting by its JSON key without allocating or serializing the struct.
             pub fn bool_field(&self, key: &str) -> Option<bool> {
@@ -82,8 +124,77 @@ macro_rules! settings_fields {
                     _ => None,
                 }
             }
+
+            /// Zero-allocation 128-bit digest of every field in [`Settings`] for UI dirty checks.
+            pub fn digest(&self) -> (u64, u64) {
+                use std::hash::Hasher;
+                const SEED_A: u64 = 0x9e37_79b9_7f4a_7c15;
+                const SEED_B: u64 = 0xbf58_476d_1ce4_e5b9;
+                let mut a = std::collections::hash_map::DefaultHasher::new();
+                let mut b = std::collections::hash_map::DefaultHasher::new();
+                hash_all(self, SEED_A, &mut a);
+                hash_all(self, SEED_B, &mut b);
+                (a.finish(), b.finish())
+            }
+
+            /// Zero-allocation 128-bit digest of the named `keys` in [`Settings`] for row diff checks.
+            pub fn keys_digest(&self, keys: &[&str]) -> (u64, u64) {
+                use std::hash::{Hash, Hasher};
+                const SEED_A: u64 = 0x9e37_79b9_7f4a_7c15;
+                const SEED_B: u64 = 0xbf58_476d_1ce4_e5b9;
+                let mut a = std::collections::hash_map::DefaultHasher::new();
+                let mut b = std::collections::hash_map::DefaultHasher::new();
+                SEED_A.hash(&mut a);
+                SEED_B.hash(&mut b);
+                for key in keys {
+                    hash_key(self, key, SEED_A, &mut a);
+                    hash_key(self, key, SEED_B, &mut b);
+                }
+                (a.finish(), b.finish())
+            }
         }
     };
+}
+
+struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
+
+impl std::io::Write for HashWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use std::hash::Hasher;
+        self.0.write(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn hash_serialized<T: serde::Serialize>(
+    value: &T,
+    h: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::Hasher;
+    let _ = serde_json::to_writer(HashWriter(h), value);
+    h.write_u8(0xff);
+}
+
+fn hash_stream_menu_buttons(
+    buttons: &nightjar_policy::stream_menu::Buttons,
+    seed: u64,
+    h: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::{Hash, Hasher};
+    buttons.len().hash(h);
+    let mut acc = 0u64;
+    for (k, v) in buttons {
+        let mut entry = std::collections::hash_map::DefaultHasher::new();
+        seed.hash(&mut entry);
+        k.cap().hash(&mut entry);
+        v.hash(&mut entry);
+        acc = acc.wrapping_add(entry.finish());
+    }
+    acc.hash(h);
 }
 
 settings_fields!(
@@ -108,6 +219,7 @@ settings_fields!(
     plain overlay_opacity,
     plain mouse_mode,
     plain mouse_speed,
+    plain emulated_controller,
     plain guide_hold_ms,
     plain gamepad_quit_combo,
     plain gamepad_menu_combo,
@@ -128,6 +240,7 @@ settings_fields!(
     plain mic_input_device,
     plain network_grace_ms,
     plain usb_auto,
+    plain usb_ignored,
     plain second_screen_width,
     plain second_screen_height,
     plain host_display,
@@ -152,24 +265,42 @@ settings_fields!(
     plain theme,
     plain reduce_motion,
     plain language,
+    plain touch_mode,
+    plain three_finger_tap,
+    plain four_finger_tap,
+    plain osc_opacity,
+    plain osc_scale,
+    plain osc_stick_mode,
+    plain stream_orientation,
+    plain picture_position_x,
+    plain picture_position_y,
+    plain audio_haptics_scene,
+    plain audio_haptics_target,
+    plain audio_haptics_intensity,
+    plain mobile_bitrate_kbps,
     ;
     bool hdr,
     bool hdr_desktop_brightness,
     bool prefer_yuv444,
     bool sdr_10bit,
+    bool native_decoders,
     bool play_audio_on_host,
     bool mute_audio,
+    bool mute_on_focus_loss,
     bool audio_passthrough,
     bool windowed_launcher,
     bool align_video_top,
     bool vrr,
+    bool vrr_tear_free,
     bool vsync,
     bool fractional_vsync,
+    bool phase_lock,
     bool overlay,
     bool compact_overlay_device_info,
     bool mouse_nav_buttons,
     bool native_touchpad,
     bool right_alt_as_meta,
+    bool swap_macos_modifiers,
     bool capture_system_keys,
     bool system_keys_fullscreen_only,
     bool controllers,
@@ -192,7 +323,9 @@ settings_fields!(
     bool client_roaming,
     bool roaming_metered,
     bool jumbo_frames,
+    bool wifi_keepawake,
     bool internet_play,
+    bool wake_on_lan,
     bool usb_forwarding,
     bool clipboard_sync,
     bool keyboard_follows_text_fields,
@@ -207,9 +340,29 @@ settings_fields!(
     bool settings_more_open,
     bool setup_card_seen,
     bool high_contrast,
+    bool home_artwork,
+    bool duo_rail_right,
     bool show_debug_settings,
     bool check_updates,
     bool wake_relay,
+    bool steamos_dock_vrr_recovery,
+    bool minimize_to_tray,
+    bool pointer_region_lock,
+    bool disable_ui_gamepad,
+    bool floating_stream_button,
+    bool pinch_to_zoom,
+    bool show_onscreen_controls,
+    bool osc_auto_hide,
+    bool osc_only_l3_r3,
+    bool osc_haptics,
+    bool safe_area_fit,
+    bool flip_screen,
+    bool device_haptics_fallback,
+    bool audio_haptics,
+    bool hdr_max_brightness,
+    bool gamepad_motion_fallback,
+    bool mic_allow_bluetooth,
+    bool ui_sounds,
     ;
 );
 
@@ -250,5 +403,35 @@ mod tests {
         flipped.wake_relay = !flipped.wake_relay;
         assert_eq!(flipped.bool_field("hdr"), Some(flipped.hdr));
         assert_eq!(flipped.bool_field("wake_relay"), Some(flipped.wake_relay));
+    }
+
+    #[test]
+    fn settings_digest_and_keys_digest_detect_field_changes() {
+        let base = Settings::default();
+        assert_eq!(base.digest(), Settings::default().digest());
+        assert_eq!(
+            base.keys_digest(&["fps", "hdr"]),
+            base.keys_digest(&["fps", "hdr"])
+        );
+
+        let mut modified = base.clone();
+        modified.fps = 120;
+        assert_ne!(modified.digest(), base.digest());
+        assert_ne!(modified.keys_digest(&["fps"]), base.keys_digest(&["fps"]));
+        assert_eq!(modified.keys_digest(&["hdr"]), base.keys_digest(&["hdr"]));
+
+        let mut menu_changed = base.clone();
+        menu_changed
+            .stream_menu_buttons
+            .insert(nightjar_policy::stream_menu::Hotkey::Y, "overlay".into());
+        assert_ne!(menu_changed.digest(), base.digest());
+        assert_ne!(
+            menu_changed.keys_digest(&["stream_menu_buttons"]),
+            base.keys_digest(&["stream_menu_buttons"])
+        );
+
+        let mut packet_changed = base.clone();
+        packet_changed.packet_size = 1392;
+        assert_ne!(packet_changed.digest(), base.digest());
     }
 }

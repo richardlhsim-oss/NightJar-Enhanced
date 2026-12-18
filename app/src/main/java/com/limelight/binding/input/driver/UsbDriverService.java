@@ -22,6 +22,7 @@ import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.usb.UsbForwarding;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.ui.StreamMessages;
 
 import java.io.File;
 import java.util.Collections;
@@ -32,6 +33,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+/**
+ * Bound Android {@link Service} discovering, requesting USB permission for, and managing userspace
+ * USB controller drivers and forwarding holds.
+ */
 public class UsbDriverService extends Service implements UsbDriverListener {
 
     private static final String ACTION_USB_PERMISSION =
@@ -50,6 +55,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     private final Set<Integer> claimedControllerIds = ConcurrentHashMap.newKeySet();
     private final ReentrantReadWriteLock reportLock = new ReentrantReadWriteLock();
     private final Set<String> forwardedDevices = Collections.synchronizedSet(new HashSet<>());
+    private final Set<String> waveformPermittedDevices = Collections.synchronizedSet(new HashSet<>());
 
     private volatile UsbDriverListener listener;
     private UsbDriverStateListener stateListener;
@@ -223,7 +229,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                 }, 1000);
             }
             else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
-                forwardedDevices.remove(deviceKey(device));
+                String key = deviceKey(device);
+                forwardedDevices.remove(key);
+                waveformPermittedDevices.remove(key);
                 if (pendingPermissions.remove(device.getDeviceId()) && stateListener != null) {
                     stateListener.onUsbPermissionPromptCompleted();
                 }
@@ -252,14 +260,32 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                 }
                 else if (DualSenseController.canClaimDevice(device)) {
                     LimeLog.info("USB permission denied");
-                    Toast.makeText(context, R.string.usb_dualsense_denied, Toast.LENGTH_LONG).show();
+                    showDenied(R.string.usb_dualsense_denied);
                 }
                 else if (SwitchProController.canClaimDevice(device)) {
                     LimeLog.info("USB permission denied");
-                    Toast.makeText(context, R.string.usb_switch_pro_denied, Toast.LENGTH_LONG).show();
+                    showDenied(R.string.usb_switch_pro_denied);
                 }
             }
         }
+    }
+
+    private void showDenied(int resId) {
+        showDenied(getString(resId));
+    }
+
+    /** A permission refusal: the stream's messages when a stream is up (warnings off keeps it on
+     * the status line), else a plain toast, as this service also runs outside one. */
+    private void showDenied(String text) {
+        handler.post(() -> {
+            StreamMessages messages = StreamMessages.activeFor(this);
+            if (messages != null) {
+                if (prefConfig != null && prefConfig.disableWarnings) messages.note(text);
+                else messages.alert(text, Toast.LENGTH_LONG);
+            } else {
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     public class UsbDriverBinder extends Binder {
@@ -330,6 +356,54 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         }
     }
 
+    /**
+     * Triggers any active in-process {@link UsbDriverService} to bind/open a newly permitted
+     * DualSense controller with waveform haptics enabled (e.g. after the user granted USB
+     * permission from the Waveform Haptics sheet).
+     */
+    public static boolean claimDualSenseForWaveform(UsbDevice device) {
+        if (device == null || !DualSenseController.canClaimDevice(device)) {
+            return false;
+        }
+        boolean dispatched = false;
+        for (UsbDriverService service : activeServices) {
+            dispatched |= service.claimPermittedDualSenseForWaveform(device);
+        }
+        return dispatched;
+    }
+
+    boolean claimPermittedDualSenseForWaveform(UsbDevice device) {
+        if (!started || device == null || !DualSenseController.canClaimDevice(device)) {
+            return false;
+        }
+        String key = deviceKey(device);
+        waveformPermittedDevices.add(key);
+        handler.post(() -> {
+            if (!started || usbManager == null || !usbManager.hasPermission(device)) {
+                return;
+            }
+            if (forwardedDevices.contains(key) || UsbForwarding.isForwardingDevice(device)) {
+                return;
+            }
+            for (AbstractController controller : controllers) {
+                if (isControllerForDevice(controller, device)) {
+                    if (controller instanceof DualSenseController
+                            && !((DualSenseController) controller).isWaveformReady()) {
+                        unclaimController(controller);
+                        controller.stop();
+                        new Thread(() -> {
+                            AbstractController.awaitUsbWorker(device.getDeviceName(), 2000L);
+                            handler.post(() -> handleUsbDeviceState(device));
+                        }, "DualSenseWaveformReopen").start();
+                    }
+                    return;
+                }
+            }
+            handleUsbDeviceState(device);
+        });
+        return true;
+    }
+
     private static String deviceKey(UsbDevice device) {
         if (device == null) return "";
         String name = device.getDeviceName();
@@ -373,6 +447,8 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     private static boolean isControllerForDevice(AbstractController controller, UsbDevice device) {
         return (controller instanceof SteamController2026Driver &&
                 ((SteamController2026Driver)controller).getUsbDeviceId() == device.getDeviceId()) ||
+                (controller instanceof GameSirHidController &&
+                ((GameSirHidController)controller).getUsbDeviceId() == device.getDeviceId()) ||
                 (controller instanceof DualSenseController &&
                 ((DualSenseController)controller).getUsbDeviceId() == device.getDeviceId()) ||
                 (controller instanceof SwitchProController &&
@@ -395,7 +471,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         }
 
         // Are we able to operate it?
-        if (shouldClaimDevice(this, device, prefConfig)) {
+        boolean waveformOverride = DualSenseController.canClaimDevice(device)
+                && waveformPermittedDevices.contains(deviceKey(device));
+        if (shouldClaimDevice(this, device, prefConfig) || waveformOverride) {
             // Do we have permission yet?
             if (!usbManager.hasPermission(device)) {
                 // Let's ask for permission
@@ -427,7 +505,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                             device.getDeviceId(), i, intentFlags));
                 } catch (SecurityException e) {
                     pendingPermissions.remove(device.getDeviceId());
-                    Toast.makeText(this, this.getText(R.string.error_usb_prohibited), Toast.LENGTH_LONG).show();
+                    showDenied(this.getText(R.string.error_usb_prohibited).toString());
                     if (stateListener != null) {
                         stateListener.onUsbPermissionPromptCompleted();
                     }
@@ -456,9 +534,14 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             if (SteamController2026Driver.canClaimDevice(device)) {
                 controller = new SteamController2026Driver(device, connection, nextDeviceId++, this);
             }
+            else if (GameSirHidController.canClaimDevice(device)) {
+                controller = new GameSirHidController(device, connection, nextDeviceId++, this);
+            }
             else if (DualSenseController.canClaimDevice(device)) {
+                boolean enableWaveform = waveformOverride
+                        || PreferenceConfiguration.readPreferences(this).usbDualSenseHaptics;
                 controller = new DualSenseController(device, connection, nextDeviceId++, this,
-                        PreferenceConfiguration.readPreferences(this).usbDualSenseHaptics ? usbManager : null);
+                        enableWaveform ? usbManager : null);
             }
             else if (SwitchProController.canClaimDevice(device)) {
                 controller = new SwitchProController(device, connection, nextDeviceId++, this);
@@ -572,6 +655,10 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         if (SteamController2026Driver.canClaimDevice(device)) {
             return true;
         }
+        // GameSir G7 Pro 8K yellow HID mode (3537:10b8) is opt-in only.
+        if (GameSirHidController.canClaimDevice(device)) {
+            return config.usbDriver && config.bindAllUsb;
+        }
         // Android's InputDevice API cannot apply DualSense adaptive trigger effects.
         if (DualSenseController.canClaimDevice(device)) {
             return config.usbDualSense;
@@ -618,6 +705,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     private void stop() {
         activeServices.remove(this);
         forwardedDevices.clear();
+        waveformPermittedDevices.clear();
         reportLock.writeLock().lock();
         try {
             if (!started) {

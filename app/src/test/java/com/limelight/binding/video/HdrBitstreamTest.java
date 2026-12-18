@@ -310,4 +310,126 @@ public class HdrBitstreamTest {
         assertEquals(8 * 3 - 1, tail.length());
         assertTrue(tail.endsWith(" 80"));
     }
+
+    /** An AV1 OBU with a single-byte leb128 size field and no extension header. */
+    private static byte[] av1Obu(int type, byte[] payload) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write((type << 3) | 0x02);
+        int size = payload.length;
+        while (size >= 0x80) {
+            out.write((size & 0x7F) | 0x80);
+            size >>>= 7;
+        }
+        out.write(size);
+        out.write(payload, 0, payload.length);
+        return out.toByteArray();
+    }
+
+    /** An AV1 ITU-T T.35 metadata OBU matching rust/core/media-policy/src/hdr_dynamic.rs av1_t35_obu. */
+    private static byte[] av1T35Obu(byte[] t35Prefix, int extraBytes) {
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        payload.write(4); // METADATA_TYPE_ITUT_T35
+        payload.write(t35Prefix, 0, t35Prefix.length);
+        for (int i = 0; i < extraBytes; i++) payload.write(0x11 + (i % 13));
+        payload.write(0x80); // trailing_bits
+        return av1Obu(5, payload.toByteArray());
+    }
+
+    private static final byte[] AV1_TD_SIZED = {0x12, 0x00};
+    private static final byte[] AV1_TD_UNSIZED = {0x10};
+    private static final byte[] AV1_TD_EXT_SIZED = {0x16, 0x00, 0x00};
+    private static final byte[] AV1_TD_EXT_UNSIZED = {0x14, 0x00};
+    private static final byte[] AV1_SEQ = av1Obu(1, new byte[] {0x00, 0x00, 0x00, 0x00});
+    private static final byte[] AV1_FRAME = av1Obu(6, new byte[] {0x10, 0x20, 0x30, 0x40});
+    private static final byte[] AV1_DV_RPU = av1T35Obu(new byte[] {(byte) 0xB5, 0x00, 0x3B, 0x00, 0x00, 0x08, 0x00}, 12);
+    private static final byte[] AV1_HDR10_PLUS = av1T35Obu(new byte[] {(byte) 0xB5, 0x00, 0x3C, 0x00, 0x01}, 8);
+
+    @Test
+    public void av1TemporalDelimiterEndStripsLeadingTdWithAndWithoutSizeField() {
+        byte[][] cases = {
+                concat(AV1_TD_SIZED, AV1_SEQ, AV1_FRAME),
+                concat(AV1_TD_UNSIZED, AV1_SEQ, AV1_FRAME),
+                concat(AV1_TD_EXT_SIZED, AV1_SEQ, AV1_FRAME),
+                concat(AV1_TD_EXT_UNSIZED, AV1_SEQ, AV1_FRAME),
+                concat(new byte[] {0x12, (byte) 0x80, 0x00}, AV1_SEQ),
+                concat(AV1_TD_SIZED, AV1_TD_UNSIZED, AV1_SEQ),
+                concat(AV1_SEQ, AV1_FRAME),
+                new byte[] {0x12},
+                new byte[] {0x14},
+                new byte[] {0x12, 0x01, 0x55},
+                new byte[] {(byte) 0x92, 0x00, 0x0A, 0x00},
+                new byte[0],
+        };
+        int[] expectedOffsets = {2, 1, 3, 2, 3, 3, 0, 0, 0, 0, 0, 0};
+        for (int i = 0; i < cases.length; i++) {
+            byte[] frame = cases[i];
+            assertEquals("case " + i + " (byte[])", expectedOffsets[i],
+                    HdrBitstream.av1TemporalDelimiterEnd(frame, frame.length));
+            java.nio.ByteBuffer direct = direct(frame, 16);
+            int pos = direct.position();
+            int limit = direct.limit();
+            assertEquals("case " + i + " (ByteBuffer)", expectedOffsets[i],
+                    HdrBitstream.av1TemporalDelimiterEnd(direct, frame.length));
+            assertEquals(pos, direct.position());
+            assertEquals(limit, direct.limit());
+        }
+
+        // Clamps oversized length and ignores <= 0 or null without throwing.
+        byte[] tdOnly = AV1_TD_SIZED;
+        assertEquals(2, HdrBitstream.av1TemporalDelimiterEnd(tdOnly, 100));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd(tdOnly, 0));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd(tdOnly, -5));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd((byte[]) null, 2));
+        java.nio.ByteBuffer directTd = direct(tdOnly, 0);
+        assertEquals(2, HdrBitstream.av1TemporalDelimiterEnd(directTd, 100));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd(directTd, 0));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd(directTd, -5));
+        assertEquals(0, HdrBitstream.av1TemporalDelimiterEnd((java.nio.ByteBuffer) null, 2));
+    }
+
+    @Test
+    public void inspectAv1SummarizesLeadingObusAndDetectsDolbyVisionRpu() {
+        byte[] dvKeyframe = concat(AV1_TD_SIZED, AV1_SEQ, AV1_HDR10_PLUS, AV1_DV_RPU, AV1_FRAME);
+        HdrBitstream.Av1ObuSummary arraySummary = HdrBitstream.inspectAv1(dvKeyframe, dvKeyframe.length);
+        assertEquals("TD,SEQ,META(HDR10+),META(DV),FRAME", arraySummary.obuTypes);
+        assertTrue(arraySummary.hasDolbyVisionRpu);
+        assertEquals(2, arraySummary.leadingTdBytes);
+
+        java.nio.ByteBuffer direct = direct(dvKeyframe, 16);
+        int pos = direct.position();
+        int limit = direct.limit();
+        HdrBitstream.Av1ObuSummary directSummary = HdrBitstream.inspectAv1(direct, dvKeyframe.length);
+        assertEquals(arraySummary.obuTypes, directSummary.obuTypes);
+        assertEquals(arraySummary.hasDolbyVisionRpu, directSummary.hasDolbyVisionRpu);
+        assertEquals(arraySummary.leadingTdBytes, directSummary.leadingTdBytes);
+        assertEquals(pos, direct.position());
+        assertEquals(limit, direct.limit());
+
+        // Unsized TD (0x10) + unsized trailing FRAME OBU (0x30) still finds the DV RPU OBU.
+        byte[] unsizedTdAndFrame = concat(AV1_TD_UNSIZED, AV1_SEQ, AV1_DV_RPU, new byte[] {0x30, 0x01, 0x02});
+        HdrBitstream.Av1ObuSummary unsized = HdrBitstream.inspectAv1(unsizedTdAndFrame, unsizedTdAndFrame.length);
+        assertEquals("TD,SEQ,META(DV),FRAME", unsized.obuTypes);
+        assertTrue(unsized.hasDolbyVisionRpu);
+        assertEquals(1, unsized.leadingTdBytes);
+
+        // HDR10+ only (0xB5 0x00 0x3C, not 0xB5 0x00 0x3B) is NOT a Dolby Vision RPU.
+        byte[] hdr10Only = concat(AV1_TD_SIZED, AV1_SEQ, AV1_HDR10_PLUS, AV1_FRAME);
+        HdrBitstream.Av1ObuSummary noDv = HdrBitstream.inspectAv1(hdr10Only, hdr10Only.length);
+        assertEquals("TD,SEQ,META(HDR10+),FRAME", noDv.obuTypes);
+        assertFalse(noDv.hasDolbyVisionRpu);
+        assertEquals(2, noDv.leadingTdBytes);
+
+        // Trailing DV RPU OBU after FRAME is still detected.
+        byte[] trailingRpu = concat(AV1_SEQ, AV1_FRAME, AV1_DV_RPU);
+        HdrBitstream.Av1ObuSummary trailing = HdrBitstream.inspectAv1(trailingRpu, trailingRpu.length);
+        assertEquals("SEQ,FRAME,META(DV)", trailing.obuTypes);
+        assertTrue(trailing.hasDolbyVisionRpu);
+        assertEquals(0, trailing.leadingTdBytes);
+
+        // Empty buffer reports "none" and no RPU.
+        HdrBitstream.Av1ObuSummary empty = HdrBitstream.inspectAv1(new byte[0], 0);
+        assertEquals("none", empty.obuTypes);
+        assertFalse(empty.hasDolbyVisionRpu);
+        assertEquals(0, empty.leadingTdBytes);
+    }
 }

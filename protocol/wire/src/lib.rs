@@ -1,4 +1,5 @@
 //! Shared std wire codecs, packet framing, and crypto primitives for Rubylight and Nightjar.
+pub mod aead_media;
 pub mod controller_audio;
 pub mod crypto;
 pub mod fec_status;
@@ -9,3 +10,4 @@ mod input_shared_magic_tests;
 pub mod mic;
 pub mod packet;
 pub mod rtsp;
+pub mod spake2;

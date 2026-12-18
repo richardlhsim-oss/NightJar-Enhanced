@@ -118,6 +118,7 @@ public final class TileGrid extends ViewGroup {
         private android.content.res.ColorStateList topStartTint;
         private int topStartSize, topStartPad, sidePadPx, iconGapPx, chevronSizePx;
         private boolean horizontalPill;
+        private int quietColor;
 
         public Tile(Context context) {
             this(context, com.google.android.material.R.attr.materialButtonOutlinedStyle);
@@ -129,6 +130,23 @@ public final class TileGrid extends ViewGroup {
             dp = res.getDisplayMetrics().density;
             capText = res.getDimension(R.dimen.stream_tile_cap_text);
             cornerInset = res.getDimension(R.dimen.stream_tile_corner_inset);
+            resolveThemeColors();
+        }
+
+        private void resolveThemeColors() {
+            quietColor = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, 0);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            resolveThemeColors();
+        }
+
+        @Override
+        protected void onConfigurationChanged(android.content.res.Configuration newConfig) {
+            super.onConfigurationChanged(newConfig);
+            resolveThemeColors();
         }
 
         /** The controller button's cap, {@code "Y"}, or null. */
@@ -362,7 +380,7 @@ public final class TileGrid extends ViewGroup {
                 topStartIcon.setBounds(ix, iy, ix + topStartSize, iy + topStartSize);
                 topStartIcon.draw(canvas);
             }
-            int quiet = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant);
+            int quiet = quietColor;
             if (hotkey != null && capShown) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setTextSize(capText);
@@ -384,6 +402,24 @@ public final class TileGrid extends ViewGroup {
                 Paint.FontMetrics metrics = paint.getFontMetrics();
                 canvas.drawText(hotkey, box.centerX() - text / 2, box.centerY() - (metrics.ascent + metrics.descent) / 2, paint);
                 paint.setFakeBoldText(false);
+            } else if (horizontalPill && isCheckable() && getLayout() != null) {
+                // A visual indicator only. The whole card stays a single switch for touch and TalkBack.
+                // Drop it before sacrificing any text to large fonts or longer translations.
+                float room = getWidth() - getPaddingStart() - sidePadPx;
+                for (int i = 0; i < getLayout().getLineCount(); i++) {
+                    if (getLayout().getLineWidth(i) + 32 * dp > room) return;
+                }
+                float left = rtl ? sidePadPx : getWidth() - sidePadPx - 26 * dp;
+                float y = getHeight() / 2f;
+                int ink = isChecked() && topStartTint != null
+                        ? topStartTint.getColorForState(getDrawableState(), quiet) : quiet;
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.5f * dp);
+                box.set(left, y - 7 * dp, left + 26 * dp, y + 7 * dp);
+                paint.setColor(ink);
+                canvas.drawRoundRect(box, 7 * dp, 7 * dp, paint);
+                paint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(left + (rtl != isChecked() ? 19 : 7) * dp, y, 4 * dp, paint);
             } else if (horizontalPill && trailingChevron != null && chevronSizePx > 0) {
                 int cx = rtl ? sidePadPx : getWidth() - sidePadPx - chevronSizePx;
                 int cy = (getHeight() - chevronSizePx) / 2;

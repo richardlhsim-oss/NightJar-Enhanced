@@ -46,6 +46,7 @@ final class MediaCodecOverlayReport {
         String vulkanLine = vulkan != null ? vulkan.getDiagnosticsText() : null;
         if (vulkanLine == null) vulkanLine = r.vulkanHelper.vulkanDiagnostics;
         r.vulkanHelper.vulkanDiagnostics = null;
+        String directHdr10PlusLine = describeDirectHdr10Plus(r);
         String row = Instant.ofEpochMilli(startMs).truncatedTo(ChronoUnit.SECONDS) + " " +
                 (SystemClock.uptimeMillis() - r.streamStartUptimeMs) / 1000 + " s" +
                 " | " + (pyroWave ? "PyroWave" : r.activeDecoderName + " " + configuredMime(r)) +
@@ -66,6 +67,7 @@ final class MediaCodecOverlayReport {
                 " | input waits " + r.telemetry.inputStalls.total() + ", worst " + r.telemetry.inputStalls.totalMaxMs() + " ms" +
                 ", input buffer " + r.telemetry.inputBufferBytes + " B, " + r.telemetry.receiveBufferStats() +
                 " | output " + (output == null ? "none" : FullRangePolicy.outputDescription(output)) +
+                (directHdr10PlusLine != null ? " | " + directHdr10PlusLine : "") +
                 (vulkanLine != null ? " | " + vulkanLine : "") +
                 " | hottest " + thermalName(r.hottestThermalLevel) + ", thermal protection " + onOff(r.prefs.thermalProtection);
         RecentStreams.add(row);
@@ -107,15 +109,22 @@ final class MediaCodecOverlayReport {
                 (r.vulkanOutputs > 0 ? ", Vulkan renderer " + r.vulkanOutputs + " outputs" : "") +
                 // Fractional V-Sync, or Smoothest and the FPS limit at a whole multiple (smoothDisplayNs).
                 (r.heldAnchorRefreshes > 1 ? ", each frame held " + r.heldAnchorRefreshes + " refreshes" : "") +
-                ", PC frame times " + onOff(r.hostFrameTimes) +
+                ", PC frame times " + describeHostFrameTimes(r) +
                 ", " + timedToScreen(r) +
                 ", ARR screen " + onOff(r.outputHasArrSupport) +
                 ", VRR " + onOff(r.prefs.vrr) +
                 ", vsync " + (refreshNs > 0 ? String.format(Locale.ROOT, "%.2f ms", refreshNs / 1e6) : "unknown");
     }
 
+    private static String describeHostFrameTimes(MediaCodecDecoderRenderer r) {
+        if (!r.hostFrameTimes) return "off";
+        String summary = r.hostFrameClock.summary();
+        return summary != null ? "on (" + summary + ")" : "on";
+    }
+
     private static String timedToScreen(MediaCodecDecoderRenderer r) {
-        String off = !r.hostPhaseLock ? "other PC" : r.phaseReports > 0 ? null :
+        String off = !r.prefs.phaseLock ? "off in settings" : !r.hostPhaseLock ? "other PC" :
+                r.vsyncPacer.adaptiveInUse() ? "adaptive screen" : r.phaseReports > 0 ? null :
                 r.telemetry.phaseLockOff != null ? r.telemetry.phaseLockOff :
                 r.vulkanOutputs > 0 ? "Vulkan" : r.balancedOnVsync > 0 ? "Balanced queue" : "no reports";
         return "timed to your screen " + (off == null ? "on" : "off (" + off + ")") + ", report batches " + r.phaseReports;
@@ -131,6 +140,34 @@ final class MediaCodecOverlayReport {
 
     private static String onOff(boolean on) {
         return on ? "on" : "off";
+    }
+
+    /**
+     * Concise direct-surface HDR10+ dynamic metadata status for recent-stream problem-report rows
+     * ({@code nightjar-problem.txt}), or null when standard HDR10/SDR/Vulkan/Dolby Vision is active (nightjar#272).
+     */
+    static String describeDirectHdr10Plus(MediaCodecDecoderRenderer r) {
+        if (r.vulkanRenderer != null || r.upscaler != null || r.packing != null ||
+                r.dolbyVisionActive || (r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0 ||
+                !r.directHdr10Plus || !Boolean.TRUE.equals(r.currentHdrMode)) {
+            return null;
+        }
+        boolean active = MediaCodecHdrControl.directPassesHdr10Plus(r);
+        if (!active && r.directHdr10PlusNoted == null) {
+            return null;
+        }
+        StringBuilder flags = new StringBuilder();
+        if (r.directHdr10PlusNoted != null) appendFlag(flags, "sei");
+        if (r.directHdr10PlusParamApplied) appendFlag(flags, "param");
+        else if (r.directHdr10PlusParamRefused) appendFlag(flags, "refused");
+        if (r.directHdr10PlusProfileSupported) appendFlag(flags, "profile");
+        if (r.directHdr10PlusOutputConfirmed) appendFlag(flags, "out");
+        return (active ? "hdr10+ direct (" : "hdr10+ direct inactive (") + flags + ")";
+    }
+
+    private static void appendFlag(StringBuilder sb, String flag) {
+        if (sb.length() > 0) sb.append('/');
+        sb.append(flag);
     }
 
     static String formatPacingDropsLine(String drops, long sharedSlots) {
@@ -289,18 +326,53 @@ final class MediaCodecOverlayReport {
                 t.audioCodec, t.audioBitrateKbps, t.audioChannels, t.audioSampleRateHz, t.audioBitDepth);
         if (audioLine != null) decode.append('\n').append(audioLine);
         decode.append('\n').append(t.thermalStats());
+        MoonBridge.tickCaptureClockProbe();
+        long[] captureLatencyBuf = new long[4];
+        String captureLatencyHudLine = null;
+        String captureLatencyShort = null;
+        if (MoonBridge.captureLatencyStats(captureLatencyBuf)) {
+            boolean displayConfirmed = captureLatencyBuf[0] != 0;
+            captureLatencyHudLine = PerformanceOverlay.captureLatencyLine(
+                    r.context, displayConfirmed, captureLatencyBuf[1], captureLatencyBuf[2], captureLatencyBuf[3], false);
+            captureLatencyShort = PerformanceHudConfig.shortCaptureLatency(
+                    r.context, displayConfirmed, captureLatencyBuf[1], captureLatencyBuf[3]);
+            String captureLatencyDebugLine = PerformanceOverlay.captureLatencyLine(
+                    displayConfirmed, captureLatencyBuf[1], captureLatencyBuf[2], captureLatencyBuf[3], true);
+            if (captureLatencyDebugLine != null) {
+                decode.append('\n').append(captureLatencyDebugLine);
+            }
+        }
         decode.append('\n').append(t.latencyOverlay);
         double[][] timings = t.latencySummary;
         float panelHz = PerformanceOverlay.panelHz(vsyncNs, r.outputDisplay == null ? -1 :
                 r.outputDisplay.getMode().getRefreshRate());
+        CharSequence statsText = PerformanceOverlay.statisticsText(r.context, stream, PerformanceOverlay.renderedFps(frameRates),
+                frameRates[0], t.receivedVideoMbps, t.wireMbps, fps.lossPercent,
+                networkMs, varianceMs, t.shownHostProcessingMs,
+                PerformanceOverlay.average(timings, FrameLatencyStats.HOST_SENT_STAGE), t.shownDecodeTimeMs,
+                PerformanceOverlay.average(timings, 2), !mediaCodec);
+        statsText = PerformanceOverlay.withDecoderDrops(r.context, statsText, fps.decoderDrops);
+        r.perfListener.onPerfSnapshot(new PerformanceHudConfig.Snapshot(
+                stream,
+                PerformanceOverlay.renderedFps(frameRates),
+                PerformanceOverlay.healthFps(frameRates),
+                frameRates[0],
+                panelHz,
+                t.receivedVideoMbps,
+                t.wireMbps,
+                fps.lossPercent,
+                networkMs,
+                varianceMs,
+                t.shownHostProcessingMs,
+                PerformanceOverlay.average(timings, FrameLatencyStats.HOST_SENT_STAGE),
+                t.shownDecodeTimeMs,
+                PerformanceOverlay.average(timings, 2),
+                !mediaCodec,
+                captureLatencyHudLine,
+                captureLatencyShort,
+                fps.decoderDrops));
         r.perfListener.onPerfUpdate(video.toString(), network, decode.toString(),
-                PerformanceOverlay.withDecoderDrops(r.context,
-                        PerformanceOverlay.statisticsText(r.context, stream, PerformanceOverlay.renderedFps(frameRates),
-                                frameRates[0], t.receivedVideoMbps, t.wireMbps, fps.lossPercent,
-                                networkMs, varianceMs, t.shownHostProcessingMs,
-                                PerformanceOverlay.average(timings, FrameLatencyStats.HOST_SENT_STAGE), t.shownDecodeTimeMs,
-                                PerformanceOverlay.average(timings, 2), !mediaCodec),
-                        fps.decoderDrops),
+                statsText,
                 PerformanceOverlay.compactText(r.context, PerformanceOverlay.renderedFps(frameRates),
                         PerformanceOverlay.healthFps(frameRates), frameRates[0], panelHz, networkMs,
                         fps.lossPercent, t.getDecodeTimeMs()),

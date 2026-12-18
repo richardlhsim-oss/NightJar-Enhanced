@@ -100,8 +100,11 @@ final class HostFlowRoutes {
     }
 
     static int powerTitle(NativePcPower.Action action) {
-        return action == NativePcPower.Action.RESTART
-                ? R.string.host_menu_restart : R.string.host_menu_shutdown;
+        switch (action) {
+            case RESTART: return R.string.host_menu_restart;
+            case HIBERNATE: return R.string.host_menu_hibernate;
+            default: return R.string.host_menu_shutdown;
+        }
     }
 
     static String sleepUnavailableText(Context context, NativeApiClient.PowerReply offer) {
@@ -134,17 +137,22 @@ final class HostFlowRoutes {
     }
 
     static String powerConfirmText(Context context, NativePcPower.Action action, boolean wakeFromOff) {
-        String text = context.getString(R.string.host_power_message);
-        if (action == NativePcPower.Action.SHUT_DOWN && !wakeFromOff) {
+        String text = context.getString(action == NativePcPower.Action.HIBERNATE
+                ? R.string.host_hibernate_message : R.string.host_power_message);
+        if ((action == NativePcPower.Action.SHUT_DOWN || action == NativePcPower.Action.HIBERNATE) && !wakeFromOff) {
             text += "\n\n" + context.getString(R.string.host_shutdown_no_wake);
         }
         return text;
     }
 
     static String powerAcceptedText(Context context, NativePcPower.Action action, String name) {
-        return context.getString(
-                action == NativePcPower.Action.RESTART ? R.string.host_restart_accepted : R.string.host_shutdown_accepted,
-                name);
+        int id;
+        switch (action) {
+            case RESTART: id = R.string.host_restart_accepted; break;
+            case HIBERNATE: id = R.string.host_hibernate_accepted; break;
+            default: id = R.string.host_shutdown_accepted; break;
+        }
+        return context.getString(id, name);
     }
 
     static class Route {
@@ -226,12 +234,26 @@ final class HostFlowRoutes {
             @Override public void confirm(boolean wakeFromOff, Runnable go) {
                 route.deliver("offer", screen -> {
                     screen.dismissPowerProgress();
+                    int confirmTitle;
+                    int confirmAction;
+                    switch (action) {
+                        case RESTART:
+                            confirmTitle = R.string.host_restart_title;
+                            confirmAction = R.string.host_restart_action;
+                            break;
+                        case HIBERNATE:
+                            confirmTitle = R.string.host_hibernate_title;
+                            confirmAction = R.string.host_hibernate_action;
+                            break;
+                        default:
+                            confirmTitle = R.string.host_shutdown_title;
+                            confirmAction = R.string.host_shutdown_action;
+                            break;
+                    }
                     screen.confirmWithCancelFocused(
-                            app.getString(action == NativePcPower.Action.RESTART
-                                    ? R.string.host_restart_title : R.string.host_shutdown_title, name),
+                            app.getString(confirmTitle, name),
                             powerConfirmText(app, action, wakeFromOff),
-                            action == NativePcPower.Action.RESTART
-                                    ? R.string.host_restart_action : R.string.host_shutdown_action,
+                            confirmAction,
                             () -> { screen.showPowerProgress(powerTitle(action), true); go.run(); });
                 }, null);
             }
@@ -263,10 +285,19 @@ final class HostFlowRoutes {
                 }, text);
             }
             @Override public void refusedLater(String refusal, boolean unconfirmed) {
-                boolean restart = action == NativePcPower.Action.RESTART;
-                String laterTitle = app.getString(unconfirmed
-                        ? (restart ? R.string.host_restart_unconfirmed_title : R.string.host_shutdown_unconfirmed_title)
-                        : (restart ? R.string.host_restart_refused_title : R.string.host_shutdown_refused_title), name);
+                int laterId;
+                switch (action) {
+                    case RESTART:
+                        laterId = unconfirmed ? R.string.host_restart_unconfirmed_title : R.string.host_restart_refused_title;
+                        break;
+                    case HIBERNATE:
+                        laterId = unconfirmed ? R.string.host_hibernate_unconfirmed_title : R.string.host_hibernate_refused_title;
+                        break;
+                    default:
+                        laterId = unconfirmed ? R.string.host_shutdown_unconfirmed_title : R.string.host_shutdown_refused_title;
+                        break;
+                }
+                String laterTitle = app.getString(laterId, name);
                 route.deliver((unconfirmed ? "unconfirmed: " : "refusal later: ") + refusal, screen -> {
                     screen.dismissPowerProgress();
                     screen.showError(laterTitle, refusal, null);
@@ -342,11 +373,27 @@ final class HostFlowRoutes {
         passphrase.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passphrase.setSingleLine(true);
         passphrase.setSaveEnabled(false);
+        pin.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        passphrase.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         AlertDialog dialog = new NavigationDialogBuilder(activity)
                 .setTitle(R.string.pair_otp_title).setView(fields)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.pcview_menu_pair_pc, null).create();
-        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        pin.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_NEXT) return false;
+            passphrase.requestFocus();
+            return true;
+        });
+        passphrase.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            android.widget.Button pair = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pair != null) pair.performClick();
+            return true;
+        });
+        dialog.setOnShowListener(ignored -> {
+            // The PIN is what the PC shows first: focus it, not the Pair button.
+            pin.requestFocus();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String pinValue = pin.getText().toString();
             String passphraseValue = passphrase.getText().toString();
             if (!pinValue.matches("[0-9]{4}")) {
@@ -359,9 +406,11 @@ final class HostFlowRoutes {
             }
             dialog.dismiss();
             onSubmit.accept(pinValue, passphraseValue);
-        }));
+            });
+        });
         dialog.setOnDismissListener(ignored -> { pin.getText().clear(); passphrase.getText().clear(); });
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         dialog.show();
         return dialog;
     }
@@ -511,7 +560,10 @@ final class HostFlowRoutes {
             LimeLog.warning("Pairing failed: " + e.getMessage());
             message = activity.getString(R.string.pair_connection_fix);
         } finally {
-            if (httpHandle > 0) NightjarHttpJni.clientDestroy(httpHandle);
+            if (httpHandle > 0) {
+                actions.clearPairingRequest(generation, httpHandle);
+                NightjarHttpJni.clientDestroy(httpHandle);
+            }
         }
         final boolean paired = success;
         final String failure = message;

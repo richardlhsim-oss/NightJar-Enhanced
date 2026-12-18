@@ -7,16 +7,17 @@ use crate::gamepad_types::*;
 
 use super::pad::{GUIDE_TAP, Guide};
 use super::protocol::send_state;
-use super::{Action, Gamepads, Pad, quit_mask};
+use super::{Action, Gamepads, quit_mask};
 
 impl Gamepads {
     pub fn release(&mut self, queue: &mut InputQueue) {
         self.set_deck_imu_sending(false);
         let mask = self.active_mask();
+        let forced_ctype = self.forced_ctype;
         for pad in &mut self.pads {
             pad.mouse.release(queue);
             pad.touchpad.release(queue);
-            cancel_touchpad_contacts(pad, queue);
+            pad.cancel_touchpad_contacts_for(forced_ctype, queue);
             pad.raw_buttons = 0;
             pad.c_down = false;
             pad.raw_axes = [0; 6];
@@ -105,7 +106,12 @@ impl Gamepads {
         suppress_host: bool,
         queue: &mut InputQueue,
     ) -> bool {
-        let (pad_settings, mask, motion) = (self.pad_settings(), self.active_mask(), self.motion);
+        let (pad_settings, forced_ctype, mask, motion) = (
+            self.pad_settings(),
+            self.forced_ctype,
+            self.active_mask(),
+            self.motion,
+        );
         let mut open = false;
         for pad in &mut self.pads {
             match pad.guide {
@@ -121,7 +127,7 @@ impl Gamepads {
                     pad.raw_buttons &= !pad.guide_bit;
                     pad.guide = Guide::Up;
                     if !suppress_host {
-                        pad.update(pad_settings);
+                        pad.update_with(pad_settings, forced_ctype);
                         send_state(pad, mask, queue);
                     }
                 }
@@ -182,7 +188,12 @@ impl Gamepads {
     }
 
     pub fn update_mouse(&mut self, queue: &mut InputQueue) -> bool {
-        let now = std::time::Instant::now();
+        self.update_mouse_at(std::time::Instant::now(), queue)
+    }
+
+    /// Advances controller-emulated mouse ticks at the caller-supplied monotonic timestamp `now`
+    /// so both the poller thread and deterministic unit tests share one clock reading per tick.
+    pub fn update_mouse_at(&mut self, now: std::time::Instant, queue: &mut InputQueue) -> bool {
         let mut active = false;
         for pad in &mut self.pads {
             active |= pad.mouse.active;
@@ -196,6 +207,55 @@ impl Gamepads {
             );
         }
         active
+    }
+
+    /// Remaining time until the next 250 Hz controller-mouse tick, or `None` when inactive.
+    pub fn mouse_next_tick_in(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.pads.iter().filter_map(|pad| pad.mouse.next_tick_in(now)).min()
+    }
+
+    /// Test-only: pushes a synthetic gamepad with active controller mouse emulation and preset
+    /// stick deflection (no SDL handle) for `direct_motion` poller tests.
+    #[cfg(test)]
+    pub(crate) fn push_test_mouse_pad(&mut self, ls: (i16, i16), rs: (i16, i16)) {
+        use super::pad::{Guide, Pad};
+        use crate::gamepad_types::Mapping;
+        use sdl3_sys::everything::{SDL_GAMEPAD_BUTTON_GUIDE, SDL_JoystickID};
+        let mut mouse = crate::controller_mouse::Mouse::default();
+        mouse.active = true;
+        self.pads.push(Pad {
+            audio: None,
+            bt_audio: None,
+            id: SDL_JoystickID(self.pads.len() as u32 + 1),
+            handle: std::ptr::null_mut(),
+            index: self.pads.len() as u8,
+            sent_as: 0,
+            key: "test-pad".into(),
+            name: "Test Pad".into(),
+            mapping: Mapping::default(),
+            raw_buttons: 0,
+            raw_axes: [0; 6],
+            usb_id: (0, 0),
+            steam_virtual: false,
+            c_down: false,
+            mouse,
+            touchpad: crate::controller_mouse::Touchpad::default(),
+            buttons: 0,
+            lt: 0,
+            rt: 0,
+            ls,
+            rs,
+            motion_rates: Default::default(),
+            announced: true,
+            refused: false,
+            has_touchpad_click: false,
+            clickpad_swallowed: 0,
+            back_waiting: false,
+            guide: Guide::Up,
+            guide_bit: 1 << SDL_GAMEPAD_BUTTON_GUIDE.0,
+            touchpad_contacts: Vec::new(),
+            deck_imu: None,
+        });
     }
 
     /// What the user chose for the controller's buttons in the stream menu.
@@ -245,16 +305,13 @@ impl Gamepads {
     }
 
     pub fn release_mouse(&mut self, id: SDL_JoystickID, queue: &mut InputQueue) {
+        let forced_ctype = self.forced_ctype;
         if let Some(pad) = self.find(id) {
             pad.mouse.release(queue);
             pad.touchpad.release(queue);
-            cancel_touchpad_contacts(pad, queue);
+            pad.cancel_touchpad_contacts_for(forced_ctype, queue);
         }
     }
-}
-
-pub(super) fn cancel_touchpad_contacts(pad: &mut Pad, queue: &mut InputQueue) {
-    pad.cancel_touchpad_contacts(queue);
 }
 
 #[allow(clippy::too_many_arguments)]

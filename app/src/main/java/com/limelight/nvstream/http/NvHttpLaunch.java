@@ -5,6 +5,7 @@ import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.jni.Json;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarHttpJni;
+import com.limelight.preferences.EmulatedControllerPolicy;
 import com.limelight.preferences.HostDisplayChoice;
 
 import org.xmlpull.v1.XmlPullParserException;
@@ -123,8 +124,15 @@ final class NvHttpLaunch {
                     .put("max_full_frame_nits", sc.getDisplayLuminance().maxFullFrameNits)
                     .put("estimated_from_ratio", sc.getDisplayLuminance().estimatedFromRatio));
         }
+        if (sc.getHdrCalibration() != null) {
+            j.put("hdr_calibration", sc.getHdrCalibration().toJson());
+        }
         if (sc.getRtxHdr() != null) j.put("rtx_hdr", sc.getRtxHdr().booleanValue());
         if (sc.getRtxVideo() != null) j.put("rtx_video", sc.getRtxVideo().booleanValue());
+        String rlGamepad = EmulatedControllerPolicy.rlGamepadToken(
+                sc.getEmulatedController(),
+                ctx.hostCaps != null && ctx.hostCaps.has(HostCapabilities.Feature.GAMEPAD_OVERRIDE));
+        if (rlGamepad != null) j.put("gamepad", rlGamepad);
         return j.toString();
     }
 

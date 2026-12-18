@@ -14,8 +14,12 @@ import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import java.nio.ByteBuffer;
 import java.util.function.BooleanSupplier;
 
+/**
+ * Static JNI bridge connecting Android stream renderers, input senders, and control-stream
+ * handlers to the native streaming and Nightjar core libraries.
+ */
 public class MoonBridge implements MoonBridgeConstants {
-    /* See documentation in Limelight.h for information about these functions and constants */
+    /* Wire values match client/protocol/core and client/protocol/client (originally derived from Moonlight's Limelight.h). */
 
     public static final short LI_CCAP_ANALOG_TRIGGERS = 0x01;
     public static final short LI_CCAP_RUMBLE          = 0x02;
@@ -51,6 +55,7 @@ public class MoonBridge implements MoonBridgeConstants {
     static volatile boolean frameWarpWanted;
     static volatile boolean frameWarpRequested;
     static volatile boolean frameWarpHostTooOld;
+    static volatile boolean wifiKeepAwakeRequested;
 
     static {
         // The slim native library: AAudio output, USB audio for the DualSense and the controller tables.
@@ -418,6 +423,16 @@ public class MoonBridge implements MoonBridgeConstants {
         if (listener != null) listener.clipboardSync(text);
     }
 
+    public static void bridgeClClipboardSyncImage(byte[] png, String companionText) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null) listener.clipboardSyncImage(png, companionText);
+    }
+
+    public static void bridgeClClipboardSyncBlobRef(String id, String mime, long size, String companionText) {
+        NvConnectionListener listener = connectionListener;
+        if (listener != null) listener.clipboardSyncBlobRef(id, mime, size, companionText);
+    }
+
     public static void bridgeClClipboardSyncRefused(int reason) {
         NvConnectionListener listener = connectionListener;
         if (listener != null) listener.clipboardSyncRefused(reason);
@@ -534,7 +549,7 @@ public class MoonBridge implements MoonBridgeConstants {
                 remoteMonitor, unbatchedInput, networkPriority, roamingRequested, roamingMeteredRequested,
                 audioPassthroughRequested, hdrFormatRequested, videoFecRequested, pyrowaveEarlyRequested,
                 codecDirectRequested, receiveDecodePriorityRequested, frameWarpRequested,
-                receiveCoalescingRequested, decodeQueueBound);
+                receiveCoalescingRequested, decodeQueueBound, wifiKeepAwakeRequested);
     }
 
     /** Call before startConnection(); 0 keeps the native 10 second control timeout. */
@@ -589,6 +604,14 @@ public class MoonBridge implements MoonBridgeConstants {
 
     public static void flushPhaseLockReport() {
         if (NightjarJni.isAvailable()) NightjarJni.flushPhaseLockReport();
+    }
+
+    public static void resetPhaseLock() {
+        if (NightjarJni.isAvailable()) NightjarJni.resetPhaseLock();
+    }
+
+    public static void releasePhaseLock() {
+        if (NightjarJni.isAvailable()) NightjarJni.releasePhaseLock();
     }
 
     // The video socket's receive buffer in bytes: asked in the top 32 bits, what the system granted in
@@ -740,6 +763,19 @@ public class MoonBridge implements MoonBridgeConstants {
     }
 
     /**
+     * Call before startConnection(): "Keep Wi-Fi awake" for the next stream (only true when the
+     * user opted in and the route to the PC is Wi-Fi).
+     */
+    public static void requestWifiKeepAwake(boolean requested) {
+        wifiKeepAwakeRequested = requested;
+    }
+
+    /** Whether the running stream negotiated Wi-Fi radio keep-awake at launch. */
+    public static boolean isWifiKeepAwakeActive() {
+        return wifiKeepAwakeRequested && NightjarJni.isAvailable() && NightjarJni.wifiKeepAwakeActive();
+    }
+
+    /**
      * Whether the running stream draws with Frame Warp: asked for, the host announced it, and no
      * renderer declined it. Known from the end of the RTSP handshake, so while the renderers start.
      */
@@ -850,6 +886,14 @@ public class MoonBridge implements MoonBridgeConstants {
                                             float contactAreaMajor, float contactAreaMinor, short rotation) {
         return NightjarJni.isAvailable()
                 ? NightjarJni.sendTouchEvent(eventType, pointerId, x, y, pressure, contactAreaMajor, contactAreaMinor, rotation)
+                : LI_ERR_UNSUPPORTED;
+    }
+
+    /** Batched touch samples in sample-major order under one input lock and wake. */
+    public static int sendTouchEvents(byte[] events, int[] ids, float[] xs, float[] ys, float[] pressures,
+                                      float[] majors, float[] minors, short[] rotations, int count) {
+        return NightjarJni.isAvailable()
+                ? NightjarJni.sendTouchEvents(events, ids, xs, ys, pressures, majors, minors, rotations, count)
                 : LI_ERR_UNSUPPORTED;
     }
 
@@ -1030,6 +1074,22 @@ public class MoonBridge implements MoonBridgeConstants {
         return NightjarJni.isAvailable() && NightjarJni.sendClockSyncProbe();
     }
 
+    public static boolean tickCaptureClockProbe() {
+        return NightjarJni.isAvailable() && NightjarJni.tickCaptureClockProbe();
+    }
+
+    public static void recordCaptureLatencySubmit(int frameNumber, long submitTimeNs) {
+        if (NightjarJni.isAvailable()) NightjarJni.recordCaptureLatencySubmit(frameNumber, submitTimeNs);
+    }
+
+    public static void recordCaptureLatencyDisplay(int frameNumber, long displayTimeNs) {
+        if (NightjarJni.isAvailable()) NightjarJni.recordCaptureLatencyDisplay(frameNumber, displayTimeNs);
+    }
+
+    public static boolean captureLatencyStats(long[] out) {
+        return NightjarJni.isAvailable() && NightjarJni.captureLatencyStats(out);
+    }
+
     public static void presentClockStart(int minIntervalUs, boolean adaptive) {
         if (NightjarJni.isAvailable()) NightjarJni.presentClockStart(minIntervalUs, adaptive);
     }
@@ -1118,7 +1178,31 @@ public class MoonBridge implements MoonBridgeConstants {
         return NightjarJni.isAvailable() ? NightjarJni.clipboardSyncStart(current) : CLIPBOARD_SYNC_FAILED;
     }
 
+    public static int clipboardSyncStartWithImages(String current, boolean images) {
+        return NightjarJni.isAvailable()
+                ? NightjarJni.clipboardSyncStartWithImages(current, images)
+                : CLIPBOARD_SYNC_FAILED;
+    }
+
     public static int clipboardSyncLocal(String text) {
         return NightjarJni.isAvailable() ? NightjarJni.clipboardSyncLocal(text) : CLIPBOARD_COPY_FAILED;
+    }
+
+    public static int clipboardSyncLocalPng(byte[] png) {
+        return NightjarJni.isAvailable() ? NightjarJni.clipboardSyncLocalPng(png) : CLIPBOARD_COPY_FAILED;
+    }
+
+    public static int clipboardSyncLocalBlobRef(String id, String mime, long size) {
+        return NightjarJni.isAvailable()
+                ? NightjarJni.clipboardSyncLocalBlobRef(id, mime, size)
+                : CLIPBOARD_COPY_FAILED;
+    }
+
+    public static void clipboardSyncRecordHash(long hash) {
+        if (NightjarJni.isAvailable()) NightjarJni.clipboardSyncRecordHash(hash);
+    }
+
+    public static boolean clipboardSyncIsRecentHash(long hash) {
+        return NightjarJni.isAvailable() && NightjarJni.clipboardSyncIsRecentHash(hash);
     }
 }

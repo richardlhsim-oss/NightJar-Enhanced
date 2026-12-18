@@ -56,6 +56,14 @@ impl Launcher {
         }
         let (w, h, fps, kbps) = stream_mode(&settings, self.display);
         let mut summary = console::stream_summary(w, h, fps, kbps);
+        if !settings.emulated_controller.is_empty()
+            && !settings.emulated_controller.eq_ignore_ascii_case("auto")
+        {
+            summary.push_str("  \u{b7}  ");
+            summary.push_str(crate::ui::settings::emulated_controller_name(
+                &settings.emulated_controller,
+            ));
+        }
         if let Some(profile) = self
             .profiles
             .selected(kind)
@@ -455,6 +463,19 @@ impl Launcher {
             }
             self.focus_item(&response, &row.key, false);
             if response.clicked() {
+                use nightjar_policy::ui_feedback_contract::Event as FeedbackEvent;
+                match &row.act {
+                    RowAct::QuitOnLeave { .. } | RowAct::Hide { .. } | RowAct::Neural { .. } => {
+                        super::feedback_hook::report(&ctx, FeedbackEvent::Toggle);
+                    }
+                    RowAct::InputOnly { .. } => {
+                        super::feedback_hook::report(&ctx, FeedbackEvent::LaunchStart);
+                    }
+                    RowAct::Nothing => {}
+                    _ => {
+                        super::feedback_hook::report(&ctx, FeedbackEvent::Confirm);
+                    }
+                }
                 match &row.act {
                     RowAct::Settings(app) => commands.push(Command::AppSettings {
                         host: host.id,

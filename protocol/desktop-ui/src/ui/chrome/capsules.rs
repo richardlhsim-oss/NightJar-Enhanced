@@ -2,7 +2,11 @@
 
 use super::*;
 
-fn search_shortcut_label() -> &'static str {
+fn search_shortcut_label(source: crate::input_source::InputSource) -> &'static str {
+    // No key to name with no keyboard in hand (an Apple TV's remote).
+    if !source.names_keys() {
+        return "";
+    }
     #[cfg(target_os = "macos")]
     {
         "⌘K"
@@ -27,51 +31,6 @@ impl Launcher {
         let mut out = Vec::new();
         glass::surface(&mut out, &ctx, rect, r, glass::Material::Chrome);
         extend(ui, out);
-        if self.search_open && self.screen == Screen::AllGames {
-            let icon = Rect::from_min_size(
-                pos2(rect.left() + 16.0, rect.center().y - ICON / 2.0),
-                Vec2::splat(ICON),
-            );
-            icons::paint(ui.painter(), Icon::Search, icon, *ON_SURFACE);
-            // The whole height, centred: its words on the line the icon and the closed field's sit on.
-            let field = Rect::from_min_max(
-                pos2(icon.right() + 9.0, rect.top()),
-                pos2(rect.right() - 16.0, rect.bottom()),
-            );
-            // Down leaves the field for the results: a D-pad has no other way out.
-            let field_id = Id::unique(SEARCH_ID);
-            if ctx.memory(|m| m.has_focus(field_id))
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
-            {
-                self.focus_screen = true;
-            }
-            let edit = egui::TextEdit::singleline(&mut self.library_query)
-                .id(field_id)
-                .frame(Frame::NONE)
-                .hint_text(hint(tr("Search"), regular(TAB_FONT)))
-                .font(regular(TAB_FONT))
-                .text_color(*ON_SURFACE)
-                .margin(egui::Margin::ZERO)
-                .align(egui::Align2::LEFT_CENTER)
-                .min_size(field.size())
-                .desired_width(field.width());
-            let response = ui.put(field, edit);
-            if std::mem::take(&mut self.search_focus) {
-                response.request_focus();
-            }
-            if response.has_focus() {
-                paint_focus_ring(ui.painter(), rect, r as u8);
-            }
-            // Enter leaves the words in place and walks on to the results.
-            if response.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                if self.library_query.is_empty() {
-                    self.close_search();
-                } else {
-                    self.focus_screen = true;
-                }
-            }
-            return;
-        }
         let response = ui.interact(rect, Id::unique("top-search-button"), sense);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Search")));
         self.focus_chrome(&response, "top-search");
@@ -101,7 +60,7 @@ impl Launcher {
                 regular(TAB_FONT),
                 ink,
             );
-            let keycap = search_shortcut_label();
+            let keycap = search_shortcut_label(self.input_source);
             let keys = ui.painter().layout_no_wrap(
                 keycap.to_owned(),
                 regular(t::TYPE_CAPTION_SIZE),
@@ -379,17 +338,21 @@ pub(in crate::ui) fn control_capsule(
     extend(ui, out);
     hover_lift(ui, shown, r, feel);
     let ink = if enabled { *ON_SURFACE } else { *OUTLINE };
+    let font = semibold(t::TYPE_BODY_SIZE);
+    let max_text = (shown.width() - 32.0 - 19.0 - 8.0).max(24.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
+    let galley = ui.painter().layout_job(job);
+    let content_w = 19.0 + 8.0 + galley.size().x;
+    let start_x = shown.center().x - content_w / 2.0;
     let glyph = Rect::from_min_size(
-        pos2(shown.left() + 20.0, shown.center().y - 9.5),
+        pos2(start_x, shown.center().y - 9.5),
         Vec2::splat(19.0),
     );
     icons::paint(ui.painter(), icon, glyph, ink);
-    paint_text(
-        ui,
-        glyph.right() + 8.0,
-        shown.center().y,
-        label,
-        semibold(t::TYPE_BODY_SIZE),
+    ui.painter().galley(
+        pos2(glyph.right() + 8.0, shown.center().y - galley.size().y / 2.0),
+        galley,
         ink,
     );
     if feel.focused {
@@ -435,17 +398,21 @@ pub(in crate::ui) fn danger_capsule(
         hover_lift(ui, shown, r, feel);
     }
     let ink = if enabled { *ERROR } else { *OUTLINE };
+    let font = semibold(t::TYPE_BODY_SIZE);
+    let max_text = (shown.width() - 32.0 - 19.0 - 8.0).max(24.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_text);
+    let galley = ui.painter().layout_job(job);
+    let content_w = 19.0 + 8.0 + galley.size().x;
+    let start_x = shown.center().x - content_w / 2.0;
     let glyph = Rect::from_min_size(
-        pos2(shown.left() + 20.0, shown.center().y - 9.5),
+        pos2(start_x, shown.center().y - 9.5),
         Vec2::splat(19.0),
     );
     icons::paint(ui.painter(), icon, glyph, ink);
-    paint_text(
-        ui,
-        glyph.right() + 8.0,
-        shown.center().y,
-        label,
-        semibold(t::TYPE_BODY_SIZE),
+    ui.painter().galley(
+        pos2(glyph.right() + 8.0, shown.center().y - galley.size().y / 2.0),
+        galley,
         ink,
     );
     if feel.focused {
@@ -541,31 +508,108 @@ impl Launcher {
         }
         let Some(go) = hint_said(ctx) else { return };
         let swap = self.settings.swap_face_buttons;
-        egui::Area::new(Id::unique("button-hints"))
+        // Clear of the screen's safe area (a TV's overscan) as the pages are: 20 in from a
+        // window's corner, the TV margin past an Apple TV's.
+        let safe = safe_area::safe_area(ctx);
+        let (right, bottom) = if cfg!(target_os = "tvos") {
+            (super::side_clear(safe.right), safe.bottom.max(20.0) + 12.0)
+        } else {
+            (safe.right + 20.0, safe.bottom + 20.0)
+        };
+        // A hint is a key and its word: no word for a press this device has no key for (More on
+        // an Apple TV's remote, a long press of select).
+        let more = source.more(swap);
+        // On an Apple TV's Home the hints stand beside the hero's buttons, plain on the art, as
+        // the design's TV Home has them; elsewhere a chip in the corner.
+        let inline = if cfg!(target_os = "tvos") {
+            super::super::hero_stage::buttons_row(ctx)
+        } else {
+            None
+        };
+        let area = egui::Area::new(Id::unique("button-hints"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0))
             .interactable(false)
-            .fade_in(false)
-            .show(ctx, |ui| {
-                let place = ui.painter().add(egui::Shape::Noop);
-                let shown = Frame::new().inner_margin(Margin { left: 6, right: 16, top: 5, bottom: 5 }).show(ui, |ui| {
+            .fade_in(false);
+        // The corner chip stands over the page: on a TV it gives way where it would cover a
+        // control (a row's switch at the foot of a game's page), as it was last drawn.
+        let size_id = Id::unique("button-hints-size");
+        if inline.is_none() && cfg!(target_os = "tvos") {
+            let screen = ctx.content_rect();
+            let size = ctx
+                .data(|d| d.get_temp::<Vec2>(size_id))
+                .unwrap_or(Vec2::ZERO);
+            let chip = Rect::from_min_size(
+                pos2(
+                    screen.right() - right - size.x,
+                    screen.bottom() - bottom - size.y,
+                ),
+                size,
+            );
+            let covers = ctx.viewport(|v| {
+                v.prev_pass.widgets.layers().any(|(layer, widgets)| {
+                    layer.order <= egui::Order::Middle
+                        && widgets
+                            .iter()
+                            .any(|w| w.sense.is_focusable() && w.visible && w.rect.intersects(chip))
+                })
+            });
+            if size.x > 0.0 && covers {
+                return;
+            }
+        }
+        let area = match inline {
+            Some(row) => area
+                .pivot(egui::Align2::LEFT_CENTER)
+                .fixed_pos(pos2(row.right() + 24.0, row.center().y)),
+            None => area.anchor(egui::Align2::RIGHT_BOTTOM, vec2(-right, -bottom)),
+        };
+        area.show(ctx, |ui| {
+            let place = ui.painter().add(egui::Shape::Noop);
+            let shown = Frame::new()
+                .inner_margin(Margin {
+                    left: 6,
+                    right: 16,
+                    top: 5,
+                    bottom: 5,
+                })
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         crate::glyphs::show(ui, &source.go(swap));
-                        ui.label(RichText::new(tr(go)).font(semibold(text::LABEL)).color(ON_SURFACE));
-                        ui.add_space(8.0);
-                        crate::glyphs::show(ui, &source.more(swap));
-                        ui.label(RichText::new(tr("Options")).font(semibold(text::LABEL)).color(ON_SURFACE));
+                        ui.label(
+                            RichText::new(tr(go))
+                                .font(semibold(text::LABEL))
+                                .color(ON_SURFACE),
+                        );
+                        if !more.is_empty() {
+                            ui.add_space(8.0);
+                            crate::glyphs::show(ui, &more);
+                            ui.label(
+                                RichText::new(tr("Options"))
+                                    .font(semibold(text::LABEL))
+                                    .color(ON_SURFACE),
+                            );
+                        }
                     });
                 });
-                let rect = shown.response.rect;
-                let mut shapes = Vec::new();
-                glass::without_backdrop(&mut shapes, ctx, rect, rect.height() / 2.0, glass::Material::Chip);
-                // The shadow falls past the area's clip.
-                let mut painter = ui.painter().clone();
-                painter.set_clip_rect(ctx.content_rect());
-                painter.set(place, egui::Shape::Vec(shapes));
-            });
+            if inline.is_some() {
+                return;
+            }
+            let rect = shown.response.rect;
+            ui.ctx().data_mut(|d| d.insert_temp(size_id, rect.size()));
+            let mut shapes = Vec::new();
+            glass::without_backdrop(
+                &mut shapes,
+                ctx,
+                rect,
+                rect.height() / 2.0,
+                glass::Material::Chip,
+            );
+            // The shadow falls past the area's clip.
+            let mut painter = ui.painter().clone();
+            painter.set_clip_rect(ctx.content_rect());
+            painter.set(place, egui::Shape::Vec(shapes));
+        });
     }
 }
 
@@ -578,6 +622,13 @@ mod tests {
         assert_eq!(page_margin(1280.0), 48.0);
         assert_eq!(page_margin(640.0), 24.0);
         assert_eq!(page_margin(3840.0), (3840.0 - CONTENT_MAX) / 2.0);
-        assert_eq!(search_shortcut_label(), if cfg!(target_os = "macos") { "\u{2318}K" } else { "Ctrl K" });
+        assert_eq!(
+            search_shortcut_label(crate::input_source::InputSource::None),
+            if cfg!(target_os = "macos") {
+                "\u{2318}K"
+            } else {
+                "Ctrl K"
+            }
+        );
     }
 }

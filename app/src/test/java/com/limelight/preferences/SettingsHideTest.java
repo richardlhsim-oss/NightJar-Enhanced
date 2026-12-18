@@ -53,10 +53,11 @@ public class SettingsHideTest {
 
     /** Device facts a test switches. */
     static final class Devices implements SettingDevices {
-        boolean touchpad, mouse, keyboard, folds, television, touchscreen = true;
+        boolean touchpad, mouse, stylus, keyboard, folds, television, touchscreen = true;
         @Override public boolean touchscreen() { return touchscreen; }
         @Override public boolean touchpad() { return touchpad; }
         @Override public boolean mouse() { return mouse; }
+        @Override public boolean stylus() { return stylus; }
         @Override public boolean keyboard() { return keyboard; }
         @Override public boolean folds() { return folds; }
         @Override public boolean television() { return television; }
@@ -249,6 +250,10 @@ public class SettingsHideTest {
             new Row("seekbar_trackpad_sensitivity_y", "input", true, NOTHING, (e, d) -> d.touchpad = true, number("seekbar_trackpad_sensitivity_y", 150)),
             new Row("checkbox_trackpad_swap_axis", "input", true, NOTHING, (e, d) -> d.touchpad = true, on("checkbox_trackpad_swap_axis")),
             new Row("checkbox_native_touchpad", "input", true, NOTHING, (e, d) -> d.touchpad = true, on("checkbox_native_touchpad")),
+            new Row("stylus_button_primary", "input", true, NOTHING, (e, d) -> d.stylus = true, set("stylus_button_primary", "key_ctrl_z")),
+            new Row("stylus_button_secondary", "input", true, NOTHING, (e, d) -> d.stylus = true, set("stylus_button_secondary", "key_shift")),
+            new Row("stylus_button_tertiary", "input", true, NOTHING, (e, d) -> d.stylus = true, set("stylus_button_tertiary", "key_space")),
+            new Row("stylus_button_tail", "input", true, NOTHING, (e, d) -> d.stylus = true, set("stylus_button_tail", "control_center")),
             new Row("checkbox_back_as_meta", "input", true, NOTHING, (e, d) -> d.keyboard = true, on("checkbox_back_as_meta")),
             new Row("performance_overlay_position", "streaming", NOTHING, (e, d) -> OverlayChoice.save(e, 1),
                     set("performance_overlay_position", "bottom_right")),
@@ -262,7 +267,7 @@ public class SettingsHideTest {
     private void reset(BiConsumer<SharedPreferences.Editor, Devices> state) {
         prefs().edit().clear().commit();
         gameInfoKeys().edit().clear().commit();
-        devices.touchpad = devices.mouse = devices.keyboard = devices.folds = devices.television = false;
+        devices.touchpad = devices.mouse = devices.stylus = devices.keyboard = devices.folds = devices.television = false;
         devices.touchscreen = true;
         SharedPreferences.Editor editor = prefs().edit();
         state.accept(editor, devices);
@@ -534,6 +539,87 @@ public class SettingsHideTest {
                 assertSame(fragment.findPreference("yuv444").getParent(), fullRange.getParent());
                 assertNotNull("always: a layer above may choose an upscaler that sharpens", fragment.findPreference("sharpness"));
             }
+        }
+    }
+
+    private static int countOccurrences(String text, String needle) {
+        int count = 0;
+        int idx = 0;
+        while ((idx = text.indexOf(needle, idx)) >= 0) {
+            count++;
+            idx += needle.length();
+        }
+        return count;
+    }
+
+    @Test
+    @Config(qualifiers = "en-w1280dp-h720dp-land-mdpi")
+    public void repeatedSectionSwitchesNeverDuplicateWhenReasonsOnOffScreenNoteRows() {
+        prefs().edit().putInt("performance_overlay_opacity", 60).commit();
+        try (ActivityController<StreamSettings> controller = start()) {
+            StreamSettings screen = controller.get();
+            settle(screen);
+
+            String sharpnessReason = SettingRules.whenReason(
+                    context(), PreferenceConfiguration.UPSCALING_SHARPNESS_PREF_STRING, prefs(), devices);
+            String adaptiveReason = SettingRules.whenReason(
+                    context(), SettingRules.ADAPTIVE_QUALITY_MIN_RESOLUTION, prefs(), devices);
+            String overlayReason = SettingRules.whenReason(
+                    context(), "performance_overlay_opacity", prefs(), devices);
+            assertNotNull(sharpnessReason);
+            assertNotNull(adaptiveReason);
+            assertNotNull(overlayReason);
+
+            // Unfold Display and Video (or open them via More) so their NOTE_ROWS stay active off-screen.
+            open(screen, "display");
+            open(screen, "video");
+
+            // Search once to populate all search summaries and clear searchSummariesStale.
+            StreamSettings.SettingsFragment initialSearch = search(screen, "Sharpness");
+            Preference initialSharpness = result(initialSearch, PreferenceConfiguration.UPSCALING_SHARPNESS_PREF_STRING);
+            assertNotNull(initialSharpness);
+            assertEquals(1, countOccurrences(String.valueOf(initialSharpness.getSummary()), sharpnessReason));
+
+            // Switch across unrelated sections (switchSectionInPlace(..., false) keeps searchSummariesStale == false)
+            // and trigger refreshState() while off-screen NOTE_ROWS / WHEN_ROWS live outside getPreferenceScreen().
+            for (String section : new String[]{"audio", "input", "app", "audio", "controller"}) {
+                StreamSettings.SettingsFragment switched = open(screen, section);
+                switched.refreshState();
+            }
+
+            // Re-searching hits the early-return in prepareSearchSummaries(): off-screen rows must not repeat reasons.
+            StreamSettings.SettingsFragment searchSharpness = search(screen, "Sharpness");
+            Preference cachedSharpness = result(searchSharpness, PreferenceConfiguration.UPSCALING_SHARPNESS_PREF_STRING);
+            assertNotNull(cachedSharpness);
+            assertEquals(String.valueOf(cachedSharpness.getSummary()),
+                    1, countOccurrences(String.valueOf(cachedSharpness.getSummary()), sharpnessReason));
+
+            StreamSettings.SettingsFragment searchAdaptive = search(screen, "Minimum");
+            Preference minRes = result(searchAdaptive, SettingRules.ADAPTIVE_QUALITY_MIN_RESOLUTION);
+            Preference minFps = result(searchAdaptive, SettingRules.ADAPTIVE_QUALITY_MIN_FPS);
+            assertNotNull(minRes);
+            assertNotNull(minFps);
+            assertEquals(String.valueOf(minRes.getSummary()),
+                    1, countOccurrences(String.valueOf(minRes.getSummary()), adaptiveReason));
+            assertEquals(String.valueOf(minFps.getSummary()),
+                    1, countOccurrences(String.valueOf(minFps.getSummary()), adaptiveReason));
+
+            StreamSettings.SettingsFragment searchOpacity = search(screen, "Opacity");
+            Preference cachedOpacity = result(searchOpacity, "performance_overlay_opacity");
+            assertNotNull(cachedOpacity);
+            assertEquals(String.valueOf(cachedOpacity.getSummary()),
+                    1, countOccurrences(String.valueOf(cachedOpacity.getSummary()), overlayReason));
+
+            // Opening the owning sections after repeated switches also preserves a single reason suffix.
+            StreamSettings.SettingsFragment display = open(screen, "display");
+            CharSequence displaySummary = display.findPreference(PreferenceConfiguration.UPSCALING_SHARPNESS_PREF_STRING).getSummary();
+            assertEquals(String.valueOf(displaySummary), 1, countOccurrences(String.valueOf(displaySummary), sharpnessReason));
+
+            StreamSettings.SettingsFragment video = open(screen, "video");
+            CharSequence videoResSummary = video.findPreference(SettingRules.ADAPTIVE_QUALITY_MIN_RESOLUTION).getSummary();
+            CharSequence videoFpsSummary = video.findPreference(SettingRules.ADAPTIVE_QUALITY_MIN_FPS).getSummary();
+            assertEquals(String.valueOf(videoResSummary), 1, countOccurrences(String.valueOf(videoResSummary), adaptiveReason));
+            assertEquals(String.valueOf(videoFpsSummary), 1, countOccurrences(String.valueOf(videoFpsSummary), adaptiveReason));
         }
     }
 

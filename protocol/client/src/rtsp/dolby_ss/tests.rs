@@ -198,3 +198,72 @@ fn hostile_offers_and_replies_never_panic_and_accept_only_known_tokens() {
         }
     }
 }
+
+#[test]
+fn confirm_audio_quality_and_dolby_sdp_audio_quality_negotiation() {
+    assert_eq!(
+        confirm_audio_quality(&reply("x-nv-audio.surround.AudioQuality: 1\r\n")),
+        Some(true)
+    );
+    assert_eq!(
+        confirm_audio_quality(&reply("X-NV-AUDIO.SURROUND.AUDIOQUALITY: 0 \r\n")),
+        Some(false)
+    );
+    assert_eq!(confirm_audio_quality(&reply("")), None);
+    assert_eq!(
+        confirm_audio_quality(&reply("x-nv-audio.surround.AudioQuality: 2\r\n")),
+        None
+    );
+
+    // Stereo Dolby selects AudioQuality:1 at >= 15 Mbps, and respects explicit dolby_audio_quality: Some(false).
+    let cfg = crate::sdp::StreamConfig {
+        bitrate_kbps: 20_000,
+        audio: crate::sdp::AudioConfiguration::STEREO,
+        ..Default::default()
+    };
+    let params = crate::sdp::SdpParams {
+        config: &cfg,
+        address: "127.0.0.1".parse().unwrap(),
+        app_version: [7, 1, 431, -1],
+        negotiated_video_format: crate::sdp::VIDEO_FORMAT_H264,
+        video_capabilities: 0,
+        video_port: 47998,
+        encryption_supported: 0,
+        encryption_requested: 0,
+        mic_port: 0,
+        mic_single_pkcs7: false,
+        high_quality_surround_supported: false,
+        pyrowave_records_enabled: false,
+        hdr_formats_offered: 0,
+        hdr_format: 0,
+        audio_codecs_offered: 0,
+        audio_codec: 0,
+        audio_codec_accept: Some("AC3"),
+        video_fec_percentage: None,
+        max_video_packet: 0,
+        capture_timing: false,
+        host_control_messages: &[],
+        host_feature_flags: 0,
+        fec_gf16_offered: false,
+        wifi_keepawake_offered: false,
+        hires_pcm_offered: None,
+        cipher_mask_offered: 0,
+    };
+    let sdp_hq = crate::sdp::generate(&params);
+    assert!(
+        sdp_hq.text.contains("a=x-nv-audio.surround.AudioQuality:1"),
+        "stereo Dolby at 20 Mbps should request HQ: {}",
+        sdp_hq.text
+    );
+    assert!(!sdp_hq.high_quality_surround_enabled);
+
+    let mut cfg_std = cfg.clone();
+    cfg_std.dolby_audio_quality = Some(false);
+    let params_std = crate::sdp::SdpParams { config: &cfg_std, ..params };
+    let sdp_std = crate::sdp::generate(&params_std);
+    assert!(
+        sdp_std.text.contains("a=x-nv-audio.surround.AudioQuality:0"),
+        "explicit dolby_audio_quality=false must emit AudioQuality:0: {}",
+        sdp_std.text
+    );
+}

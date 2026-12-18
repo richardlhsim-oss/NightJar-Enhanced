@@ -88,6 +88,22 @@ fn enhancement_skips_no_op_and_native_amf_passes_to_preserve_direct_draw() {
 }
 
 #[test]
+fn video_processor_rejects_full_range_pq_and_omits_forced_denoise_sharpen_filters() {
+    // DXGI defines no YCBCR_FULL_G2084 color space; D3D11 Video Processor engines must skip
+    // full-range PQ HDR instead of clipping highlights above studio white (Y=940).
+    assert!(!supports_range(Engine::IntelVpe, true, true));
+    assert!(!supports_range(Engine::NvidiaRtx, true, true));
+    // Limited PQ, full-range HLG/SDR, and AMD AMF stay supported.
+    assert!(supports_range(Engine::IntelVpe, true, false));
+    assert!(supports_range(Engine::NvidiaRtx, false, true));
+    assert!(supports_range(Engine::AmdAmf, true, true));
+
+    let src = include_str!("../enhance.rs");
+    assert!(!src.contains("D3D11_VIDEO_PROCESSOR_FILTER_NOISE_REDUCTION"));
+    assert!(!src.contains("D3D11_VIDEO_PROCESSOR_FILTER_EDGE_ENHANCEMENT"));
+}
+
+#[test]
 fn async_probe_cache_returns_false_nonblocking_until_background_probe_finishes() {
     use std::sync::{Arc, mpsc};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -297,6 +313,80 @@ mod gpu_tests {
             assert!(luma <= 136, "{what} came out {luma}: the padding (235) is in the picture");
         }
         assert!(pixels[180 * 640 + 320].abs_diff(128) <= 3, "the middle came out {}", pixels[180 * 640 + 320]);
+    }
+
+    #[test]
+    fn poll_or_decide_and_local_cache_avoid_spawning_or_locking_after_completion() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = ProbeCache::new();
+        let starts = AtomicUsize::new(0);
+        let key_a = 0x1000usize;
+        let key_b = 0x2000usize;
+        let mut local = None;
+
+        // First call: miss -> runs start once, passes None, leaves local empty while pending.
+        let mut saw_none = false;
+        let d1 = ProbeCache::cached_decide(
+            &mut local,
+            &cache,
+            key_a,
+            || {
+                starts.fetch_add(1, Ordering::AcqRel);
+            },
+            |probed| {
+                saw_none = probed.is_none();
+                false
+            },
+        );
+        assert!(!d1 && saw_none && local.is_none());
+        assert_eq!(starts.load(Ordering::Acquire), 1);
+
+        // Complete the probe in shared cache. Next call populates thread-local cache.
+        cache.remember(key_a, Ok(None));
+        let d2 = ProbeCache::cached_decide(
+            &mut local,
+            &cache,
+            key_a,
+            || {
+                starts.fetch_add(1, Ordering::AcqRel);
+            },
+            |probed| probed.is_some(),
+        );
+        assert!(d2 && local.as_ref().is_some_and(|(k, _)| *k == key_a));
+        assert_eq!(starts.load(Ordering::Acquire), 1);
+
+        // Steady-state calls hit `local` without touching `cache` (overwrite cache with Err to prove
+        // `local` short-circuits before locking `cache`).
+        cache.remember(key_a, Err("should not be read".into()));
+        let mut saw_ok_none = false;
+        let d3 = ProbeCache::cached_decide(
+            &mut local,
+            &cache,
+            key_a,
+            || {
+                starts.fetch_add(1, Ordering::AcqRel);
+            },
+            |probed| {
+                saw_ok_none = matches!(probed, Some(Ok(None)));
+                saw_ok_none
+            },
+        );
+        assert!(d3 && saw_ok_none);
+        assert_eq!(starts.load(Ordering::Acquire), 1);
+
+        // Switching to a different device key refreshes via `cache`.
+        let d4 = ProbeCache::cached_decide(
+            &mut local,
+            &cache,
+            key_b,
+            || {
+                starts.fetch_add(1, Ordering::AcqRel);
+            },
+            |probed| probed.is_some(),
+        );
+        assert!(!d4);
+        assert_eq!(starts.load(Ordering::Acquire), 2);
     }
 
     #[test]

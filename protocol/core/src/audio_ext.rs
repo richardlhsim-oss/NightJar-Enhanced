@@ -11,6 +11,20 @@
 //! [`pcm_packet_ms`] per packet so each packet stays within 1200 bytes. AC3 and E-AC3 frames
 //! (1536 samples, 32 ms) go out in [`CHUNK_BYTES`] pieces behind a [`ChunkHeader`]; the last
 //! piece of a frame is zero-padded, and all pieces carry the frame's RTP timestamp.
+//!
+//! Hi-Res PCM: a host that lists [`HIRES_PCM_SERVERINFO_FIELD`] and, per stream,
+//! [`HIRES_PCM_DESCRIBE_ATTRIBUTE`] (its largest [`PcmFormat`]) takes a client's
+//! [`PCM_FORMAT_ANNOUNCE_ATTRIBUTE`] beside the PCM codec: 16- or 24-bit little-endian samples at
+//! 44.1, 48, 88.2, 96 or 176.4 kHz, 96 kHz at most for 7.1 and 7.1.4 ([`PcmFormat::fits`]). Such a
+//! stream packs [`PcmFormat::frames_per_packet`] sample frames into each packet (at most
+//! [`HIRES_PCM_MAX_PAYLOAD`] bytes) and steps its RTP timestamp by that many frames, not by
+//! milliseconds: a 44.1 kHz packet is rarely a whole millisecond. Without the attribute PCM stays
+//! the 48 kHz s16le above. [`REDUNDANCY_ANNOUNCE_ATTRIBUTE`] says the client takes a repeated
+//! audio packet as recovery; the host decides when to send one.
+//!
+//! The Hi-Res rates, depths and the 96 kHz surround ceiling follow Punktfunk's lossless PCM plane
+//! (`punktfunk-core/src/audio/pcm.rs`, Copyright (c) 2026 unom - Enrico Bühler, used under MIT;
+//! <https://github.com/punktfunk/punktfunk>); the RTP framing is Rubylight's.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -95,6 +109,125 @@ pub fn pcm_packet_bytes(channels: u8) -> Option<usize> {
     pcm_packet_ms(channels).map(|ms| 48 * usize::from(ms) * usize::from(channels) * 2)
 }
 
+/// Serverinfo element: the host takes Hi-Res PCM formats ([`PcmFormat`]).
+pub const HIRES_PCM_SERVERINFO_FIELD: &str = "AudioHiResPcmVersion";
+/// The version [`HIRES_PCM_SERVERINFO_FIELD`] carries.
+pub const HIRES_PCM_SERVERINFO_VERSION: u8 = 1;
+/// DESCRIBE attribute: the largest PCM format this stream takes, as [`PcmFormat::to_attr`].
+pub const HIRES_PCM_DESCRIBE_ATTRIBUTE: &str = "x-rl-audio.pcmFormats";
+/// ANNOUNCE attribute: the PCM format the client picked, beside [`CODEC_ANNOUNCE_ATTRIBUTE`]
+/// naming PCM.
+pub const PCM_FORMAT_ANNOUNCE_ATTRIBUTE: &str = "x-rl-audio.pcmFormat";
+/// ANNOUNCE attribute: `1` when the client takes a repeated audio packet as recovery.
+pub const REDUNDANCY_ANNOUNCE_ATTRIBUTE: &str = "x-rl-audio.redundancy";
+/// Sample rates Hi-Res PCM carries: the 44.1 and 48 kHz families up to 176.4 kHz.
+pub const PCM_RATES: [u32; 5] = [44_100, 48_000, 88_200, 96_000, 176_400];
+/// The highest rate for 7.1 and 7.1.4: 176.4 kHz 7.1 is over 4 KB a millisecond.
+pub const PCM_MAX_SURROUND_RATE: u32 = 96_000;
+/// Sample depths Hi-Res PCM carries. 32-bit float is absent: 24 bits holds the mix.
+pub const PCM_BITS_16: u8 = 16;
+pub const PCM_BITS_24: u8 = 24;
+/// The most sample bytes one Hi-Res packet carries, as legacy PCM's packets do: with the RTP
+/// header and the AES-CBC padding it stays inside Moonlight's 1400-byte audio datagrams.
+pub const HIRES_PCM_MAX_PAYLOAD: usize = 1200;
+
+/// A PCM stream's sample rate and depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmFormat {
+    pub rate_hz: u32,
+    pub bits: u8,
+}
+
+impl PcmFormat {
+    /// Legacy PCM: 48 kHz s16le.
+    pub const LEGACY: PcmFormat = PcmFormat {
+        rate_hz: 48_000,
+        bits: PCM_BITS_16,
+    };
+    /// The most a Hi-Res host offers: 176.4 kHz, 24-bit.
+    pub const MAX: PcmFormat = PcmFormat {
+        rate_hz: 176_400,
+        bits: PCM_BITS_24,
+    };
+
+    /// The highest Hi-Res format that fits `channels` (176.4 kHz / 24-bit for stereo and 5.1;
+    /// 96 kHz / 24-bit for 7.1 and 7.1.4).
+    pub const fn max_for_channels(channels: u8) -> PcmFormat {
+        PcmFormat {
+            rate_hz: if channels >= 8 {
+                PCM_MAX_SURROUND_RATE
+            } else {
+                Self::MAX.rate_hz
+            },
+            bits: PCM_BITS_24,
+        }
+    }
+
+    /// Parses `rate,bits` (`96000,24`); a rate or depth this version does not carry is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (rate, bits) = text.trim().split_once(',')?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(rate) || !digits(bits) {
+            return None;
+        }
+        let format = Self {
+            rate_hz: rate.parse().ok()?,
+            bits: bits.parse().ok()?,
+        };
+        format.supported().then_some(format)
+    }
+
+    /// The attribute value [`parse`](Self::parse) reads back.
+    pub fn to_attr(&self) -> String {
+        alloc::format!("{},{}", self.rate_hz, self.bits)
+    }
+
+    /// A rate and depth this version carries, for some channel count.
+    pub fn supported(&self) -> bool {
+        PCM_RATES.contains(&self.rate_hz) && matches!(self.bits, PCM_BITS_16 | PCM_BITS_24)
+    }
+
+    /// Whether this format carries `channels`: stereo and 5.1 at every rate, 7.1 and 7.1.4 up
+    /// to [`PCM_MAX_SURROUND_RATE`].
+    pub fn fits(&self, channels: u8) -> bool {
+        self.supported()
+            && match channels {
+                2 | 6 => true,
+                8 | 12 => self.rate_hz <= PCM_MAX_SURROUND_RATE,
+                _ => false,
+            }
+    }
+
+    /// Whether a host offering `self` takes `asked`: no higher rate and no deeper samples.
+    pub fn covers(&self, asked: &PcmFormat) -> bool {
+        asked.rate_hz <= self.rate_hz && asked.bits <= self.bits
+    }
+
+    /// Bytes of one sample of one channel.
+    pub fn bytes_per_sample(&self) -> usize {
+        usize::from(self.bits / 8)
+    }
+
+    /// Sample frames (one sample for each channel) in one Hi-Res packet for `channels`: as many
+    /// as [`HIRES_PCM_MAX_PAYLOAD`] holds. The RTP timestamp steps by this many. `None` when the
+    /// format does not carry `channels`.
+    pub fn frames_per_packet(&self, channels: u8) -> Option<usize> {
+        self.fits(channels)
+            .then(|| HIRES_PCM_MAX_PAYLOAD / (usize::from(channels) * self.bytes_per_sample()))
+    }
+
+    /// Bytes of one Hi-Res packet for `channels`.
+    pub fn packet_bytes(&self, channels: u8) -> Option<usize> {
+        self.frames_per_packet(channels)
+            .map(|frames| frames * usize::from(channels) * self.bytes_per_sample())
+    }
+
+    /// The stream's sample bitrate in kbit/s, rounded down.
+    pub fn kbps(&self, channels: u8) -> u32 {
+        (u64::from(self.rate_hz) * u64::from(self.bits) * u64::from(channels) / 1000) as u32
+    }
+}
+
 /// Chunks an AC3 or E-AC3 frame of `len` bytes takes.
 pub fn chunks_for(len: usize) -> usize {
     len.div_ceil(CHUNK_BYTES)
@@ -120,9 +253,11 @@ impl ChunkHeader {
         [VERSION, flags, index[0], index[1]]
     }
 
-    /// Parses the header at the start of a chunk payload; version 0 rejects it.
+    /// Parses the header at the start of a chunk payload; only [`VERSION`]
+    /// is read, so another version drops silently instead of being misread
+    /// at these offsets (the bytes after the header are the chunk's audio).
     pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < CHUNK_HEADER_BYTES || data[0] == 0 {
+        if data.len() < CHUNK_HEADER_BYTES || data[0] != VERSION {
             return None;
         }
         Some(Self {
@@ -228,6 +363,105 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hires_formats_parse_only_what_is_carried() {
+        assert_eq!(
+            PcmFormat::parse("176400,24"),
+            Some(PcmFormat {
+                rate_hz: 176_400,
+                bits: 24
+            })
+        );
+        assert_eq!(
+            PcmFormat::parse(" 44100,16 "),
+            Some(PcmFormat {
+                rate_hz: 44_100,
+                bits: 16
+            })
+        );
+        for format in [PcmFormat::LEGACY, PcmFormat::MAX] {
+            assert_eq!(PcmFormat::parse(&format.to_attr()), Some(format));
+        }
+        assert_eq!(PcmFormat::MAX.to_attr(), "176400,24");
+        for text in [
+            "",
+            "96000",
+            "96000,",
+            ",24",
+            "192000,24",
+            "96000,32",
+            "96000,8",
+            "+96000,24",
+            "96000, 24",
+            "96000,24,1",
+            "32000,16",
+            "0,16",
+        ] {
+            assert_eq!(PcmFormat::parse(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn surround_stops_at_96_khz_and_stereo_reaches_176_4() {
+        for rate in PCM_RATES {
+            for bits in [PCM_BITS_16, PCM_BITS_24] {
+                let format = PcmFormat {
+                    rate_hz: rate,
+                    bits,
+                };
+                assert!(format.fits(2) && format.fits(6), "{format:?}");
+                assert_eq!(format.fits(8), rate <= 96_000, "{format:?}");
+                assert_eq!(format.fits(12), rate <= 96_000, "{format:?}");
+                assert!(!format.fits(4) && !format.fits(1), "{format:?}");
+            }
+        }
+        assert!(PcmFormat::MAX.covers(&PcmFormat::LEGACY));
+        assert!(!PcmFormat::LEGACY.covers(&PcmFormat::MAX));
+        assert!(
+            !PcmFormat {
+                rate_hz: 192_000,
+                bits: 24
+            }
+            .supported()
+        );
+    }
+
+    #[test]
+    fn hires_packets_stay_within_1200_bytes_and_step_by_frames() {
+        let hi = PcmFormat::MAX;
+        // 176.4 kHz 24-bit stereo: 200 frames, 1.134 ms, 1200 bytes.
+        assert_eq!(hi.frames_per_packet(2), Some(200));
+        assert_eq!(hi.packet_bytes(2), Some(1200));
+        assert_eq!(hi.frames_per_packet(8), None, "7.1 stops at 96 kHz");
+        let surround = PcmFormat {
+            rate_hz: 96_000,
+            bits: 24,
+        };
+        assert_eq!(surround.frames_per_packet(8), Some(50));
+        assert_eq!(surround.frames_per_packet(12), Some(33));
+        assert_eq!(surround.packet_bytes(12), Some(33 * 36));
+        for rate in PCM_RATES {
+            for bits in [PCM_BITS_16, PCM_BITS_24] {
+                for channels in [2, 6, 8, 12] {
+                    let format = PcmFormat {
+                        rate_hz: rate,
+                        bits,
+                    };
+                    if let Some(bytes) = format.packet_bytes(channels) {
+                        assert!(bytes <= HIRES_PCM_MAX_PAYLOAD, "{format:?} {channels}");
+                        assert!(
+                            bytes + usize::from(channels) * format.bytes_per_sample()
+                                > HIRES_PCM_MAX_PAYLOAD
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(hi.kbps(2), 8_467);
+        assert_eq!(surround.kbps(12), 27_648);
+        assert_eq!(PcmFormat::LEGACY.kbps(2), 1_536);
+    }
+
+    #[test]
     fn codec_and_layout_bits_are_distinct() {
         let codecs = [CODEC_OPUS, CODEC_PCM, CODEC_AC3, CODEC_EAC3];
         assert_eq!(codecs.iter().fold(0, |all, bit| all | bit), CODECS_ALL);
@@ -286,12 +520,17 @@ mod tests {
         };
         assert_eq!(last.encode(), [1, 2, 0xFF, 0xFF]);
         assert_eq!(
-            ChunkHeader::decode(&[2, 3, 0, 0, 9]),
+            ChunkHeader::decode(&[1, 3, 0, 0, 9]),
             Some(ChunkHeader {
                 first: true,
                 last: true,
                 frame_index: 0
             })
+        );
+        assert_eq!(
+            ChunkHeader::decode(&[2, 3, 0, 0, 9]),
+            None,
+            "only the version this decoder parses is read"
         );
         assert_eq!(ChunkHeader::decode(&[0, 1, 0, 0]), None);
         assert_eq!(ChunkHeader::decode(&[1, 1, 0]), None);

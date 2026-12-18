@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!--
         Nightjar type scale. Six roles, all in sp so they follow the system font scale. The theme maps
         Material's roles onto them (see Base.Theme.Nightjar), so components and layouts agree:
@@ -13,17 +13,21 @@
     -->
     <style name="TextAppearance.Nightjar.ScreenTitle" parent="TextAppearance.Material3.TitleLarge">
         <item name="android:textSize">22sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">28sp</item>
         <item name="lineHeight">28sp</item>
-        <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
-        <item name="fontFamily">?attr/nightjarFaceStrong</item>
+        <item name="android:fontFamily">?attr/nightjarFaceBold</item>
+        <item name="fontFamily">?attr/nightjarFaceBold</item>
+        <item name="android:fontWeight" tools:targetApi="p">700</item>
         <item name="android:letterSpacing">0</item>
     </style>
 
     <style name="TextAppearance.Nightjar.Title" parent="TextAppearance.Material3.TitleMedium">
         <item name="android:textSize">18sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
         <item name="lineHeight">24sp</item>
-        <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
-        <item name="fontFamily">?attr/nightjarFaceStrong</item>
+        <item name="android:fontFamily">?attr/nightjarFaceBold</item>
+        <item name="fontFamily">?attr/nightjarFaceBold</item>
+        <item name="android:fontWeight" tools:targetApi="p">700</item>
         <item name="android:letterSpacing">0</item>
     </style>
 
@@ -31,6 +35,7 @@
         <item name="android:fontFamily">?attr/nightjarFace</item>
         <item name="fontFamily">?attr/nightjarFace</item>
         <item name="android:textSize">16sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">24sp</item>
         <item name="lineHeight">24sp</item>
         <item name="android:letterSpacing">0</item>
     </style>
@@ -39,12 +44,14 @@
         <item name="android:fontFamily">?attr/nightjarFace</item>
         <item name="fontFamily">?attr/nightjarFace</item>
         <item name="android:textSize">14sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">20sp</item>
         <item name="lineHeight">20sp</item>
         <item name="android:letterSpacing">0</item>
     </style>
 
     <style name="TextAppearance.Nightjar.Label" parent="TextAppearance.Material3.LabelLarge">
         <item name="android:textSize">14sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">20sp</item>
         <item name="lineHeight">20sp</item>
         <item name="android:fontFamily">?attr/nightjarFaceStrong</item>
         <item name="fontFamily">?attr/nightjarFaceStrong</item>
@@ -55,6 +62,7 @@
         <item name="android:fontFamily">?attr/nightjarFace</item>
         <item name="fontFamily">?attr/nightjarFace</item>
         <item name="android:textSize">12sp</item>
+        <item name="android:lineHeight" tools:targetApi="p">16sp</item>
         <item name="lineHeight">16sp</item>
         <item name="android:letterSpacing">0</item>
     </style>
@@ -63,5 +71,34 @@
     <style name="TextAppearance.Nightjar.Mono" parent="TextAppearance.Nightjar.Caption">
         <item name="android:fontFamily">monospace</item>
         <item name="fontFamily">monospace</item>
+    </style>
+
+    <!--
+        Self-contained widget text appearances for RemoteViews. Home screen launchers inflate
+        RemoteViews under platform Theme.DeviceDefault (no Material3 / Nightjar theme attributes),
+        so these styles MUST have parent="" and literal sizes/fonts with ZERO ?attr/ references.
+    -->
+    <style name="TextAppearance.Nightjar.Widget.Title" parent="">
+        <item name="android:textSize">18sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="TextAppearance.Nightjar.Widget.Supporting" parent="">
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="TextAppearance.Nightjar.Widget.Label" parent="">
+        <item name="android:textSize">14sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="TextAppearance.Nightjar.Widget.Caption" parent="">
+        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:letterSpacing">0</item>
     </style>
 </resources>

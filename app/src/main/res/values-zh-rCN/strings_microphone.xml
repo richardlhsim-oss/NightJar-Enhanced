@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">此设备不支持：%1$s。麦克风将不经过这些处理直接发送。</string>
     <string name="mic_effect_not_on_device">此设备不支持</string>
     <string name="mic_failed">麦克风已停止工作，因此已静音。取消静音即可重试。</string>
+    <string name="title_list_mic_input_device">麦克风输入</string>
+    <string name="summary_list_mic_input_device">选择要发送的 Android 麦克风输入。自动模式会使用内置麦克风，让经典蓝牙耳机保持立体声音质。</string>
+    <string name="mic_input_auto">自动</string>
+    <string name="mic_input_builtin">内置麦克风</string>
+    <string name="mic_input_wired">有线耳麦</string>
+    <string name="mic_input_usb">USB 麦克风</string>
+    <string name="mic_input_bluetooth">蓝牙耳麦</string>
+    <string name="title_checkbox_mic_allow_bluetooth">允许使用蓝牙耳机麦克风</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">允许从经典蓝牙耳机（HFP/SCO）采集语音。启用后，经典蓝牙耳机的游戏音频会在开麦时从立体声切换为单声道通话音质；LE Audio 耳机仍保持立体声。</string>
+    <string name="stream_mic_input_menu">麦克风输入</string>
+    <string name="mic_input_sheet_active">当前输入：%1$s</string>
+    <string name="mic_input_sheet_not_connected">未连接</string>
+    <string name="mic_input_sheet_a2dp_protected">已保持经典蓝牙耳机立体声输出（使用内置麦克风）。</string>
+    <string name="mic_input_sheet_bt_sco_active">经典蓝牙耳机麦克风已启用（游戏音频当前为单声道通话模式）。</string>
+    <string name="mic_input_sheet_bt_blocked">请在下方开启“允许使用蓝牙耳机麦克风”以从经典蓝牙耳机录音。</string>
+    <string name="mic_input_sheet_bt_tradeoff">开启后可使用经典蓝牙耳机录音，但未静音时经典蓝牙音频会从立体声（A2DP）降为单声道（HFP）。LE Audio 仍保持立体声。</string>
 </resources>

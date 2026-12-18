@@ -851,32 +851,47 @@ pub fn build_disable_lizard_mode_request() -> [u8; FEATURE_REPORT_SIZE] {
 }
 
 /// Builds the combined SC26 link setup / keep-alive or teardown restore feature report (`0x87`):
-/// lizard mode (`0` while active, `1` on stop), IMU mode (`0x18` when active & enabled, else `0`),
-/// and Steam watchdog (`0` while active so firmware keeps custom state between keep-alives, `1`
-/// on stop to re-enable firmware fallback).
+/// - Active (`active == true`): disables lizard mode (`9 = 0`) and sets IMU mode (`48 = 0x18`
+///   when `imu_enabled`, else `0`), leaving `SETTING_STEAM_WATCHDOG_ENABLE` (`71`) untouched so
+///   the firmware's lizard-mode safety watchdog stays enabled and recovers lizard mode if the app
+///   crashes or loses the link.
+/// - Teardown (`active == false`): re-enables lizard mode (`9 = 1`), turns off IMU (`48 = 0`),
+///   and explicitly re-enables `SETTING_STEAM_WATCHDOG_ENABLE` (`71 = 1`).
 pub fn build_link_settings_request(active: bool, imu_enabled: bool) -> [u8; FEATURE_REPORT_SIZE] {
-    let lizard = u8::from(!active);
-    let watchdog = u8::from(!active);
-    let imu = if active && imu_enabled {
-        IMU_MODE_GYRO_ACCEL
+    if active {
+        let imu = if imu_enabled {
+            IMU_MODE_GYRO_ACCEL
+        } else {
+            IMU_MODE_OFF
+        }
+        .to_le_bytes();
+        build_feature_request(
+            CMD_SET_SETTINGS_VALUES,
+            &[
+                SETTING_LIZARD_MODE,
+                0,
+                0,
+                SETTING_IMU_MODE,
+                imu[0],
+                imu[1],
+            ],
+        )
     } else {
-        IMU_MODE_OFF
+        build_feature_request(
+            CMD_SET_SETTINGS_VALUES,
+            &[
+                SETTING_LIZARD_MODE,
+                1,
+                0,
+                SETTING_IMU_MODE,
+                0,
+                0,
+                SETTING_STEAM_WATCHDOG_ENABLE,
+                1,
+                0,
+            ],
+        )
     }
-    .to_le_bytes();
-    build_feature_request(
-        CMD_SET_SETTINGS_VALUES,
-        &[
-            SETTING_LIZARD_MODE,
-            lizard,
-            0,
-            SETTING_IMU_MODE,
-            imu[0],
-            imu[1],
-            SETTING_STEAM_WATCHDOG_ENABLE,
-            watchdog,
-            0,
-        ],
-    )
 }
 
 pub fn build_set_imu_mode_request(enabled: bool) -> [u8; FEATURE_REPORT_SIZE] {
@@ -1556,20 +1571,24 @@ mod tests {
         let keepalive = build_link_settings_request(true, true);
         assert_eq!(keepalive[0], FEATURES_REPORT_ID);
         assert_eq!(keepalive[1], CMD_SET_SETTINGS_VALUES);
-        assert_eq!(keepalive[2], 9);
+        assert_eq!(keepalive[2], 6);
         assert_eq!(
-            &keepalive[3..12],
-            &[
-                SETTING_LIZARD_MODE,
-                0,
-                0,
-                SETTING_IMU_MODE,
-                0x18,
-                0,
-                SETTING_STEAM_WATCHDOG_ENABLE,
-                0,
-                0
-            ]
+            &keepalive[3..9],
+            &[SETTING_LIZARD_MODE, 0, 0, SETTING_IMU_MODE, 0x18, 0]
+        );
+        // Active link settings must never disable SETTING_STEAM_WATCHDOG_ENABLE (71).
+        for triple in keepalive[3..3 + usize::from(keepalive[2])].as_chunks::<3>().0 {
+            assert_ne!(
+                triple[0], SETTING_STEAM_WATCHDOG_ENABLE,
+                "active link settings must not clear firmware watchdog"
+            );
+        }
+
+        let keepalive_no_imu = build_link_settings_request(true, false);
+        assert_eq!(keepalive_no_imu[2], 6);
+        assert_eq!(
+            &keepalive_no_imu[3..9],
+            &[SETTING_LIZARD_MODE, 0, 0, SETTING_IMU_MODE, 0, 0]
         );
 
         let restore = build_link_settings_request(false, false);

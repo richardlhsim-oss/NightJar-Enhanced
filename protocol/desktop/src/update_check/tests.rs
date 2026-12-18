@@ -119,6 +119,45 @@ fn check_now_asks_once_when_chosen_with_the_setting_off() {
     assert_eq!(updates.answer(), Some(Answer::Failed));
     assert_eq!(Answer::Failed.toast(), Some("Couldn’t check for updates"));
     assert_eq!(Answer::Found.toast(), None, "the notice says it");
+    assert!(matches!(updates.ui_status(), crate::ui::UpdateCheckStatus::Failed(_)));
+}
+
+#[test]
+fn ui_status_tracks_checking_available_up_to_date_and_failure() {
+    let installer = Installer::new("ui-status");
+    let count = Arc::new(Counting::default());
+    let digest = format!(r#","digest":"{DIGEST}""#);
+    *count.answer.lock().unwrap() = answer("v5.2.0", false, false, &setup_asset(&github_url(), &digest));
+    let net: Arc<dyn Transport> = count.clone();
+    let mut updates = Updates::begin(
+        false,
+        CopyKind::Installed,
+        net.clone(),
+        Some(installer.steps(net, local)),
+        "5.0.0",
+        || true,
+        Arc::new(|| {}),
+    );
+    assert_eq!(updates.ui_status(), crate::ui::UpdateCheckStatus::Idle);
+    assert!(updates.check_now());
+    assert_eq!(updates.ui_status(), crate::ui::UpdateCheckStatus::Checking);
+    wait_until("available", || {
+        updates.step();
+        !updates.checking()
+    });
+    assert_eq!(
+        updates.ui_status(),
+        crate::ui::UpdateCheckStatus::Available("5.2.0".into())
+    );
+    // Dismissing banner and re-checking when up to date switches to UpToDate.
+    updates.found = None;
+    *count.answer.lock().unwrap() = answer("v5.0.0", false, false, "");
+    assert!(updates.check_now());
+    wait_until("up to date", || {
+        updates.step();
+        !updates.checking()
+    });
+    assert_eq!(updates.ui_status(), crate::ui::UpdateCheckStatus::UpToDate);
 }
 
 #[test]
@@ -129,10 +168,10 @@ fn a_managed_copy_has_no_check_now() {
 }
 
 #[test]
-fn user_agent_names_macos_windows_and_linux_correctly() {
-    assert_eq!(user_agent("7.0.0", "macos"), "Nightjar/7.0.0 (macOS)");
-    assert_eq!(user_agent("7.0.0", "windows"), "Nightjar/7.0.0 (Windows)");
-    assert_eq!(user_agent("7.0.0", "linux"), "Nightjar/7.0.0 (Linux)");
+fn user_agent_is_plain_nightjar_for_every_os() {
+    assert_eq!(user_agent("7.0.0", "macos"), "Nightjar");
+    assert_eq!(user_agent("7.0.0", "windows"), "Nightjar");
+    assert_eq!(user_agent("7.0.0", "linux"), "Nightjar");
 }
 
 // A local server stands in for GitHub; the real WinHTTP or ureq talks to it.
@@ -240,9 +279,11 @@ impl Installer {
             allow,
             dir: self.dir.clone(),
             own_dir: true,
+            beside: None,
             marker: Some(self.marker()),
             stream_elsewhere: || false,
             setup_running: || false,
+            prepare: None,
             apply: Box::new(move |part, _| {
                 ran.lock().unwrap().push(std::fs::read(part).unwrap());
                 std::fs::remove_file(part).unwrap();
@@ -420,7 +461,7 @@ fn a_server_that_goes_silent_fails_the_download() {
     let (reply, _release) = held_reply(&bytes);
     let fixture = Fixture::start(move |_, _| reply.clone());
     let installer = Installer::new("silent");
-    let net: Arc<dyn Transport> = Arc::new(Native { agent: "Nightjar/test".into(), read_timeout: Duration::from_millis(300) });
+    let net: Arc<dyn Transport> = Arc::new(Native::with_read_timeout("Nightjar/test".into(), Duration::from_millis(300)));
     let mut updates = notice(Ok(asset_at(fixture.url("/setup"), &bytes)), Some(installer.steps(net, local)));
     updates.update_now();
     assert!(!finish(&mut updates), "Nightjar stays open");
@@ -721,9 +762,11 @@ fn the_appimage_flow_replaces_the_file_with_the_verified_download() {
         allow: local,
         dir: dir.clone(),
         own_dir: false,
+        beside: None,
         marker: None,
         stream_elsewhere: || false,
         setup_running: || false,
+        prepare: None,
         apply: Box::new(move |part, _| {
             self_update::replace_file(part, &copy).map_err(Failure::Apply)?;
             flag.store(true, Ordering::Relaxed);
@@ -736,6 +779,46 @@ fn the_appimage_flow_replaces_the_file_with_the_verified_download() {
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
     assert!(started.load(Ordering::Relaxed));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the new AppImage");
+}
+
+/// A Mac's copy out of the disk image takes seconds, so the download's thread makes it.
+#[test]
+fn what_would_hold_the_launcher_up_is_done_before_it_gets_the_download() {
+    let bytes = body();
+    let served = bytes.clone();
+    let fixture = Fixture::start(move |_, _| Reply::Body(served.clone()));
+    let installer = Installer::new("prepared");
+    let prepared = Arc::new(Mutex::new(Vec::new()));
+    let seen = prepared.clone();
+    let mut steps = installer.steps(native(), local);
+    steps.prepare = Some(Arc::new(move |part, asset, cancel| {
+        let thread = std::thread::current().name().map(str::to_owned);
+        seen.lock().unwrap().push((thread, std::fs::read(part).unwrap().len() as u64 == asset.size, cancel.load(Ordering::SeqCst)));
+        Ok(())
+    }));
+    let mut updates = notice(Ok(asset_at(fixture.url("/image"), &bytes)), Some(steps));
+    updates.update_now();
+    assert!(finish(&mut updates));
+    assert_eq!(*prepared.lock().unwrap(), [(Some("update-download".to_owned()), true, false)], "once, off the launcher's thread, with the whole file");
+    assert_eq!(installer.ran(), [bytes], "and then it is handed over");
+}
+
+#[test]
+fn a_download_that_cannot_be_prepared_is_not_handed_over() {
+    let bytes = body();
+    let served = bytes.clone();
+    let fixture = Fixture::start(move |_, _| Reply::Body(served.clone()));
+    let installer = Installer::new("unprepared");
+    let mut steps = installer.steps(native(), local);
+    steps.prepare = Some(Arc::new(|part, _, _| {
+        std::fs::remove_file(part).unwrap();
+        Err(Failure::Apply("no bundle".into()))
+    }));
+    let mut updates = notice(Ok(asset_at(fixture.url("/image"), &bytes)), Some(steps));
+    updates.update_now();
+    assert!(!finish(&mut updates), "Nightjar stays open");
+    assert_eq!(updates.failure, Some(Failure::Apply("no bundle".into())));
+    assert!(installer.ran().is_empty() && installer.parts() == 0 && !installer.marker().exists());
 }
 
 #[test]
@@ -790,15 +873,70 @@ fn a_skipped_version_is_not_offered_again_and_a_newer_one_is() {
 static ONLINE: AtomicBool = AtomicBool::new(false);
 
 #[test]
-fn a_launch_before_the_network_is_up_checks_once_it_is() {
+fn a_launch_before_the_network_is_up_makes_one_attempt_and_leaves_it_to_the_next_launch() {
     let count = Arc::new(Counting::default());
     *count.answer.lock().unwrap() = answer("v4.1.0", false, false, &setup_asset(&github_url(), &format!(r#","digest":"{DIGEST}""#)));
     let net: Arc<dyn Transport> = count.clone();
+    ONLINE.store(false, Ordering::SeqCst);
     let mut updates = Updates::begin(true, CopyKind::Portable, net, None, "4.0.0", || ONLINE.load(Ordering::SeqCst), Arc::new(|| {}));
-    std::thread::sleep(OFFLINE_RETRY * 5);
+    // No busy-wait for the network: the one attempt is skipped offline, nothing is asked.
+    std::thread::sleep(Duration::from_millis(200));
     assert!(updates.step().is_none() && updates.found.is_none());
     assert_eq!(count.gets.load(Ordering::Relaxed), 0, "nothing asked while offline");
     ONLINE.store(true, Ordering::SeqCst);
-    wait_until("no check once online", || { updates.step(); updates.found.is_some() });
+}
+
+#[test]
+fn an_automatic_check_inside_twelve_hours_asks_nothing_and_a_due_one_records_its_time() {
+    let file = folder("last-check").join("update-last-check.txt");
+    let now = now_ms();
+    std::fs::write(&file, now.to_string()).unwrap();
+    let count = Arc::new(Counting::default());
+    *count.answer.lock().unwrap() = answer("v4.1.0", false, false, &setup_asset(&github_url(), &format!(r#","digest":"{DIGEST}""#)));
+    let net: Arc<dyn Transport> = count.clone();
+    let mut updates = Updates::begin_inner(true, CopyKind::Portable, net.clone(), None, "4.0.0", || true, Arc::new(|| {}), Some(file.clone()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(updates.step().is_none() && updates.found.is_none());
+    assert_eq!(count.gets.load(Ordering::Relaxed), 0, "checked just now: nothing asked");
+    assert_eq!(read_last_check(&file), now, "the recorded time stands");
+
+    // Older than the interval: the check runs and records its own time.
+    let old = now - nightjar_policy::update::CHECK_INTERVAL_MS - 1;
+    std::fs::write(&file, old.to_string()).unwrap();
+    let mut due = Updates::begin_inner(true, CopyKind::Portable, net, None, "4.0.0", || true, Arc::new(|| {}), Some(file.clone()));
+    wait_until("no due check", || { due.step(); due.found.is_some() });
     assert_eq!(count.gets.load(Ordering::Relaxed), 1);
+    assert!(read_last_check(&file) > old, "the due check recorded its time");
+}
+
+#[test]
+fn probe_tries_later_addresses_and_interleaves_families_when_first_fails() {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+
+    let live = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_addr = live.local_addr().unwrap();
+
+    // Bind and immediately drop a TCP listener so its port refuses connections quickly.
+    let closed_v4 = {
+        let sock = TcpListener::bind("127.0.0.1:0").unwrap();
+        sock.local_addr().unwrap()
+    };
+    let unreach_v6_a = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 1);
+    let unreach_v6_b = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 2);
+
+    // First address(es) unreachable, live IPv4 address comes later: probe must still succeed,
+    // and ordering interleaves IPv4 ahead of a second unreachable IPv6.
+    let ordered = super::order_probe_addresses([unreach_v6_a, unreach_v6_b, closed_v4, live_addr]);
+    assert_eq!(ordered, vec![unreach_v6_a, closed_v4, unreach_v6_b, live_addr]);
+    assert!(super::any_address_reachable(
+        [unreach_v6_a, unreach_v6_b, live_addr],
+        Duration::from_millis(200),
+    ));
+
+    // When every address refuses, returns false.
+    let all_closed = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), closed_v4.port());
+    assert!(!super::any_address_reachable(
+        [unreach_v6_a, all_closed],
+        Duration::from_millis(100),
+    ));
 }

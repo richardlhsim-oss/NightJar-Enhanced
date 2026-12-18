@@ -24,7 +24,11 @@ pub enum SleepStep {
 pub enum PcPowerStep {
     /// The PC offers it: confirm, then spend `token`. `wake_from_off`: a wired wake target is
     /// ready, so the PC can likely be woken after a shutdown.
-    Offer { token: String, at: Handed, wake_from_off: bool },
+    Offer {
+        token: String,
+        at: Handed,
+        wake_from_off: bool,
+    },
     /// The PC took the request (202).
     Accepted,
     /// After the 202, Windows did not confirm it in time: the PC may still go down. The host's words.
@@ -42,7 +46,11 @@ pub enum UpdateStep {
 }
 
 impl SleepStep {
-    pub(crate) fn into_ui(self, handed: &mut HashMap<u64, Handed>, ask: u64) -> crate::hosts_model::SleepStep {
+    pub(crate) fn into_ui(
+        self,
+        handed: &mut HashMap<u64, Handed>,
+        ask: u64,
+    ) -> crate::hosts_model::SleepStep {
         match self {
             Self::Offer { token, at } => {
                 handed.insert(ask, at);
@@ -156,7 +164,10 @@ fn format_pc_power_failure(err: PcPowerFailure) -> String {
     }
 }
 
-pub(super) fn pc_power_token(host: &impl PcPowerHost, action: PcPower) -> Result<PcPowerStep, String> {
+pub(super) fn pc_power_token(
+    host: &impl PcPowerHost,
+    action: PcPower,
+) -> Result<PcPowerStep, String> {
     nightjar_core::hosts::power::pc_power_token(host, action)
         .map(|(token, at, wake_from_off)| PcPowerStep::Offer {
             token,
@@ -211,29 +222,49 @@ pub enum WakeStart {
     Relay { initial_status: String },
     /// Host offers away wake relay, but has no enrolled relay for this device.
     NoRelay { name: String },
+    /// Wake-on-LAN is turned off globally or for this PC.
+    Disabled,
     /// Host is no longer listed.
     Missing,
 }
 
 impl Hosts {
+    /// Whether Wake-on-LAN is allowed for `record`, honoring per-PC `wake_on_lan` overrides on top
+    /// of the active global/profile setting.
+    pub fn wake_on_lan_allowed(&self, record: &HostRecord) -> bool {
+        let base = crate::config::Settings {
+            wake_on_lan: self.wake_on_lan,
+            ..crate::config::Settings::default()
+        };
+        record.settings(&base).wake_on_lan
+    }
+
     pub fn start_wake(&mut self, id: u64, run: u64) -> WakeStart {
         let Some(host) = self.get(id) else {
             return WakeStart::Missing;
         };
+        if !self.wake_on_lan_allowed(&host.record) {
+            return WakeStart::Disabled;
+        }
         let offline = host.reach != Reach::Online;
         let on_network = super::wake_relay::on_pc_network(&host.record);
         let kept = self.wake_relay_keys.get(&host.record.unique_id);
         match super::wake_relay::choose_wake_path(offline, on_network, kept.as_ref()) {
             super::wake_relay::WakePath::Lan => WakeStart::Lan,
-            super::wake_relay::WakePath::NoRelay => {
-                WakeStart::NoRelay { name: host.display_name().to_owned() }
-            }
+            // A routed LAN or a missing subnet hint can look like an away network.
+            // As on Android, try the magic packets and show the relay hint on timeout.
+            super::wake_relay::WakePath::NoRelay if host.record.can_wake() => WakeStart::Lan,
+            super::wake_relay::WakePath::NoRelay => WakeStart::NoRelay {
+                name: host.display_name().to_owned(),
+            },
             super::wake_relay::WakePath::Relay(bundle) => {
                 if host.record.can_wake() {
                     let record = host.record.clone();
-                    let _ = std::thread::Builder::new().name("wake-lan-hint".into()).spawn(move || {
-                        let _ = crate::wol::wake(&record);
-                    });
+                    let _ = std::thread::Builder::new()
+                        .name("wake-lan-hint".into())
+                        .spawn(move || {
+                            let _ = crate::wol::wake(&record);
+                        });
                 }
                 let initial_status =
                     self.spawn_away_wake(id, run, host.display_name().to_owned(), *bundle);
@@ -244,6 +275,9 @@ impl Hosts {
 
     pub fn start_away_wake_fallback(&mut self, id: u64, run: u64) -> Option<String> {
         let host = self.get(id)?;
+        if !self.wake_on_lan_allowed(&host.record) {
+            return None;
+        }
         let super::wake_relay::KeptEntry::Relays(bundle) =
             self.wake_relay_keys.get(&host.record.unique_id)?
         else {
@@ -314,13 +348,28 @@ impl Hosts {
             #[cfg(not(test))]
             let (outcome, relays) =
                 super::wake_relay::run_away_wake(&bundle, &pc, &cancel, &mut progress);
-            Some(Event::WakeRelayDone { id, run, name: pc, outcome, relays })
+            Some(Event::WakeRelayDone {
+                id,
+                run,
+                name: pc,
+                outcome,
+                relays,
+            })
         });
         initial
     }
 
     pub fn wake(&self, id: u64, run: u64) {
         let Some(host) = self.get(id) else { return };
+        if !self.wake_on_lan_allowed(&host.record) {
+            let _ = self.sender.send(Event::Wake {
+                id,
+                run,
+                result: Err(tr("Wake-on-LAN is turned off in Settings.").to_owned()),
+            });
+            (self.waker)();
+            return;
+        }
         let record = host.record.clone();
         self.spawn("wake", move || {
             Some(Event::Wake {
@@ -338,7 +387,9 @@ impl Hosts {
     }
 
     pub fn sleep(&self, id: u64, ask: u64, token: String, at: Handed) {
-        self.sleep_step(id, ask, true, move |client| sleep_confirmed(client, token, at));
+        self.sleep_step(id, ask, true, move |client| {
+            sleep_confirmed(client, token, at)
+        });
     }
 
     fn sleep_step(
@@ -371,7 +422,9 @@ impl Hosts {
     }
 
     pub fn pc_power_offer(&self, id: u64, ask: u64, action: PcPower) {
-        self.pc_power_step(id, ask, action, false, move |client| pc_power_token(client, action));
+        self.pc_power_step(id, ask, action, false, move |client| {
+            pc_power_token(client, action)
+        });
     }
 
     pub fn pc_power(&self, id: u64, ask: u64, action: PcPower, token: String, at: Handed) {
@@ -432,9 +485,11 @@ impl Hosts {
                 result,
             });
             waker();
-            if follow && let Some(refusal) = pc_power_refusal(&*client, POWER_REFUSAL_READS, || {
-                std::thread::sleep(POWER_REFUSAL_POLL);
-            }) {
+            if follow
+                && let Some(refusal) = pc_power_refusal(&*client, POWER_REFUSAL_READS, || {
+                    std::thread::sleep(POWER_REFUSAL_POLL);
+                })
+            {
                 let message = match refusal {
                     LateRefusal::Refused(m) if !m.is_empty() => Err(m),
                     LateRefusal::Refused(_) => Err(PC_POWER_BUSY.into()),

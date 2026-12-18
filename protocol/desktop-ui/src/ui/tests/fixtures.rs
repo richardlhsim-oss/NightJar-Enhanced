@@ -14,7 +14,7 @@ pub(super) fn home_with_games(count: u32) -> Frames {
             store: None,
             installed: Some(true),
             running: false,
-            artwork: Artwork { cover: None, version: String::new() },
+            artwork: Artwork { cover: None, hero: None, version: String::new() },
             last_played: None,
             playtime_minutes: None,
             collections: Vec::new(),
@@ -308,7 +308,7 @@ pub(super) fn home_with_stores(games: &[(&str, &str, bool)]) -> Frames {
             store: (!key.is_empty()).then(|| Store { source: (*key).into(), id: n.to_string(), name: String::new() }),
             installed: Some(*installed),
             running: false,
-            artwork: Artwork { cover: None, version: String::new() },
+            artwork: Artwork { cover: None, hero: None, version: String::new() },
             last_played: None,
             playtime_minutes: None,
             collections: Vec::new(),
@@ -539,7 +539,7 @@ pub(super) fn cover_texture(f: &Frames, name: &str) -> egui::TextureHandle {
 /// A PC with one game in its list, and the launch of that game as app/launch.rs hands it to the scene.
 pub(super) fn launching() -> (Frames, ConnectingView) {
     let mut f = Frames::with(record("Living Room PC", true, true), Reach::Online, Some(answer(true, 0)), vec![nightjar_policy::http::App { name: "Racing Game".into(), ..game(7) }]);
-    let launch = ConnectingView { app: "Racing Game".into(), host: "Living Room PC".into(), stage: "Checking network profile".into(), host_id: f.hosts.list[0].id, app_id: 7 };
+    let launch = ConnectingView { app: "Racing Game".into(), host: "Living Room PC".into(), stage: "Checking network profile".into(), host_id: f.hosts.list[0].id, app_id: 7, notice: None };
     f.connecting = Some(launch.clone());
     f.settle();
     (f, launch)
@@ -559,6 +559,7 @@ pub(super) fn game_facts(genres: &[&str], themes: &[&str], normally_hours: u64) 
         hastily: Some(normally_hours * 3600 * 3 / 4),
         normally: Some(normally_hours * 3600),
         completely: Some(normally_hours * 3600 * 2),
+        ..Default::default()
     }
 }
 

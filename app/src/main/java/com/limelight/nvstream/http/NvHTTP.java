@@ -38,7 +38,6 @@ public class NvHTTP implements AutoCloseable {
     public static final String SECOND_SCREEN_PARAMETER = "rlSecondScreen";
     public static final int LINK_PROBE_BYTES = 4 * 1024 * 1024;
     public static final int LAUNCH_READ_TIMEOUT_SECONDS = 120;
-    public static final String USER_AGENT = "Nightjar/" + BuildConfig.VERSION_NAME;
     static final int MAX_XML_RESPONSE_BYTES = 256 * 1024;
     static final int MAX_APP_LIST_BYTES = 16 * 1024 * 1024;
 
@@ -201,11 +200,11 @@ public class NvHTTP implements AutoCloseable {
     }
 
     /**
-     * Populates session, LAN/WAN endpoints, capabilities, and host family flags from a
-     * Rust {@code server_info_json} object produced by {@code HostManager}.
+     * Adds the live session and capability fields to a Rust HostManager snapshot.
+     * Its top-level fields already contain the selected endpoints and last usable MAC.
      */
-    public static void applyServerInfoSnapshot(ComputerDetails target, Json.Obj snap, int httpPort) {
-        NvHttpJson.applyServerInfoSnapshot(target, snap, httpPort);
+    public static void applyServerInfoSnapshot(ComputerDetails target, Json.Obj snap) {
+        NvHttpJson.applyServerInfoSnapshot(target, snap);
     }
 
     private Json.Obj parseSnapshot(String serverInfo) throws XmlPullParserException, IOException {
@@ -453,6 +452,12 @@ public class NvHTTP implements AutoCloseable {
         return new ByteArrayInputStream(bytes);
     }
 
+    public InputStream getHeroArt(NvApp app) throws IOException {
+        byte[] bytes = NightjarHttpJni.getHeroArt(handle, app.getAppId());
+        if (bytes == null) throw new FileNotFoundException("Hero art not found");
+        return new ByteArrayInputStream(bytes);
+    }
+
     public static HostDisplayChoice launchDisplayChoice(ConnectionContext context, NvApp.Role role) {
         return NvHttpLaunch.launchDisplayChoice(context, role);
     }
@@ -537,6 +542,36 @@ public class NvHTTP implements AutoCloseable {
     public void sendClipboardImage(File png) throws IOException {
         try { NvHttpJson.unwrapClipboard(NightjarHttpJni.sendClipboardImageFile(handle, png.getAbsolutePath()), null); }
         catch (Json.SyntaxException e) { throw new IOException(e); }
+    }
+
+    /** Metadata returned by POST /api/v1/clipboard/blob for KIND_REF = 3. */
+    public static final class ClipboardBlobRef {
+        public final String id;
+        public final String mime;
+        public final long size;
+
+        public ClipboardBlobRef(String id, String mime, long size) {
+            this.id = id;
+            this.mime = mime;
+            this.size = size;
+        }
+    }
+
+    public ClipboardBlobRef uploadClipboardBlob(String mime, File file) throws IOException {
+        try {
+            Json.Obj reply = NvHttpJson.unwrapClipboard(
+                    NightjarHttpJni.uploadClipboardBlobFile(handle, mime, file.getAbsolutePath()), null);
+            Json.Obj ok = reply.getObject("ok");
+            return new ClipboardBlobRef(ok.getString("id"), ok.getString("mime"), ok.getLong("size"));
+        } catch (Json.SyntaxException e) { throw new IOException(e); }
+    }
+
+    public String downloadClipboardBlob(String id, File dest) throws IOException {
+        try {
+            Json.Obj reply = NvHttpJson.unwrapClipboard(
+                    NightjarHttpJni.downloadClipboardBlobToFile(handle, id, dest.getAbsolutePath()), null);
+            return reply.getString("ok");
+        } catch (Json.SyntaxException e) { throw new IOException(e); }
     }
 
     static Json.Obj unwrapOkObj(String raw, boolean xmlErrors) throws IOException, XmlPullParserException {

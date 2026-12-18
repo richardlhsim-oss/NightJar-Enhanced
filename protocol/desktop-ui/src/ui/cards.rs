@@ -30,7 +30,42 @@ pub(super) fn cover_height(width: f32) -> f32 {
     (width / t::COVER_ASPECT).floor()
 }
 
-/// The two colours of no-art gradient `pair`, top and bottom.
+/// WCAG relative luminance of an opaque colour.
+fn tile_luminance(color: Color32) -> f32 {
+    let linear = |c: u8| {
+        let v = f32::from(c) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+}
+
+/// The least contrast against the night canvas a tile stop may sink to: below it the darkest
+/// pairs melt into the canvas and an empty tile stops reading as a tile.
+const TILE_CANVAS_CONTRAST: f32 = 1.5;
+
+/// `color` lifted toward `toward` (its pair's other stop, hue kept) until it clears the night
+/// canvas by [`TILE_CANVAS_CONTRAST`]; unchanged when it already does.
+fn lift_off_canvas(color: Color32, toward: Color32) -> Color32 {
+    let canvas = tile_luminance(crate::theme::obsidian_ruby::NIGHT_CANVAS);
+    let goal = TILE_CANVAS_CONTRAST * (canvas + 0.05) - 0.05;
+    if tile_luminance(color) >= goal {
+        return color;
+    }
+    let blend = |t: f32| {
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        Color32::from_rgb(mix(color.r(), toward.r()), mix(color.g(), toward.g()), mix(color.b(), toward.b()))
+    };
+    for step in 1..=20 {
+        let lifted = blend(step as f32 / 20.0);
+        if tile_luminance(lifted) >= goal {
+            return lifted;
+        }
+    }
+    toward
+}
+
+/// The two colours of no-art gradient `pair`, top and bottom: the darkest stops lifted off the
+/// night canvas toward their pair's other stop, so every pair reads on the page it sits on.
 pub(super) fn tile_colors(pair: usize) -> (Color32, Color32) {
     const PAIRS: [(Color32, Color32); 12] = [
         (t::TILE_PAIR0_TOP, t::TILE_PAIR0_BOTTOM),
@@ -46,7 +81,8 @@ pub(super) fn tile_colors(pair: usize) -> (Color32, Color32) {
         (t::TILE_PAIR10_TOP, t::TILE_PAIR10_BOTTOM),
         (t::TILE_PAIR11_TOP, t::TILE_PAIR11_BOTTOM),
     ];
-    PAIRS[pair % PAIRS.len()]
+    let (top, bottom) = PAIRS[pair % PAIRS.len()];
+    (lift_off_canvas(top, bottom), lift_off_canvas(bottom, top))
 }
 
 /// How many covers fit a row `width` wide, and how wide each is: as many as fit at
@@ -70,6 +106,16 @@ pub(super) fn card_grid(width: f32, gap: f32) -> (usize, f32) {
     (columns as usize, ((width - gap * (columns - 1.0)) / columns).floor().clamp(CARD_W.min(width), CARD_MAX_W))
 }
 
+/// [`card_grid`] for `ui`'s row. On iPhone Duo a card that has the row to itself takes all of it: its
+/// screens are narrow enough, and a card that stops short leaves a gap beside it.
+pub(super) fn card_grid_on(ui: &Ui, gap: f32) -> (usize, f32) {
+    let width = ui.available_width();
+    match card_grid(width, gap) {
+        (1, _) if super::safe_area::duo(ui.ctx()).is_some() => (1, width.floor()),
+        grid => grid,
+    }
+}
+
 /// Where a cover's ⋮ goes on `shown`, the cover as it stands this frame. Logotypes sit at the top or
 /// the bottom left, so it takes the bottom right; only a running cover has its dot there, and that one
 /// takes the bottom left.
@@ -90,7 +136,9 @@ pub(super) fn cover_dots(ui: &mut Ui, cover: &Response, image: Rect, badge: Badg
     let id = cover.id.with("options");
     let shown = ui.ctx().data(|d| d.get_temp::<Rect>(cover.id.with("shown"))).unwrap_or(image);
     let rect = dots_rect(shown, badge);
-    let shown = cover.has_focus() || cover.contains_pointer();
+    let shown = cover.has_focus()
+        || cover.contains_pointer()
+        || super::safe_area::is_touch_device(ui.ctx());
     if !shown {
         return None;
     }
@@ -288,23 +336,37 @@ fn cover_shapes_with_title(
     glass::cover_finish(out, ctx, rect, r, rim_boost);
 }
 
+/// Where a tile's disc sits in `rect`: centre and radius. The radius scales by the rect's
+/// smaller side and the centre stays far enough from the top and bottom for the whole disc to
+/// fit between them, so on a landscape thumb the motif is a deliberate circle instead of a
+/// shape flattened by the rect's edges; on a portrait tile nothing moves, and the disc is
+/// still cut off only at the sides.
+pub(super) fn tile_disc(rect: Rect, hash: u32) -> (Pos2, f32) {
+    use nightjar_policy::tile::tile_disc_center;
+    let [cx, cy] = tile_disc_center(hash);
+    let radius = rect.width().min(rect.height()) * t::TILE_DISC_SCALE / 2.0;
+    let center = pos2(
+        rect.left() + rect.width() * cx,
+        (rect.top() + rect.height() * cy).clamp(rect.top() + radius, rect.bottom() - radius),
+    );
+    (center, radius)
+}
+
 /// A game without a cover: its own gradient and disc, the same on every client; renders its title
 /// inside when `show_title` is true (uncaptioned surfaces such as hero/app grids).
 fn tile_shapes(ui: &Ui, out: &mut Vec<Shape>, rect: Rect, text_w: f32, r: f32, title: &str, show_title: bool) {
-    use nightjar_policy::tile::{tile_disc_center, tile_pair, title_hash};
+    use nightjar_policy::tile::{tile_pair, title_hash};
     let ctx = ui.ctx();
     let hash = title_hash(title);
     let (top, bottom) = tile_colors(tile_pair(hash));
     let fill = glass::gradient(rect, 165.0, &[(0.0, top), (1.0, bottom)]);
     glass::shaded(out, ctx, rect, r, &[], &fill);
     // The disc is cut off at the tile's sides, never near its round corners.
-    let [cx, cy] = tile_disc_center(hash);
-    let center = pos2(rect.left() + rect.width() * cx, rect.top() + rect.height() * cy);
-    let radius = rect.width() * t::TILE_DISC_SCALE / 2.0;
+    let (center, radius) = tile_disc(rect, hash);
     let edge: Vec<Pos2> = (0..64)
         .map(|i| {
             let a = i as f32 / 64.0 * std::f32::consts::TAU;
-            pos2((center.x + radius * a.cos()).clamp(rect.left(), rect.right()), (center.y + radius * a.sin()).clamp(rect.top(), rect.bottom()))
+            pos2((center.x + radius * a.cos()).clamp(rect.left(), rect.right()), center.y + radius * a.sin())
         })
         .collect();
     out.push(Shape::convex_polygon(edge, Color32::WHITE.gamma_multiply(t::TILE_DISC_ALPHA), Stroke::NONE));
@@ -375,14 +437,30 @@ pub(super) enum Badge {
 /// A game's cover, `width` wide at 2:3, its title on one line under it. Pointed at it rises a
 /// little and its rim brightens; focus springs it bigger, over its neighbours, with the ring. Its
 /// slot never changes size.
+#[cfg(test)]
 pub(super) fn poster(ui: &mut Ui, cover_id: Id, name: &str, art: Option<&Art>, badge: Badge, width: f32) -> Response {
-    cover_slot(ui, cover_id, name, art, badge, width, true)
+    cover_slot(ui, cover_id, name, art, badge, None, width, true)
+}
+
+/// Like [`poster`], painting a clean edge-to-edge 2:3 cover with a vivid circular store badge
+/// (`ui/store_badges.rs`), zero unfocused gray caption text below art posters, and a focus/hover
+/// bottom gradient scrim revealing bold white title + Ruby play cue.
+pub(super) fn poster_with_store(
+    ui: &mut Ui,
+    cover_id: Id,
+    name: &str,
+    art: Option<&Art>,
+    badge: Badge,
+    store_key: Option<&str>,
+    width: f32,
+) -> Response {
+    cover_slot(ui, cover_id, name, art, badge, Some(store_key), width, false)
 }
 
 /// A cover of an app grid: no label, as its art carries its title and so does a tile. Until the art
 /// comes the placeholder holds the name; a screen reader always hears it.
 pub(super) fn bare_poster(ui: &mut Ui, cover_id: Id, name: &str, art: Option<&Art>, badge: Badge, width: f32) -> Response {
-    cover_slot(ui, cover_id, name, art, badge, width, false)
+    cover_slot(ui, cover_id, name, art, badge, None, width, false)
 }
 
 /// A place in a grid while the list is on its way: where a cover will land, so nothing moves. Its
@@ -449,7 +527,17 @@ fn placeholder_title(ui: &Ui, out: &mut Vec<Shape>, rect: Rect, name: &str) {
     out.push(Shape::galley(rect.left_top() + Vec2::splat(inset), galley, *ON_SURFACE_VARIANT));
 }
 
-fn cover_slot(ui: &mut Ui, cover_id: Id, name: &str, art: Option<&Art>, badge: Badge, width: f32, captioned: bool) -> Response {
+#[allow(clippy::too_many_arguments)]
+fn cover_slot(
+    ui: &mut Ui,
+    cover_id: Id,
+    name: &str,
+    art: Option<&Art>,
+    badge: Badge,
+    store_badge: Option<Option<&str>>,
+    width: f32,
+    captioned: bool,
+) -> Response {
     let height = cover_height(width);
     let caption = if captioned { POSTER_CAPTION } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height + caption), Sense::hover());
@@ -475,15 +563,95 @@ fn cover_slot(ui: &mut Ui, cover_id: Id, name: &str, art: Option<&Art>, badge: B
     if !captioned && matches!(art, Some(Art::Loading | Art::Dropped)) {
         placeholder_title(ui, &mut shapes, shown, name);
     }
+    let active = feel.hovered || feel.focused;
+    let has_art = matches!(art, Some(Art::Ready(_)));
+    if active && !high_contrast() {
+        // Crisp bottom gradient scrim on focused/hovered covers revealing bold white title + Ruby play cue.
+        let scrim_grad = glass::gradient(
+            shown,
+            180.0,
+            &[
+                (0.0, Color32::TRANSPARENT),
+                (0.42, Color32::TRANSPARENT),
+                (0.72, Color32::from_black_alpha(132)),
+                (1.0, Color32::from_black_alpha(228)),
+            ],
+        );
+        glass::shaded(&mut shapes, &ctx, shown, t::RADIUS_COVER, &[0.42, 0.72], &scrim_grad);
+        if badge == Badge::None {
+            let play_pill = Rect::from_min_size(
+                pos2(shown.left() + 9.0, shown.bottom() - 9.0 - 26.0),
+                Vec2::splat(26.0),
+            );
+            shapes.push(Shape::circle_filled(
+                play_pill.center() + vec2(0.0, 1.5),
+                13.5,
+                Color32::from_black_alpha(110),
+            ));
+            shapes.push(Shape::circle_filled(
+                play_pill.center(),
+                13.0,
+                crate::theme::obsidian_ruby::RUBY_FILL,
+            ));
+            shapes.push(Shape::circle_stroke(
+                play_pill.center(),
+                12.5,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
+            ));
+            shapes.extend(icons::shapes(
+                Icon::Play,
+                Rect::from_center_size(play_pill.center() + vec2(0.9, 0.0), Vec2::splat(12.0)),
+                Color32::WHITE,
+            ));
+        }
+        // Reveal bold white game title cleanly inside the bottom scrim on focused/hovered artwork covers.
+        if !captioned && has_art {
+            let inset_x = 10.0;
+            let room = (shown.width() - 2.0 * inset_x).max(40.0);
+            let mut job = egui::text::LayoutJob::simple(
+                name.to_owned(),
+                semibold(13.5),
+                Color32::WHITE,
+                room,
+            );
+            job.wrap.max_rows = 2;
+            job.wrap.overflow_character = Some('\u{2026}');
+            let galley = ui.painter().layout_job(job);
+            let bottom_clearance = 42.0;
+            let title_y = (shown.bottom() - bottom_clearance - galley.size().y).max(shown.center().y);
+            shapes.push(Shape::galley(pos2(shown.left() + inset_x, title_y), galley, Color32::WHITE));
+        }
+    }
     match badge {
         Badge::None => {}
         Badge::Running => running_dot(&mut shapes, shown),
         Badge::NotInstalled => {
-            glass::solid(&mut shapes, &ctx, shown, t::RADIUS_COVER, Color32::from_black_alpha(120));
-            let words = ui.painter().layout_no_wrap(tr("Not installed").to_owned(), semibold(text::CAPTION), Color32::WHITE);
-            let pill = Rect::from_min_size(shown.left_bottom() + vec2(space::S, -space::S - space::XL), vec2(words.size().x + 2.0 * space::M, space::XL));
-            glass::solid(&mut shapes, &ctx, pill, space::XL / 2.0, SCRIM);
+            glass::solid(&mut shapes, &ctx, shown, t::RADIUS_COVER, Color32::from_black_alpha(92));
+            let words = ui.painter().layout_no_wrap(tr("Not installed").to_owned(), semibold(10.5), Color32::WHITE);
+            let pill_h = 22.0;
+            let pill_w = (words.size().x + 14.0).min(shown.width() - 44.0);
+            // Bottom-left corner stays clear of cover logotypes across the upper poster area and
+            // balances horizontally with the circular store badge at bottom-right.
+            let pill_y = shown.bottom() - 8.0 - pill_h;
+            let pill = Rect::from_min_size(pos2(shown.left() + 8.0, pill_y), vec2(pill_w, pill_h));
+            glass::solid(&mut shapes, &ctx, pill, pill_h / 2.0, Color32::from_rgba_premultiplied(12, 14, 20, 214));
+            glass::rim(&mut shapes, &ctx, pill, pill_h / 2.0, 1.0, &|_| Color32::from_rgba_unmultiplied(255, 255, 255, 62));
             shapes.push(Shape::galley(pill.center() - words.size() / 2.0, words, Color32::WHITE));
+        }
+    }
+    if let Some(store_key) = store_badge {
+        let badge_sz = super::store_badges::CORNER_BADGE_SIZE;
+        let dots_here = (active || super::safe_area::is_touch_device(&ctx)) && badge != Badge::Running;
+        if !dots_here {
+            let badge_pos = match badge {
+                // Keep clear of the bottom-right running status disc.
+                Badge::Running => pos2(shown.right() - 8.0 - badge_sz, shown.top() + 8.0),
+                Badge::None | Badge::NotInstalled => {
+                    pos2(shown.right() - 8.0 - badge_sz, shown.bottom() - 8.0 - badge_sz)
+                }
+            };
+            let badge_rect = Rect::from_min_size(badge_pos, Vec2::splat(badge_sz));
+            shapes.extend(super::store_badges::corner_badge_shapes(badge_rect, store_key));
         }
     }
     if feel.focused {
@@ -564,7 +732,7 @@ pub(super) fn caption_offset(text_w: f32, room: f32, focused: bool, motion: bool
 /// them all.
 pub(super) fn all_tile(ui: &mut Ui, count: usize, said: &str, width: f32) -> Response {
     let height = cover_height(width);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height + POSTER_CAPTION), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with("all-tile"), Sense::click());
     let label = trf("All {}", &[&count]);
     // "All 12" on the tile; a screen reader hears whose games: "All Steam games, 12".
@@ -708,7 +876,7 @@ pub(super) fn request_cover(
     }
 }
 
-/// Asks for a cover the page needs wherever its card is, when the PC can send it. Every page asks
+/// Asks for a cover the page needs wherever its card is, from disk or its PC. Every page asks
 /// for an app's cover at the one version its PC gives it ([`Host::cover_version`]).
 ///
 /// A cover that is here is noted as in use, so it is not given up for room while a page needs
@@ -720,11 +888,7 @@ pub(super) fn request_cover_unseen(ui: &Ui, view: &View<'_>, host: u64, app: u32
     if let Some(Art::Ready(texture)) = pc.art.get(&(app as i32)) {
         crate::hosts::cover_used(ui.ctx(), texture);
     }
-    if pc.reach != Reach::Online && !pc.art_dropped(app as i32) {
-        return;
-    }
-    let version = pc.cover_version(app as i32);
-    if pc.art_wanted(app as i32, version) {
+    if let Some(version) = pc.cover_request(app as i32) {
         commands.push(Command::RequestArt { host, app: app as i32, version: version.to_owned() });
     }
 }

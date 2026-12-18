@@ -16,6 +16,7 @@
 //! sees them, and starts an attempt on [`ControlHandle::network_changed`] or after a second
 //! without a word from the host.
 
+pub(crate) mod direct_input;
 mod handle;
 mod socket;
 mod waker;
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use handle::{lock, Shared};
 #[cfg(test)]
 use socket::{enet_disconnect, poll_millis, Marking};
-use socket::{datagram_lost, mark_for_connect, ControlSocket, SendFailures};
+use socket::{datagram_lost, mark_for_connect, ControlSocket, ReadinessWaiter, SendFailures};
 #[cfg(test)]
 use waker::wake_bind;
 use waker::Waker;
@@ -72,16 +73,16 @@ const DISCONNECT_PROCESS_WAIT: Duration = Duration::from_secs(1);
 const SILENT_STOP_AFTER: Duration = Duration::from_secs(2);
 /// Longest sleep between control-thread services. A datagram ends the wait at once and ENet's own
 /// resend and ping deadlines end it when sooner; this cap only bounds what neither reports, such
-/// as the lost-block report's early deadline or a timer that moved after the wait began.
-const MAX_IDLE_WAIT: Duration = Duration::from_millis(10);
+/// as a timer that moved after the wait began.
+const MAX_IDLE_WAIT: Duration = Duration::from_millis(50);
 /// After a failed roaming attempt, the next silence starts another this long later at the
 /// earliest.
 const ROAM_RETRY_AFTER: Duration = Duration::from_secs(10);
 
 /// How long the control thread may sleep before its next service: the earliest of ENet's next
-/// resend or ping (`enet`) and the session and roaming timers, capped at `MAX_IDLE_WAIT`. A timer
-/// already due gives zero, so a due timer is served at once.
-fn service_wait(now: Instant, enet: Option<Duration>, timers: [Option<Instant>; 2]) -> Duration {
+/// resend or ping (`enet`) and the session, roaming, and held-disconnect timers, capped at
+/// `MAX_IDLE_WAIT`. A timer already due gives zero, so a due timer is served at once.
+fn service_wait(now: Instant, enet: Option<Duration>, timers: [Option<Instant>; 3]) -> Duration {
     let mut wait = MAX_IDLE_WAIT;
     if let Some(enet) = enet {
         wait = wait.min(enet);
@@ -115,6 +116,8 @@ pub struct ControlClient {
     disconnect_released_at: Option<Instant>,
     /// Present when both sides have roaming on.
     roaming: Option<Roaming>,
+    /// Present when the host advertised `a=x-rl-direct-input:1` and input is enabled.
+    direct_input: Option<Arc<direct_input::DirectInputSender>>,
     roam_triggers: RoamTriggers,
     roam_events: Vec<RoamEvent>,
     /// Taken input, kept in a reusable flat buffer so each pass allocates nothing per packet.
@@ -215,8 +218,11 @@ pub fn connect(
     let bound = socket.local_addr()?;
     let waker = Waker::new(bound)?;
     let roaming = config.roaming && caps.client_roaming;
+    let direct_input_enabled = caps.direct_input && !config.input_disabled;
+    let waiter = ReadinessWaiter::new(&socket);
     let control_socket = ControlSocket {
         socket,
+        waiter,
         host_ip: None,
         roam_inbox: VecDeque::new(),
         roaming,
@@ -272,7 +278,7 @@ pub fn connect(
         }),
         stop: AtomicBool::new(false),
         wake_pending: AtomicBool::new(false),
-        contact_lost: AtomicBool::new(false),
+        contact_lost: Arc::new(AtomicBool::new(false)),
         rtt: Mutex::new(None),
         goodbye: AtomicBool::new(false),
         roaming,
@@ -289,7 +295,9 @@ pub fn connect(
         let stop = shared.clone();
         interrupt.on_interrupt(move || {
             stop.stop.store(true, Ordering::Release);
-            stop.waker.wake();
+            if !stop.wake_pending.swap(true, Ordering::AcqRel) {
+                stop.waker.wake();
+            }
         })
     });
     let deadline = Instant::now() + config.connect_timeout;
@@ -327,7 +335,11 @@ pub fn connect(
                     }
                     return Err(ConnectError::TimedOut);
                 }
-                let wait = service_wait(now, host.next_service_in(peer), [Some(deadline), None]);
+                let wait = service_wait(
+                    now,
+                    host.next_service_in(peer),
+                    [Some(deadline), None, None],
+                );
                 host.socket().wait(wait);
             }
         }
@@ -348,12 +360,31 @@ pub fn connect(
         0,
     );
     lock(&shared.session).start(Instant::now());
+    let direct_input = if direct_input_enabled {
+        host.socket().socket.try_clone().ok().map(|cloned| {
+            let remote = host
+                .peer(peer)
+                .address()
+                .unwrap_or(config.remote);
+            let sender = Arc::new(direct_input::DirectInputSender::new(
+                *key,
+                cloned,
+                remote,
+                shared.contact_lost.clone(),
+            ));
+            lock(&shared.input).set_direct_input(Some(sender.clone()));
+            sender
+        })
+    } else {
+        None
+    };
     let client = ControlClient {
         host,
         peer,
         shared,
         roaming: roaming
             .then(|| Roaming::with_seq(key, config.peer_timeout(), config.roam_seq.clone())),
+        direct_input,
         config,
         disconnect_held_since: None,
         disconnect_released_at: None,
@@ -406,11 +437,11 @@ impl ControlClient {
     }
 
     fn contact_lost(&self, now: Instant) -> bool {
-        if !self.config.grace_enabled() {
-            return false;
-        }
         if self.host.peer(self.peer).state() != PeerState::Connected {
             return true;
+        }
+        if !self.config.grace_enabled() {
+            return false;
         }
         self.host
             .socket()
@@ -438,12 +469,14 @@ impl ControlClient {
             if drain_input {
                 queue.drain_batch(now, contact_lost, &mut self.input);
                 None
-            } else if window_full && !contact_lost && queue.len() < INPUT_HOLD_LIMIT {
-                // The acknowledgement that opens the window wakes the loop (see `run`).
-                self.input_waits_for_window = !queue.is_empty();
-                None
             } else {
-                queue.poll_batch(now, contact_lost, &mut self.input)
+                let hold_reliable =
+                    window_full && !contact_lost && queue.len() < INPUT_HOLD_LIMIT;
+                let (wake, waited) =
+                    queue.poll_batch_with_window(now, contact_lost, hold_reliable, &mut self.input);
+                // The acknowledgement that opens the window wakes the loop (see `run`).
+                self.input_waits_for_window = waited;
+                wake
             }
         };
         self.video_signals.clear();
@@ -614,11 +647,33 @@ impl ControlClient {
         }
     }
 
+    fn held_disconnect_deadline(&self) -> Option<Instant> {
+        self.disconnect_held_since
+            .map(|since| since + DISCONNECT_RECEIVE_WAIT)
+            .or_else(|| {
+                self.disconnect_released_at
+                    .map(|at| at + DISCONNECT_PROCESS_WAIT)
+            })
+    }
+
     fn install_next_socket(&mut self) {
         if self.roaming.is_some()
             && let Some(socket) = lock(&self.shared.next_socket).take()
         {
             self.host.socket_mut().replace(socket);
+            if let Some(direct) = &self.direct_input {
+                match self.host.socket().socket.try_clone() {
+                    Ok(cloned) => {
+                        let remote = self
+                            .host
+                            .peer(self.peer)
+                            .address()
+                            .unwrap_or(self.config.remote);
+                        direct.update_socket(cloned, remote);
+                    }
+                    Err(_) => direct.clear(),
+                }
+            }
         }
     }
 
@@ -645,6 +700,9 @@ impl ControlClient {
             };
             let roam_timer = self.roam(Instant::now());
             if let Some(error) = self.deliver(&mut on_event) {
+                if let Some(direct) = &self.direct_input {
+                    direct.clear();
+                }
                 // The host will not acknowledge a graceful disconnect after terminating.
                 self.host.peer_mut(self.peer).disconnect_now(0);
                 self.host.flush();
@@ -667,13 +725,16 @@ impl ControlClient {
             let wait = service_wait(
                 now,
                 self.host.next_service_in(self.peer),
-                [timer, roam_timer],
+                [timer, roam_timer, self.held_disconnect_deadline()],
             );
             self.host.socket().wait(wait);
         }
     }
 
     fn teardown(&mut self, on_event: &mut impl FnMut(ControlEvent)) {
+        if let Some(direct) = &self.direct_input {
+            direct.clear();
+        }
         let now = Instant::now();
         lock(&self.shared.input).stop();
         self.transmit(now, true);
@@ -707,7 +768,7 @@ impl ControlClient {
                 let wait = service_wait(
                     now,
                     self.host.next_service_in(self.peer),
-                    [Some(deadline), None],
+                    [Some(deadline), None, None],
                 );
                 self.host.socket().wait(wait);
             }

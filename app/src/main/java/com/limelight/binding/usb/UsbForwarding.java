@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.binding.input.driver.UsbDriverService;
+import com.limelight.binding.input.haptics.UsbRumbleCompanion;
+import com.limelight.binding.input.haptics.UsbWaveformCompanion;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
@@ -36,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -49,9 +52,11 @@ public final class UsbForwarding {
     // Not the input drivers' "com.limelight.USB_PERMISSION": their receiver would open the device too.
     static final String ACTION_PERMISSION = "com.limelight.USB_FORWARDING_PERMISSION";
     private static final int PENDING = -1;
-    // The devices forwarded whenever they are plugged in during a stream, by autoKey.
+    // The devices forwarded whenever they are plugged in during a stream, and devices hidden from
+    // forwarding (never offered or auto-attached), both keyed by autoKey (vid:pid).
     static final String AUTO_PREFS = "usb_forwarding";
     static final String AUTO_KEY = "auto";
+    static final String IGNORED_KEY = "ignored";
 
     /** The Rust engine's forwarder; MoonBridge outside tests. */
     interface Bridge {
@@ -146,17 +151,22 @@ public final class UsbForwarding {
     private final Opener opener;
     private final ExecutorService worker;
     private final Messages messages;
-    private DeviceReleaser deviceReleaser = UsbDriverService::releaseActiveDevice;
+    private DeviceReleaser deviceReleaser = device -> {
+        UsbDriverService.releaseActiveDevice(device);
+        UsbWaveformCompanion.releaseActiveDevice(device);
+        UsbRumbleCompanion.releaseActiveDevice(device);
+    };
     long releaseWaitMs = 4000L;
     private final Handler main = new Handler(Looper.getMainLooper());
     // By usbfs path, while it is forwarded or being attached.
     private final Map<String, Forwarded> forwarded = Collections.synchronizedMap(new LinkedHashMap<>());
     private final Set<String> asking = Collections.synchronizedSet(new HashSet<>());
     private final Set<String> auto;
-    private boolean started;
-    private boolean stopped;
+    private final Set<String> ignored;
+    private volatile boolean started;
+    private volatile boolean stopped;
     // Once the PC is known to take USB devices: auto's devices are attached as they are plugged in.
-    private boolean autoActive;
+    private volatile boolean autoActive;
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override
@@ -166,12 +176,18 @@ public final class UsbForwarding {
             if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(intent.getAction())) {
                 unplugged(device);
             } else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
-                if (autoActive && isAuto(device) && forwardable(device)) attachIfIdle(device);
+                if (autoActive && isAuto(device) && !isIgnored(device) && forwardable(device)) attachIfIdle(device);
             } else if (ACTION_PERMISSION.equals(intent.getAction()) && asking.remove(device.getDeviceName())) {
-                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                if (isIgnored(device)) {
+                    UsbDriverService.onForwardingEnded(device);
+                    UsbWaveformCompanion.onForwardingEnded(device);
+                    UsbRumbleCompanion.onForwardingEnded(device);
+                } else if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
                     open(device);
                 } else {
                     UsbDriverService.onForwardingEnded(device);
+                    UsbWaveformCompanion.onForwardingEnded(device);
+                    UsbRumbleCompanion.onForwardingEnded(device);
                     say(R.string.usb_forwarding_permission_denied, name(device));
                 }
             }
@@ -205,29 +221,44 @@ public final class UsbForwarding {
         this.opener = opener != null ? opener : this::openConnection;
         this.worker = worker;
         this.messages = messages;
-        this.auto = new HashSet<>(context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE)
-                .getStringSet(AUTO_KEY, Collections.emptySet()));
+        android.content.SharedPreferences prefs = context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE);
+        this.ignored = ConcurrentHashMap.newKeySet();
+        this.ignored.addAll(prefs.getStringSet(IGNORED_KEY, Collections.emptySet()));
+        this.auto = ConcurrentHashMap.newKeySet();
+        this.auto.addAll(prefs.getStringSet(AUTO_KEY, Collections.emptySet()));
+        this.auto.removeAll(this.ignored);
         syncPersistentPermission(context, prefConfig.usbForwarding || !auto.isEmpty());
+    }
+
+    /** Android TV (Leanback) USB permission dialogs never persist "Always allow" across detach. */
+    static boolean isAndroidTv(Context context) {
+        PackageManager packages = context != null ? context.getPackageManager() : null;
+        return packages != null && packages.hasSystemFeature(PackageManager.FEATURE_LEANBACK);
     }
 
     /**
      * Android offers "Always allow" in its USB permission dialog, and keeps the answer after the app restarts, only for
      * a device an activity of the app is declared for. Any device may be forwarded, so the catch-all declaration is on
      * while forwarding is: off, plugging in a keyboard or a drive asks nothing of Nightjar.
+     *
+     * <p>On Android TV ({@link PackageManager#FEATURE_LEANBACK}), AOSP's TV USB permission dialogs never
+     * persist grants across detach, so keeping the catch-all enabled only causes unwanted prompts for
+     * built-in USB devices such as projector cameras (nightjar#369); keep it disabled on Android TV.
      */
     public static void syncPersistentPermission(Context context, boolean enabled) {
-        PackageManager packages = context.getPackageManager();
+        PackageManager packages = context != null ? context.getPackageManager() : null;
         if (packages == null) return;
+        boolean effective = enabled && !isAndroidTv(context);
         ComponentName component = new ComponentName(context, UsbAttachedActivity.Forwarding.class);
-        int wanted = enabled ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+        int wanted = effective ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
         try {
             // The manifest declares it disabled, so the default state counts as off.
             boolean on = packages.getComponentEnabledSetting(component) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
-            if (on == enabled) return;
+            if (on == effective) return;
             packages.setComponentEnabledSetting(component, wanted, PackageManager.DONT_KILL_APP);
         } catch (RuntimeException e) {
             // A device policy may forbid it; the permission is then asked for every time, as before.
-            LimeLog.warning("USB: cannot " + (enabled ? "enable" : "disable") + " the forwarding filter: " + e);
+            LimeLog.warning("USB: cannot " + (effective ? "enable" : "disable") + " the forwarding filter: " + e);
         }
     }
 
@@ -247,6 +278,7 @@ public final class UsbForwarding {
         String path = device.getDeviceName();
         for (UsbForwarding instance : activeInstances) {
             if (instance.stopped || !instance.started) continue;
+            if (instance.isIgnored(device)) continue;
             if ((path != null && (instance.forwarded.containsKey(path) || instance.asking.contains(path)))
                     || (instance.autoActive && instance.isAuto(device))) {
                 return true;
@@ -260,12 +292,18 @@ public final class UsbForwarding {
         return String.format(Locale.ROOT, "%04x:%04x", device.getVendorId(), device.getProductId());
     }
 
-    /** Whether {@code device} is on the persistent automatic USB forwarding list. */
+    /** Public model key (`vid:pid`) for deduplicating identical USB models in UI pickers. */
+    public static String modelKey(UsbDevice device) {
+        return autoKey(device);
+    }
+
+    /** Whether {@code device} is on the persistent automatic USB forwarding list (and not hidden). */
     public static boolean isAutoForwarded(Context context, UsbDevice device) {
         if (context == null || device == null) return false;
-        return context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE)
-                .getStringSet(AUTO_KEY, Collections.emptySet())
-                .contains(autoKey(device));
+        android.content.SharedPreferences prefs = context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE);
+        String key = autoKey(device);
+        if (prefs.getStringSet(IGNORED_KEY, Collections.emptySet()).contains(key)) return false;
+        return prefs.getStringSet(AUTO_KEY, Collections.emptySet()).contains(key);
     }
 
     /** Overrides the callback invoked to release an in-process USB controller driver before opening a device. */
@@ -273,29 +311,86 @@ public final class UsbForwarding {
         this.deviceReleaser = releaser;
     }
 
+    /** Whether the device is hidden from forwarding (never offered or auto-attached). */
+    public boolean isIgnored(UsbDevice device) {
+        return device != null && ignored.contains(autoKey(device));
+    }
+
     /** Whether the device is attached to the PC whenever it is plugged in during a stream. */
     public boolean isAuto(UsbDevice device) {
-        return auto.contains(autoKey(device));
+        return device != null && !isIgnored(device) && auto.contains(autoKey(device));
     }
 
     /**
      * The user ticked the devices to forward automatically among {@code devices}; the ones newly ticked are attached
-     * now too. Devices not plugged in keep their place on the list.
+     * now too. Devices not plugged in keep their place on the list. Ticking a device clears any ignore entry for it.
      */
     public void setAuto(List<UsbDevice> devices, boolean[] ticked) {
         if (stopped) return;
         List<UsbDevice> added = new ArrayList<>();
+        boolean ignoredChanged = false;
         for (int i = 0; i < devices.size(); i++) {
             String key = autoKey(devices.get(i));
-            if (ticked[i] ? auto.add(key) : auto.remove(key)) {
-                if (ticked[i]) added.add(devices.get(i));
+            if (ticked[i]) {
+                if (ignored.remove(key)) ignoredChanged = true;
+                if (auto.add(key)) added.add(devices.get(i));
+            } else {
+                auto.remove(key);
             }
         }
-        context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE).edit()
-                .putStringSet(AUTO_KEY, new HashSet<>(auto)).apply();
+        android.content.SharedPreferences.Editor editor = context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(AUTO_KEY, new HashSet<>(auto));
+        if (ignoredChanged) editor.putStringSet(IGNORED_KEY, new HashSet<>(ignored));
+        editor.apply();
         syncPersistentPermission(context, prefConfig.usbForwarding || !auto.isEmpty());
         if (!added.isEmpty()) autoActive = true;
         for (UsbDevice device : added) attachIfIdle(device);
+    }
+
+    /**
+     * Updates the ignore list ("Never offer") for {@code devices}. Ignoring a model removes it from
+     * Automatic forwarding, cancels any pending permission/open, and detaches every active attachment
+     * matching that vendor:product model.
+     */
+    public void setIgnored(List<UsbDevice> devices, boolean[] ticked) {
+        if (stopped) return;
+        boolean autoChanged = false;
+        Set<String> newlyIgnoredKeys = new HashSet<>();
+        for (int i = 0; i < devices.size(); i++) {
+            UsbDevice device = devices.get(i);
+            String key = autoKey(device);
+            if (ticked[i]) {
+                if (ignored.add(key)) newlyIgnoredKeys.add(key);
+                if (auto.remove(key)) autoChanged = true;
+            } else {
+                ignored.remove(key);
+            }
+        }
+        android.content.SharedPreferences.Editor editor = context.getSharedPreferences(AUTO_PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(IGNORED_KEY, new HashSet<>(ignored));
+        if (autoChanged) editor.putStringSet(AUTO_KEY, new HashSet<>(auto));
+        editor.apply();
+        if (autoChanged) {
+            syncPersistentPermission(context, prefConfig.usbForwarding || !auto.isEmpty());
+        }
+        if (newlyIgnoredKeys.isEmpty()) return;
+        // Cancel any pending permission asks for every physical device matching the hidden models.
+        for (UsbDevice connected : allCandidates()) {
+            String path = connected.getDeviceName();
+            if (path != null && newlyIgnoredKeys.contains(autoKey(connected))) {
+                asking.remove(path);
+            }
+        }
+        // Detach every active or pending attachment matching the hidden models.
+        for (Map.Entry<String, Forwarded> e : new ArrayList<>(forwarded.entrySet())) {
+            Forwarded entry = e.getValue();
+            if (!newlyIgnoredKeys.contains(autoKey(entry.device))) continue;
+            if (entry.requestId != PENDING) {
+                detach(entry.requestId, null);
+            }
+            end(e.getKey(), entry);
+            say(R.string.usb_forwarding_detached, entry.name);
+        }
     }
 
     /**
@@ -313,6 +408,7 @@ public final class UsbForwarding {
     }
 
     private void attachIfIdle(UsbDevice device) {
+        if (isIgnored(device)) return;
         if (forwarded.containsKey(device.getDeviceName()) || asking.contains(device.getDeviceName())) return;
         LimeLog.info("USB: forwarding " + device.getDeviceName() + " automatically");
         choose(device);
@@ -322,14 +418,23 @@ public final class UsbForwarding {
         return device.getDeviceClass() != UsbConstants.USB_CLASS_HUB;
     }
 
-    /** What the user may forward: any attached USB device except hubs. */
-    public List<UsbDevice> candidates() {
+    /** All non-hub attached USB devices, including ones currently on the ignore list. */
+    public List<UsbDevice> allCandidates() {
         List<UsbDevice> devices = new ArrayList<>();
         if (usbManager == null) return devices;
         for (UsbDevice device : usbManager.getDeviceList().values()) {
             if (forwardable(device)) devices.add(device);
         }
         Collections.sort(devices, (a, b) -> a.getDeviceName().compareTo(b.getDeviceName()));
+        return devices;
+    }
+
+    /** What the user may forward: any attached non-hub USB device not on the ignore list. */
+    public List<UsbDevice> candidates() {
+        List<UsbDevice> devices = new ArrayList<>();
+        for (UsbDevice device : allCandidates()) {
+            if (!isIgnored(device)) devices.add(device);
+        }
         return devices;
     }
 
@@ -345,7 +450,7 @@ public final class UsbForwarding {
 
     /** The user picked it: attaches it, asking for permission first, or detaches it when it is forwarded. */
     public void choose(UsbDevice device) {
-        if (stopped) return;
+        if (stopped || isIgnored(device)) return;
         start();
         Forwarded entry = forwarded.get(device.getDeviceName());
         if (entry != null) {
@@ -383,6 +488,8 @@ public final class UsbForwarding {
             // Samsung Knox policies throw this instead of denying.
             asking.remove(device.getDeviceName());
             UsbDriverService.onForwardingEnded(device);
+            UsbWaveformCompanion.onForwardingEnded(device);
+            UsbRumbleCompanion.onForwardingEnded(device);
             LimeLog.severe("USB: no permission request for " + device.getDeviceName() + ": " + e);
             messages.show(context.getText(R.string.error_usb_prohibited));
         }
@@ -404,6 +511,8 @@ public final class UsbForwarding {
         asking.clear();
         if (activeInstances.isEmpty()) {
             UsbDriverService.clearForwardingHolds();
+            UsbWaveformCompanion.clearForwardingHolds();
+            UsbRumbleCompanion.clearForwardingHolds();
         }
         // An attach still on its way finds its entry gone, detaches what it attached and closes. The detaches
         // queued above still run: the stream's stop waits for them (awaitDetaches) before the connection ends.
@@ -453,6 +562,7 @@ public final class UsbForwarding {
     }
 
     private void open(UsbDevice device) {
+        if (isIgnored(device)) return;
         String path = device.getDeviceName();
         String name = name(device);
         if (forwarded.containsKey(path)) return;
@@ -464,14 +574,18 @@ public final class UsbForwarding {
         long waitMs = releaseWaitMs;
         worker.execute(() -> {
             // Wait off the main thread for any in-process USB input driver (e.g. Steam Controller 2026)
-            // to finish releasing its interfaces BEFORE opening the usbfs file descriptor (nightjar#242).
-            if (!UsbDriverService.awaitDeviceRelease(device, waitMs)) {
+            // and any output-only haptics/rumble companion (e.g. Razer Kishi interface 3, GameSir
+            // vendor HID interface) to finish releasing their interfaces BEFORE opening the usbfs
+            // file descriptor (nightjar#242).
+            if (!UsbDriverService.awaitDeviceRelease(device, waitMs)
+                    || !UsbWaveformCompanion.awaitDeviceRelease(device, waitMs)
+                    || !UsbRumbleCompanion.awaitDeviceRelease(device, waitMs)) {
                 LimeLog.warning("USB: timed out waiting for driver release on " + path);
                 main.post(() -> attached(path, entry, MoonBridge.USB_BUSY, false));
                 return;
             }
-            if (forwarded.get(path) != entry) {
-                // Stopped or unplugged while waiting for the in-process driver to release.
+            if (forwarded.get(path) != entry || isIgnored(device)) {
+                // Stopped, unplugged, or ignored while waiting for the in-process driver to release.
                 main.post(() -> attached(path, entry, MoonBridge.USB_DEVICE_FAILED, false));
                 return;
             }
@@ -525,6 +639,8 @@ public final class UsbForwarding {
         Forwarded entry = forwarded.get(path);
         if (entry == null) {
             UsbDriverService.onForwardingEnded(device);
+            UsbWaveformCompanion.onForwardingEnded(device);
+            UsbRumbleCompanion.onForwardingEnded(device);
             return;
         }
         if (entry.requestId != PENDING) detach(entry.requestId, null);
@@ -575,6 +691,8 @@ public final class UsbForwarding {
         Connection conn = entry.connection;
         if (!entry.attaching && conn != null) conn.close();
         UsbDriverService.onForwardingEnded(entry.device);
+        UsbWaveformCompanion.onForwardingEnded(entry.device);
+        UsbRumbleCompanion.onForwardingEnded(entry.device);
     }
 
     private String reasonText(String reason) {

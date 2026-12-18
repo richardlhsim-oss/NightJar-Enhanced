@@ -30,6 +30,8 @@ public final class StreamHotkeys {
     public static final String QUIT = "quit";
     public static final String CAPTURE = "capture";
     public static final String OVERLAY = "overlay";
+    public static final String SEND_CLIPBOARD = "send_clipboard";
+    public static final String FETCH_CLIPBOARD = "fetch_clipboard";
     public static final String PC_KEYBOARD = "pc_keyboard";
     public static final String CURSOR = "cursor";
     /** Automatic mouse mode: switch to the other mode and lock it. */

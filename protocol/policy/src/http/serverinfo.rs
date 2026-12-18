@@ -1,9 +1,46 @@
 //! The host's `/serverinfo` reply, read as NvHTTP.getComputerDetails does, including the
 //! Sunshine, Apollo, Vibepollo and Rubylight extensions.
 
+use serde::{Deserialize, Serialize};
+
 use super::capabilities::{Evidence, Family, HostCapabilities, PYROWAVE_BANDWIDTH_PROBE_BYTES};
 use super::xml::{self, Element};
 use super::{DEFAULT_HTTPS_PORT, Error};
+
+/// The host's reported operating system (`<HostPlatform>` from Vibepollo 2.23.1 / Vibeshine 2.25.1
+/// and Rubylight 7.4.0+), used to tailor OS-specific shortcut key labels and built-in chords.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostPlatform {
+    Windows,
+    Linux,
+    MacOs,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl HostPlatform {
+    /// Parses `<HostPlatform>` text (case-insensitive, trimmed).
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("windows" | "win32" | "win") => Self::Windows,
+            Some("linux") => Self::Linux,
+            Some("macos" | "darwin" | "osx") => Self::MacOs,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Canonical wire/JSON token (`"windows"`, `"linux"`, `"macos"`, or `"unknown"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::MacOs => "macos",
+            Self::Unknown => "unknown",
+        }
+    }
+}
 
 /// One serverinfo reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +49,8 @@ pub struct ServerInfo {
     pub raw: String,
     /// "UNKNOWN" when the host sends none.
     pub hostname: String,
+    /// Operating system advertised in `<HostPlatform>` (`Unknown` when absent).
+    pub host_platform: HostPlatform,
     pub unique_id: String,
     pub app_version: Option<String>,
     pub gfe_version: Option<String>,
@@ -119,6 +158,7 @@ impl ServerInfo {
         };
         Ok(Self {
             hostname: text("hostname").unwrap_or_else(|| "UNKNOWN".into()),
+            host_platform: HostPlatform::parse(text("HostPlatform").as_deref()),
             unique_id,
             app_version: text("appversion"),
             gfe_version: text("GfeVersion"),
@@ -249,6 +289,7 @@ impl ServerInfo {
         Self {
             raw: String::new(),
             hostname: "UNKNOWN".to_owned(),
+            host_platform: HostPlatform::Unknown,
             unique_id: String::new(),
             app_version: None,
             gfe_version: None,

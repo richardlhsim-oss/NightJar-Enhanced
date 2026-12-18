@@ -5,7 +5,12 @@ name: Google Play
 # Google Play with the release notes from
 # fastlane/metadata/android/*/changelogs/<versionCode>.txt. Prereleases and release
 # candidates are skipped.
-# The track is the PLAY_TRACK repository variable (default production). It needs the
+# The track is the PLAY_TRACK repository variable (default production). Set the
+# PLAY_AUTO_UPLOAD repository variable to false to pause automatic uploads on
+# GitHub releases while still allowing manual workflow_dispatch runs. Commits use
+# changesInReviewBehavior=ERROR_IF_IN_REVIEW by default so an active Play review is
+# never silently cancelled; automatic runs skip with a warning, and manual runs can
+# opt in to cancel_in_review for urgent hotfixes. It needs the
 # PLAY_SERVICE_ACCOUNT_JSON secret, see "Google Play" in docs/building.md; without it
 # the run only leaves a notice.
 
@@ -43,7 +48,12 @@ on:
         default: false
       track:
         description: Track (empty uses the PLAY_TRACK variable or production)
+        type: string
         required: false
+      cancel_in_review:
+        description: Cancel any active Play review and submit this change instead (urgent hotfixes only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,12 +72,19 @@ jobs:
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       TRACK: ${{ inputs.track || vars.PLAY_TRACK || 'production' }}
+      PLAY_AUTO_UPLOAD: ${{ vars.PLAY_AUTO_UPLOAD }}
+      IS_MANUAL: ${{ github.event_name == 'workflow_dispatch' && github.workflow == 'Google Play' }}
+      CANCEL_IN_REVIEW: ${{ inputs.cancel_in_review }}
       PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
     steps:
-      - name: Check the service account
+      - name: Check auto-upload and service account
         id: key
         run: |
-          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+          auto=$(printf '%s' "${PLAY_AUTO_UPLOAD:-true}" | tr '[:upper:]' '[:lower:]')
+          if [ "$IS_MANUAL" != "true" ] && { [ "$auto" = "false" ] || [ "$auto" = "0" ] || [ "$auto" = "off" ]; }; then
+            echo "::notice::PLAY_AUTO_UPLOAD is $PLAY_AUTO_UPLOAD; $TAG was not uploaded to Google Play (run the Google Play workflow by hand to upload)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
             echo "::notice::PLAY_SERVICE_ACCOUNT_JSON is not set; $TAG was not uploaded to Google Play"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
@@ -78,18 +95,23 @@ jobs:
         with:
           ref: ${{ (inputs.check_only || inputs.sync_listing) && github.sha || env.TAG }}
           persist-credentials: false
+      - name: Install Google Play API client
+        if: steps.key.outputs.ok == 'true'
+        # 2.203.0 bundles the Android Publisher v3 discovery doc with changesInReviewBehavior.
+        run: python3 -m pip install --quiet --disable-pip-version-check google-api-python-client==2.203.0 google-auth==2.40.1
       - name: Check access only
         if: steps.key.outputs.ok == 'true' && inputs.check_only
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check google-api-python-client==2.169.0 google-auth==2.40.1
-          python3 scripts/play_upload.py --check
+        run: python3 scripts/play_upload.py --check
       - name: Sync store listing
         if: steps.key.outputs.ok == 'true' && !inputs.check_only && inputs.sync_listing
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --disable-pip-version-check google-api-python-client==2.169.0 google-auth==2.40.1
           python3 scripts/test_play_upload.py
-          python3 scripts/play_upload.py --sync-listing --metadata fastlane/metadata/android
+          extra_args=()
+          if [ "$CANCEL_IN_REVIEW" = "true" ]; then
+            extra_args+=(--cancel-in-review)
+          fi
+          python3 scripts/play_upload.py --sync-listing --metadata fastlane/metadata/android "${extra_args[@]}"
       - name: Fetch the release files
         if: steps.key.outputs.ok == 'true' && !inputs.check_only && !inputs.sync_listing
         env:
@@ -110,10 +132,16 @@ jobs:
         if: steps.key.outputs.ok == 'true' && !inputs.check_only && !inputs.sync_listing
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --disable-pip-version-check google-api-python-client==2.169.0 google-auth==2.40.1
           python3 scripts/test_play_upload.py
+          extra_args=()
+          if [ "$CANCEL_IN_REVIEW" = "true" ]; then
+            extra_args+=(--cancel-in-review)
+          elif [ "$IS_MANUAL" != "true" ]; then
+            extra_args+=(--skip-if-in-review)
+          fi
           python3 scripts/play_upload.py \
             --bundle "$RUNNER_TEMP/play/nightjar-$VERSION.aab" \
             --mapping "$MAPPING" \
             --native-symbols "$RUNNER_TEMP/play/nightjar-$VERSION-native-debug-symbols.zip" \
-            --metadata fastlane/metadata/android --track "$TRACK" --name "$VERSION"
+            --metadata fastlane/metadata/android --track "$TRACK" --name "$VERSION" \
+            "${extra_args[@]}"

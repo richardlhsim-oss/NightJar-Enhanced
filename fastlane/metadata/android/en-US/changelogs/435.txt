@@ -1,0 +1,4 @@
+- Stylus 3rd button and eraser tip can now be customized in Settings.
+- Enter exact black floor, peak, and full-frame nits in HDR display calibration.
+- Optional Maximize screen brightness in HDR setting under Video.
+- Added Wake-on-LAN toggle under Streaming -> Connection to disable waking PCs.

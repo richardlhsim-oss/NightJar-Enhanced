@@ -51,6 +51,8 @@ public final class NativeCapabilities {
     public final String hostGpuDriver;
     /** Optional short host git commit hash advertised by Native API v1 (null on older/third-party hosts). */
     public final String hostGitCommit;
+    /** Optional lowercase hex SHA-256 of the host Web Console leaf TLS cert (port 47990). */
+    public final String consoleCertSha256;
     public final List<String> features;
     public final boolean list;
     public final boolean view;
@@ -65,12 +67,13 @@ public final class NativeCapabilities {
     NativeCapabilities(int apiVersion, String hostName, String hostVersion, List<String> features,
                        boolean list, boolean view, boolean launch, boolean hostControl, boolean usb,
                        boolean pairingApprove) {
-        this(apiVersion, hostName, hostVersion, null, null, null, null, features,
+        this(apiVersion, hostName, hostVersion, null, null, null, null, null, features,
                 list, view, launch, hostControl, usb, pairingApprove);
     }
 
     NativeCapabilities(int apiVersion, String hostName, String hostVersion,
                        String hostOs, String hostGpu, String hostGpuDriver, String hostGitCommit,
+                       String consoleCertSha256,
                        List<String> features,
                        boolean list, boolean view, boolean launch, boolean hostControl, boolean usb,
                        boolean pairingApprove) {
@@ -81,6 +84,7 @@ public final class NativeCapabilities {
         this.hostGpu = hostGpu;
         this.hostGpuDriver = hostGpuDriver;
         this.hostGitCommit = hostGitCommit;
+        this.consoleCertSha256 = consoleCertSha256;
         this.features = Collections.unmodifiableList(features);
         this.list = list;
         this.view = view;
@@ -147,6 +151,15 @@ public final class NativeCapabilities {
     }
 
     /**
+     * Extracts the host Web Console TLS certificate SHA-256 hex fingerprint advertised in
+     * {@code knownJson} ({@link KnownCapabilities#of}), or {@code null} when absent or invalid.
+     */
+    public static String consoleCertSha256(String knownJson) {
+        NativeCapabilities caps = parseOptional(knownJson);
+        return caps != null ? caps.consoleCertSha256 : null;
+    }
+
+    /**
      * Parses cached `/capabilities` JSON for optional host metadata, returning {@code null} when absent or invalid.
      * Falls back to direct JSON parsing of the {@code host} object when the native JNI parser is unavailable.
      */
@@ -169,6 +182,7 @@ public final class NativeCapabilities {
                         optNonEmpty(host, "gpu"),
                         optNonEmpty(host, "gpu_driver"),
                         optNonEmpty(host, "git_commit"),
+                        optNonEmpty(host, "console_cert_sha256"),
                         Collections.emptyList(),
                         false, false, false, false, false, false);
             } catch (Json.SyntaxException ignoredJson) {
@@ -202,6 +216,7 @@ public final class NativeCapabilities {
                 optNonEmpty(host, "gpu"),
                 optNonEmpty(host, "gpu_driver"),
                 optNonEmpty(host, "git_commit"),
+                optNonEmpty(host, "console_cert_sha256"),
                 features,
                 permissions.optBoolean("list"), permissions.optBoolean("view"), permissions.optBoolean("launch"),
                 permissions.optBoolean("host_control"), permissions.optBoolean("usb"),

@@ -63,14 +63,39 @@ fn native_scale_defaults_normalizes_and_scales_preserving_aspect() {
 }
 
 #[test]
-fn windowed_launcher_defaults_off_and_round_trips() {
-    assert!(!Settings::default().windowed_launcher);
+fn native_in_a_space_stops_below_a_macbooks_notch() {
+    use crate::stream_types::{Display, below_notch, stream_mode};
+    let mbp = Display { width: 3024, height: 1964, refresh_hz: 120.0, refresh_reported: true };
+    // Own Space: a fullscreen Space stops below the notch's 64 rows (32 points at 2x).
+    let space = below_notch(mbp, 64);
+    assert_eq!((space.width, space.height), (3024, 1900), "the area below the notch");
+    assert_eq!(space.refresh_hz, 120.0, "the refresh rate stays the display's");
+    let (w, h, fps, _) = stream_mode(&Settings::default(), space);
+    assert_eq!((w, h, fps), (3024, 1900, 120), "Native streams the window's own size");
+    let (w, h, _, _) = stream_mode(&Settings { native_scale: 50, ..Settings::default() }, space);
+    assert_eq!((w, h), (1512, 950), "a Native step scales the area below the notch");
+    let fixed = Settings { width: 2560, height: 1600, ..Settings::default() };
+    assert_eq!(stream_mode(&fixed, space).0, 2560, "a chosen size stays as chosen");
+    // Borderless covers the notch, and a display without one has nothing to leave out.
+    let whole = below_notch(mbp, 0);
+    assert_eq!((whole.width, whole.height), (3024, 1964));
+    assert_eq!(below_notch(mbp, 65).height, 1898, "an odd count keeps the height even, inside the area");
+    assert_eq!(below_notch(mbp, 1964).height, 1964, "rows that would leave nothing are no notch");
+}
+
+#[test]
+fn windowed_launcher_defaults_on_macos_and_round_trips() {
+    let expected = cfg!(target_os = "macos");
+    assert_eq!(Settings::default().windowed_launcher, expected);
     let old: Settings = serde_json::from_str("{}").unwrap();
-    assert!(!old.windowed_launcher);
-    let on: Settings = serde_json::from_str(r#"{"windowed_launcher":true}"#).unwrap();
-    assert!(on.windowed_launcher);
-    let back: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
-    assert!(back.windowed_launcher);
+    assert_eq!(old.windowed_launcher, expected);
+    for value in [true, false] {
+        let json = format!(r#"{{"windowed_launcher":{value}}}"#);
+        let parsed: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.windowed_launcher, value);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
+        assert_eq!(back.windowed_launcher, value);
+    }
 }
 
 /// The simple layer's choices are stored beside the settings they write; a file from before them
@@ -128,11 +153,12 @@ fn a_settings_file_from_before_accessibility_loads_with_the_defaults() {
     let old: Settings = serde_json::from_str("{\"fps\": 90}").unwrap();
     assert_eq!(old.ui_zoom, 0, "Auto is the default");
     assert!(!old.high_contrast);
+    assert!(old.home_artwork, "Home artwork defaults on");
     assert_eq!(old.reduce_motion, ReduceMotion::System);
     assert_eq!(old.language, Language::System);
     let set: Settings =
-        serde_json::from_str("{\"ui_zoom\":150,\"high_contrast\":true,\"reduce_motion\":\"Reduce\",\"language\":\"German\"}").unwrap();
-    assert_eq!((set.ui_zoom, set.high_contrast, set.reduce_motion, set.language), (150, true, ReduceMotion::Reduce, Language::German));
+        serde_json::from_str("{\"ui_zoom\":150,\"high_contrast\":true,\"home_artwork\":false,\"reduce_motion\":\"Reduce\",\"language\":\"German\"}").unwrap();
+    assert_eq!((set.ui_zoom, set.high_contrast, set.home_artwork, set.reduce_motion, set.language), (150, true, false, ReduceMotion::Reduce, Language::German));
 }
 
 #[test]
@@ -482,6 +508,18 @@ fn partial_profiles_and_game_overrides_follow_their_layers() {
     assert!(host.app_settings("", 1).is_some());
     host.save_app_settings("game-a", 1, Overrides::default());
     assert!(host.app_settings.is_empty());
+    host.save_app_settings(
+        "uuid-only",
+        0,
+        serde_json::from_str(r#"{"hdr":true}"#).unwrap(),
+    );
+    assert!(host.app_settings("uuid-only", 0).is_some());
+    assert!(!host.app_settings.contains_key("id:0"));
+    assert!(host.app_settings("", 0).is_none());
+    host.save_app_settings("", 0, serde_json::from_str(r#"{"hdr":true}"#).unwrap());
+    assert!(!host.app_settings.contains_key("id:0"));
+    host.save_app_settings("uuid-only", 0, Overrides::default());
+    assert!(host.app_settings.is_empty());
     profiles.delete(id);
     assert_eq!(profiles.active, None);
     assert_eq!(profiles.settings(&global, crate::network_types::Kind::Other), global);
@@ -544,4 +582,145 @@ fn play_over_the_internet_is_on_by_default_and_in_old_files() {
     assert_eq!(saved.internet_play.as_deref(), Some("{\"version\":1}"));
     let old: HostRecord = serde_json::from_str(r#"{"address":"192.0.2.1"}"#).unwrap();
     assert!(old.internet_play.is_none());
+}
+
+#[test]
+fn hdr_calibrations_store_round_trips_per_display() {
+    let dir = std::env::temp_dir().join(format!("nightjar-hdr-cal-store-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::at(dir.clone()).unwrap();
+    assert!(store.hdr_calibrations().displays.is_empty());
+
+    let mut cal = nightjar_policy::hdr_calibration::CalibrationStore::default();
+    let vol = rubylight_protocol::hdr_calibration::HdrCalibrationVolume {
+        min_millinits: 0,
+        peak_nits: 1600,
+        max_fall_nits: 450,
+    };
+    cal.set("external:LG C4", "LG C4", vol);
+    store.save_hdr_calibrations(&cal).unwrap();
+
+    let reloaded = store.hdr_calibrations();
+    assert_eq!(reloaded.get("external:LG C4"), Some(vol));
+    assert!(reloaded.get("external:Other").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn swap_macos_modifiers_defaults_off_and_overrides() {
+    assert!(!Settings::default().swap_macos_modifiers);
+    let old: Settings = serde_json::from_str(r#"{"fps": 60}"#).unwrap();
+    assert!(!old.swap_macos_modifiers, "an older file gets it off");
+    let on: Settings = serde_json::from_str(r#"{"swap_macos_modifiers": true}"#).unwrap();
+    assert!(on.swap_macos_modifiers);
+    let saved = serde_json::to_value(&on).unwrap();
+    assert_eq!(saved["swap_macos_modifiers"], serde_json::json!(true));
+    let mut ov = Overrides::default();
+    ov.capture(&on, &["swap_macos_modifiers"]);
+    assert!(ov.apply(&Settings::default()).swap_macos_modifiers);
+}
+
+/// Android and desktop defaults for a shared boolean setting agree, except
+/// the documented divergences below (desktop on, Android off: a variable
+/// refresh rate and the touch/mouse extras stay opt-in on a phone). A new
+/// divergence fails here until it is documented in this list.
+#[test]
+fn android_and_desktop_defaults_match_except_the_documented_divergences() {
+    // (desktop key, Android key): the intentional default differences.
+    const DIVERGENT: [(&str, &str); 4] = [
+        ("vrr", "checkbox_vrr"),
+        ("pinch_to_zoom", "checkbox_pinch_to_zoom"),
+        ("mouse_nav_buttons", "checkbox_mouse_nav_buttons"),
+        ("device_haptics_fallback", "checkbox_vibrate_fallback"),
+    ];
+    #[derive(Default)]
+    struct Row {
+        key: Option<String>,
+        default: Option<String>,
+        link: Option<String>,
+    }
+    let catalog = include_str!("../../../../policy/settings.toml");
+    let (mut android, mut desktop) = (
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+    );
+    let mut section: Option<(bool, Row)> = None; // (is_android, row)
+    macro_rules! flush {
+        () => {
+            if let Some((is_android, row)) = section.take()
+                && let Some(key) = row.key.clone()
+            {
+                if is_android {
+                    android.insert(key, row);
+                } else {
+                    desktop.insert(key, row);
+                }
+            }
+        };
+    }
+    for line in catalog.lines() {
+        let line = line.trim();
+        if line.starts_with("[[") {
+            flush!();
+            let is_android = line.contains("android_setting");
+            let is_desktop = line.contains("desktop_setting");
+            section = (is_android || is_desktop).then_some((is_android, Row::default()));
+            continue;
+        }
+        let Some((is_android, row)) = section.as_mut() else { continue };
+        let field = |name: &str| {
+            line.strip_prefix(name)
+                .and_then(|v| v.trim().strip_prefix('"')?.strip_suffix('"'))
+        };
+        if let Some(value) = field("key =") {
+            row.key = Some(value.to_owned());
+        } else if *is_android {
+            if let Some(value) = field("xml_default =") {
+                row.default = Some(value.to_owned());
+            }
+        } else if let Some(value) = field("default_expr =") {
+            row.default = Some(value.to_owned());
+        }
+        let link_name = if *is_android { "desktop_key =" } else { "android_key =" };
+        if let Some(value) = field(link_name) {
+            row.link = Some(value.to_owned());
+        }
+    }
+    flush!();
+
+    let mut divergent = Vec::new();
+    for (desktop_key, row) in &desktop {
+        let (Some(android_key), Some(d), Some(a)) = (
+            row.link.as_deref(),
+            row.default.as_deref(),
+            row.link.as_ref().and_then(|key| android.get(key)).and_then(|r| r.default.as_deref()),
+        ) else {
+            continue;
+        };
+        if matches!((d, a), ("true" | "false", "true" | "false")) && d != a {
+            divergent.push((desktop_key.as_str(), android_key));
+        }
+    }
+    // The catalog's order is not the point: the set of divergences is.
+    divergent.sort();
+    let mut documented: Vec<(&str, &str)> = DIVERGENT.to_vec();
+    documented.sort();
+    assert_eq!(divergent, documented, "undocumented Android/desktop default divergence (or a documented one healed): update DIVERGENT");
+}
+
+#[test]
+fn emulated_controller_defaults_to_auto_and_overrides() {
+    assert_eq!(Settings::default().emulated_controller, "auto");
+    let old: Settings = serde_json::from_str(r#"{"fps": 60}"#).unwrap();
+    assert_eq!(old.emulated_controller, "auto", "older files default to auto");
+    let steam: Settings = serde_json::from_str(r#"{"emulated_controller": "vhf_steam"}"#).unwrap();
+    assert_eq!(steam.emulated_controller, "vhf_steam");
+    let saved = serde_json::to_value(&steam).unwrap();
+    assert_eq!(saved["emulated_controller"], serde_json::json!("vhf_steam"));
+    let mut ov = Overrides::default();
+    ov.capture(&steam, &["emulated_controller"]);
+    assert!(ov.has(&["emulated_controller"]));
+    assert_eq!(ov.apply(&Settings::default()).emulated_controller, "vhf_steam");
+    assert_eq!(override_fields::field_differs(&Settings::default(), &steam, "emulated_controller"), Some(true));
+    assert_eq!(override_fields::field_differs(&Settings::default(), &Settings::default(), "emulated_controller"), Some(false));
 }

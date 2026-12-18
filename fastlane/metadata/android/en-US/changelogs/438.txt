@@ -1,0 +1,5 @@
+• Added Enthusiast ultra-low-latency preset (Desktop & Android).
+• Direct-UDP input fast path for analog sticks, gyro, mouse, and touchpad outside ENet.
+• Zero-copy GF(2^16) receive & FEC reconstruction, 64-packet batches, larger 5.6 MiB UDP buffers, sub-ms control polling, and 360 Hz adaptive stepping.
+• Lower Android GC churn at 150–500 Mbps, ADPF async boost, and smarter HDR10+ updates.
+• Fixed GameSir G8+ disconnect loop, Windows packed 4:4:4 probe, and webOS 4K120 latency.

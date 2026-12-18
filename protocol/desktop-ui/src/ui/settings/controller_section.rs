@@ -5,7 +5,7 @@
 
 use super::*;
 
-pub(super) fn studio_labels() -> crate::ui::controller_studio::Labels<'static> {
+pub(in crate::ui) fn studio_labels() -> crate::ui::controller_studio::Labels<'static> {
     crate::ui::controller_studio::Labels {
         title: tr("Controller Studio"),
         scope: tr("Applies to every game"),
@@ -21,6 +21,8 @@ pub(super) fn studio_labels() -> crate::ui::controller_studio::Labels<'static> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_controller_section(
     ui: &mut Ui,
+    hosts: &Hosts,
+    screen: Screen,
     pads: &crate::pads_view::PadsView,
     open: &str,
     s: &mut Settings,
@@ -87,8 +89,72 @@ pub(super) fn draw_controller_section(
         }
         response
     });
+    if rows.ios {
+        rows.group(en("On-screen controls"));
+        setting_row(ui, s, rows, &["show_onscreen_controls"], "On-screen controls", "Show a virtual touch gamepad overlay during streams.", |ui, s| {
+            toggle(ui, &mut s.show_onscreen_controls)
+        });
+        rows.when(s.show_onscreen_controls);
+        setting_row(ui, s, rows, &["osc_auto_hide"], "Auto-hide with physical controller", "Hide the virtual gamepad automatically while a Bluetooth or USB controller is connected.", |ui, s| {
+            toggle(ui, &mut s.osc_auto_hide)
+        });
+        setting_row(ui, s, rows, &["osc_only_l3_r3"], "Only show L3 and R3", "Show only stick-click buttons on screen for grips or controllers missing L3 and R3.", |ui, s| {
+            toggle(ui, &mut s.osc_only_l3_r3)
+        });
+        setting_row(ui, s, rows, &["osc_opacity"], "On-screen controls opacity", "Transparency of the virtual touch gamepad overlay.", |ui, s| {
+            slider(ui, &mut s.osc_opacity, 10..=100, 5.0, percent, |rail| rail.step_by(5.0), |field| field.suffix("%"))
+        });
+        setting_row(ui, s, rows, &["osc_scale"], "On-screen controls size", "Overall scale of virtual gamepad buttons and thumbsticks.", |ui, s| {
+            slider(ui, &mut s.osc_scale, 50..=180, 5.0, percent, |rail| rail.step_by(5.0), |field| field.suffix("%"))
+        });
+        setting_row(ui, s, rows, &["osc_stick_mode"], "Virtual stick mode", "Floating centers the stick where your thumb lands; Fixed keeps the stick anchored in place.", |ui, s| {
+            use nightjar_policy::onscreen_pad::OscStickMode as M;
+            Combo::from_id_salt("osc-stick-mode")
+                .selected_text(tr(super::ios::osc_stick_mode_name(s.osc_stick_mode)))
+                .show_ui(ui, |ui| {
+                    for mode in [M::Floating, M::Fixed] {
+                        ui.selectable_value(&mut s.osc_stick_mode, mode, tr(super::ios::osc_stick_mode_name(mode)));
+                    }
+                })
+                .response
+        });
+        setting_row(ui, s, rows, &["osc_haptics"], "On-screen button haptics", "Play subtle haptic feedback when pressing virtual gamepad buttons.", |ui, s| {
+            toggle(ui, &mut s.osc_haptics)
+        });
+        rows.always();
+        setting_row(ui, s, rows, &["device_haptics_fallback"], "Device haptics fallback", "Play game rumble on this device’s Taptic Engine when no rumble-capable controller is connected.", |ui, s| {
+            toggle(ui, &mut s.device_haptics_fallback)
+        });
+        setting_row(ui, s, rows, &["gamepad_motion_fallback"], "Use device motion sensor", "Send this device’s gyroscope and accelerometer when a connected controller has no motion sensor.", |ui, s| {
+            toggle(ui, &mut s.gamepad_motion_fallback)
+        });
+    }
     rows.group(en("Controllers"));
     rows.when(s.controllers);
+    let extended_controllers = offers_extended_emulated_controllers(screen, hosts);
+    setting_row(ui, s, rows, &["emulated_controller"], "Emulated controller", "Controller model emulated on the PC. Automatic uses the PC’s setting or each controller’s Connect as choice.", |ui, s| {
+        Combo::from_id_salt("emulated-controller")
+            .selected_text(emulated_controller_name(&s.emulated_controller))
+            .height(480.0)
+            .show_ui(ui, |ui| {
+                for (value, label) in EMULATED_CONTROLLER_BASE {
+                    let selected = emulated_controller_matches(&s.emulated_controller, value);
+                    if ui.selectable_label(selected, tr(label)).clicked() {
+                        s.emulated_controller = value.to_owned();
+                    }
+                }
+                for (value, label) in EMULATED_CONTROLLER_EXTENDED {
+                    let selected = emulated_controller_matches(&s.emulated_controller, value);
+                    if !extended_controllers && !selected {
+                        continue;
+                    }
+                    if ui.selectable_label(selected, tr(label)).clicked() {
+                        s.emulated_controller = value.to_owned();
+                    }
+                }
+            })
+            .response
+    });
     setting_row(ui, s, rows, &["stick_outer_deadzone"], "Stick outer dead zone", "Reaches 100% stick input before hitting the outer rim. Raise only if a worn stick cannot reach full speed at the edge.", |ui, s| {
         slider(ui, &mut s.stick_outer_deadzone, 0..=u32::from(crate::gamepad_types::MAX_STICK_OUTER_DEADZONE), 1.0, percent, |rail| rail, |field| field.suffix("%"))
     });
@@ -105,9 +171,7 @@ pub(super) fn draw_controller_section(
     });
     // Reset (or a file) can give the exit shortcut the Control Center's combo; that one goes back to its
     // default, Start+Select, which no exit shortcut is.
-    if s.gamepad_menu_combo.quit() == Some(s.gamepad_quit_combo) {
-        s.gamepad_menu_combo = crate::config::GamepadMenuCombo::default();
-    }
+    resolve_combo_conflict(s, rows);
     setting_row(ui, s, rows, &["controller_mouse"], "Controller mouse mode", "Hold Start to toggle between gamepad and mouse mode. Turn off if triggered accidentally; the Control Center Mouse tile still works.", |ui, s| toggle(ui, &mut s.controller_mouse));
     rows.when(s.controller_mouse);
     setting_row(ui, s, rows, &["analog_scrolling"], "Mouse-mode scroll stick", "Choose which stick scrolls in controller mouse mode while the other moves the cursor.", |ui, s| {
@@ -138,6 +202,11 @@ pub(super) fn draw_controller_section(
         toggle(ui, &mut s.background_controllers)
     });
     rows.always();
+    if !layered {
+        setting_row(ui, s, rows, &["disable_ui_gamepad"], "Disable controller UI navigation", "Stops controllers from navigating Nightjar's launcher menus while preserving full in-stream controller input. Useful on desktops where controllers wake menus unintentionally.", |ui, s| {
+            toggle(ui, &mut s.disable_ui_gamepad)
+        });
+    }
     // How the stream menu opens and what it holds, as Android's Stream menu group. Android's
     // floating menu button has no desktop row: a window has a pointer and keys to open the menu.
     rows.group(en("Control Center"));
@@ -151,6 +220,7 @@ pub(super) fn draw_controller_section(
             }
         }).response
     });
+    resolve_combo_conflict(s, rows);
     rows.always();
     setting_row(ui, s, rows, &["control_center_scale"], "Control Center size", "Adjusts the size of the in-stream Control Center without scaling the game video. Auto follows Interface scale.", |ui, s| {
         let name = |scale: u32| if scale == 0 {
@@ -220,4 +290,18 @@ pub(super) fn draw_controller_section(
     setting_row(ui, s, rows, &["usb_forwarding"], "USB forwarding", "Forward plugged-in USB devices (such as drawing tablets or security keys) to the PC from the Control Center. Requires PC support.", |ui, s| {
         toggle(ui, &mut s.usb_forwarding)
     });
+}
+
+fn resolve_combo_conflict(s: &mut Settings, rows: &mut Rows<'_>) {
+    if s.gamepad_menu_combo.quit() != Some(s.gamepad_quit_combo) {
+        return;
+    }
+    s.gamepad_menu_combo = crate::config::GamepadMenuCombo::default();
+    if let Some((inherited, overrides)) = &mut rows.layer {
+        if s.gamepad_menu_combo == inherited.gamepad_menu_combo {
+            overrides.clear(&["gamepad_menu_combo"]);
+        } else {
+            overrides.capture(s, &["gamepad_menu_combo"]);
+        }
+    }
 }

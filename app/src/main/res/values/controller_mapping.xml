@@ -25,5 +25,6 @@
     <string name="controller_connect_as_xbox_summary">Xbox (no motion or touchpad)</string>
     <string name="controller_connect_as_playstation" translatable="false">PlayStation</string>
     <string name="controller_connect_as_nintendo" translatable="false">Nintendo</string>
+    <string name="controller_connect_as_steam" translatable="false">Steam Controller</string>
     <string name="controller_button_scan">Extra button %1$s</string>
 </resources>

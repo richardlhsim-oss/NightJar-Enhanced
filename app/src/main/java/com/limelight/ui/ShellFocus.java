@@ -11,7 +11,7 @@ import com.limelight.R;
 /**
  * D-pad and controller focus between a screen's content and its shell bar. Up from the top of the content lands on the
  * bar's current tab (the focus search alone picks the tab nearest across, which can be another one), and Down from the
- * bar is the focus search's own move into the content.
+ * top row lands on the first visible content target (selecting item 0 on grids/lists).
  */
 public final class ShellFocus {
     private ShellFocus() {
@@ -48,6 +48,46 @@ public final class ShellFocus {
         }
         View current = currentTab(bar);
         return current != null && current.requestFocus();
+    }
+
+    /**
+     * Handles a Down press from the top bar ({@code topRow}) by focusing the first visible target in order.
+     * For grids/lists ({@link android.widget.AbsListView}), explicitly selects index 0 so D-pad Down from a
+     * right-of-left tab (like PCs) lands on the first card instead of drifting to an adjacent column or tab
+     * (nightjar#7). Call from {@code dispatchKeyEvent}; true when it moved focus and consumed the event.
+     */
+    public static boolean downFromTopRow(KeyEvent event, View topRow, View... targets) {
+        if (topRow == null || targets == null || event.getAction() != KeyEvent.ACTION_DOWN
+                || event.getKeyCode() != KeyEvent.KEYCODE_DPAD_DOWN || !event.hasNoModifiers()) {
+            return false;
+        }
+        if (!topRow.hasFocus()) {
+            return false;
+        }
+        for (View target : targets) {
+            if (target == null || !isVisibleInTree(target)) continue;
+            if (target instanceof android.widget.AbsListView) {
+                android.widget.AbsListView list = (android.widget.AbsListView) target;
+                if (list.getCount() == 0) continue;
+                if (list.requestFocus()) {
+                    list.setSelection(0);
+                    return true;
+                }
+                continue;
+            }
+            if ((target.isFocusable() || target.hasFocusable()) && target.requestFocus()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVisibleInTree(View view) {
+        for (View current = view; current != null; ) {
+            if (current.getVisibility() != View.VISIBLE) return false;
+            current = current.getParent() instanceof View ? (View) current.getParent() : null;
+        }
+        return true;
     }
 
     /**

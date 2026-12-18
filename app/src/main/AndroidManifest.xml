@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Only requested when the user turns on "Send microphone to the PC" or picks Microphone only -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Needed by AudioManager for Bluetooth SCO headset microphone routing and audio mode switching. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Microphone only: the microphone keeps going with the screen off, in a service with a notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -270,8 +272,15 @@
         <activity android:name=".preferences.KeyboardShortcutsActivity" android:exported="false" android:resizeableActivity="true" />
         <activity android:name=".preferences.StreamHotkeysActivity" android:exported="false" android:resizeableActivity="true" />
         <activity android:name=".LatencyBenchmarkActivity" android:exported="false" android:resizeableActivity="true" />
+        <activity
+            android:name=".HdrCalibrationActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Nightjar.Stream"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation" />
         <activity android:name=".HelpTopicsActivity" android:exported="false" android:resizeableActivity="true" />
         <activity android:name=".preferences.GpuDriverSettings" android:exported="false" android:resizeableActivity="true" />
+        <activity android:name=".preferences.ColorLutSettings" android:exported="false" android:resizeableActivity="true" />
         <activity
             android:name=".preferences.HostStreamSettings"
             android:resizeableActivity="true"
@@ -307,6 +316,13 @@
             android:enableOnBackInvokedCallback="true"
             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection"
             android:label="@string/controller_test_title" />
+        <activity
+            android:name=".preferences.StickCalibrationActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection"
+            android:label="@string/stick_calibration_title" />
         <!-- Recreated on rotation and resize, so the camera binds again for the new orientation. -->
         <activity
             android:name=".preferences.QrScanActivity"
@@ -354,6 +370,12 @@
                 <data android:scheme="rubylight" android:host="invite" />
             </intent-filter>
         </activity>
+        <!-- excludeFromRecents on the stream activities is a deliberate, still-open decision:
+             it keeps an ended stream's task out of Recents (no stale/streaming entry to reopen,
+             no accidental task swipe during a stream), at the cost of also hiding a live stream
+             from Recents and of some OEM task managers treating the task as not recoverable.
+             Flipping it changes multitasking UX globally; it needs a product decision with
+             that tradeoff stated, not a silent change. See the media/OEM audit report. -->
         <activity
             android:name=".Game"
             android:windowSoftInputMode="stateHidden|adjustNothing"
@@ -432,6 +454,42 @@
             <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
             <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
         </activity>
+
+        <activity
+            android:name=".backup.BackupSyncActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|orientation|screenSize|smallestScreenSize|layoutDirection" />
+
+        <activity
+            android:name=".HostWebUiActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|orientation|screenSize|smallestScreenSize|layoutDirection" />
+
+        <activity
+            android:name=".widget.WidgetConfigurationActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <receiver
+            android:name=".widget.PcWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_pc_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/pc_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

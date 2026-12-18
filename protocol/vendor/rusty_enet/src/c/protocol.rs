@@ -1434,7 +1434,7 @@ unsafe fn enet_protocol_resend_after_silence<S: Socket>(
     if !(*peer).resend_after_silence
         || (*peer).resent_since_acknowledge
         || last == 0
-        || enet_time_difference(now, last) < (*peer).ping_interval.saturating_mul(2)
+        || enet_time_difference(now, last) < (*peer).ping_interval.saturating_mul(2).max(1000)
     {
         return;
     }
@@ -1917,9 +1917,16 @@ unsafe fn enet_protocol_check_timeouts<S: Socket>(
             return 1_i32;
         }
         (*peer).packets_lost = ((*peer).packets_lost).wrapping_add(1);
+        // Cap exponential RTO growth at 2 s (or 4x SRTT on very high-latency links),
+        // matching moonlight-common-c's bounded retransmit ceiling so asymmetric loss
+        // on host-to-client reliable messages does not stall for 4-8+ seconds.
+        let max_rto = 2_000_u32
+            .max((*peer).round_trip_time.saturating_mul(4))
+            .min((*peer).timeout_minimum.max(2_000));
         (*outgoing_command).round_trip_timeout = (*outgoing_command)
             .round_trip_timeout
-            .wrapping_mul(2_i32 as u32);
+            .wrapping_mul(2_i32 as u32)
+            .min(max_rto);
         if !((*outgoing_command).packet).is_null() {
             (*peer).reliable_data_in_transit = (*peer)
                 .reliable_data_in_transit
@@ -2414,24 +2421,44 @@ unsafe fn enet_protocol_send_outgoing_commands<S: Socket>(
                             (*host).buffer_count = 2_i32 as usize;
                         }
                         (*current_peer).last_send_time = (*host).service_time;
-                        let mut conglomerate_buffer = Vec::new();
-                        conglomerate_buffer.reserve_exact((*host).buffer_count);
-                        for buffer_index in 0..(*host).buffer_count {
-                            let buffer = &(*host).buffers[buffer_index];
-                            conglomerate_buffer.extend_from_slice(super::from_raw_parts_or_empty(
-                                buffer.data,
-                                buffer.data_length,
-                            ));
-                        }
-                        let sent_length = (*host).socket.assume_init_mut().send(
-                            (*current_peer)
-                                .address
-                                .assume_init_ref()
-                                .as_ref()
-                                .cloned()
-                                .unwrap(),
-                            &conglomerate_buffer,
-                        );
+                        let total_len: usize = (0..(*host).buffer_count)
+                            .map(|i| (*host).buffers[i].data_length)
+                            .sum();
+                        let peer_addr = (*current_peer)
+                            .address
+                            .assume_init_ref()
+                            .as_ref()
+                            .cloned()
+                            .unwrap();
+                        let sent_length = if total_len <= 2048 {
+                            let mut stack_buf = [0u8; 2048];
+                            let mut offset = 0usize;
+                            for buffer_index in 0..(*host).buffer_count {
+                                let buffer = &(*host).buffers[buffer_index];
+                                let slice = super::from_raw_parts_or_empty(
+                                    buffer.data,
+                                    buffer.data_length,
+                                );
+                                stack_buf[offset..offset + slice.len()].copy_from_slice(slice);
+                                offset += slice.len();
+                            }
+                            (*host)
+                                .socket
+                                .assume_init_mut()
+                                .send(peer_addr, &stack_buf[..offset])
+                        } else {
+                            let mut conglomerate_buffer = Vec::with_capacity(total_len);
+                            for buffer_index in 0..(*host).buffer_count {
+                                let buffer = &(*host).buffers[buffer_index];
+                                conglomerate_buffer.extend_from_slice(
+                                    super::from_raw_parts_or_empty(buffer.data, buffer.data_length),
+                                );
+                            }
+                            (*host)
+                                .socket
+                                .assume_init_mut()
+                                .send(peer_addr, &conglomerate_buffer)
+                        };
                         enet_protocol_remove_sent_unreliable_commands(
                             current_peer,
                             &mut sent_unreliable_commands,

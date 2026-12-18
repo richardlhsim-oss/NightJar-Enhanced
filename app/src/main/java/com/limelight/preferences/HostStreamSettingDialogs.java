@@ -99,16 +99,51 @@ final class HostStreamSettingDialogs {
 
     static void showEnhancement(HostStreamSettings.SettingsFragment fragment, HostStreamSettings activity,
                                 HostStreamProfile.Field field, int title) {
-        Boolean own = field == HostStreamProfile.Field.RTX_HDR ? activity.overrides.rtxHdr : activity.overrides.rtxVideo;
+        String own = field == HostStreamProfile.Field.RTX_HDR ? activity.overrides.rtxHdr : activity.overrides.rtxVideo;
         Boolean below = field == HostStreamProfile.Field.RTX_HDR ? activity.global.rtxHdr : activity.global.rtxVideo;
-        CharSequence first = sameAs(activity, enhancementText(activity, below));
-        CharSequence[] items = {first, onOff(activity, true), onOff(activity, false)};
-        int checked = own == null ? 0 : own ? 1 : 2;
+        String[] values = {
+                null,
+                HostStreamProfile.RTX_ENHANCE_HOST,
+                HostStreamProfile.RTX_ENHANCE_ON,
+                HostStreamProfile.RTX_ENHANCE_OFF
+        };
+        CharSequence[] items = {
+                sameAs(activity, enhancementText(activity, below)),
+                enhancementText(activity, null),
+                onOff(activity, true),
+                onOff(activity, false)
+        };
+        int checked = 0;
+        if (HostStreamProfile.RTX_ENHANCE_HOST.equals(own)) checked = 1;
+        else if (HostStreamProfile.RTX_ENHANCE_ON.equals(own)) checked = 2;
+        else if (HostStreamProfile.RTX_ENHANCE_OFF.equals(own)) checked = 3;
         new NavigationDialogBuilder(activity).setTitle(title)
                 .setSingleChoiceItems(items, checked, (dialog, which) -> {
-                    Boolean chosen = which == 0 ? null : which == 1;
+                    String chosen = values[which];
                     if (field == HostStreamProfile.Field.RTX_HDR) activity.overrides.rtxHdr = chosen;
                     else activity.overrides.rtxVideo = chosen;
+                    fragment.updateSummaries();
+                    dialog.dismiss();
+                }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    static void showEmulatedController(HostStreamSettings.SettingsFragment fragment, HostStreamSettings activity) {
+        String own = activity.overrides.emulatedController;
+        String below = EmulatedControllerPolicy.normalize(activity.global.emulatedController);
+        List<String> values = EmulatedControllerPolicy.offeredValues(
+                activity.supportsExtendedEmulatedControllers(), own, below);
+        CharSequence[] items = new CharSequence[values.size() + 1];
+        items[0] = sameAs(activity, emulatedControllerText(activity, below));
+        int checked = 0;
+        String ownNormalized = own == null ? null : EmulatedControllerPolicy.normalize(own);
+        for (int i = 0; i < values.size(); i++) {
+            String value = values.get(i);
+            items[i + 1] = emulatedControllerText(activity, value);
+            if (value.equals(ownNormalized)) checked = i + 1;
+        }
+        new NavigationDialogBuilder(activity).setTitle(R.string.title_list_emulated_controller)
+                .setSingleChoiceItems(items, checked, (dialog, which) -> {
+                    activity.overrides.emulatedController = which == 0 ? null : values.get(which - 1);
                     fragment.updateSummaries();
                     dialog.dismiss();
                 }).setNegativeButton(android.R.string.cancel, null).show();

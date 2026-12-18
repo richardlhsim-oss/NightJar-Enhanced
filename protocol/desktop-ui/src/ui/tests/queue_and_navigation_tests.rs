@@ -289,7 +289,7 @@ fn the_shoulders_step_through_the_destinations() {
         store: None,
         installed: Some(true),
         running: false,
-        artwork: Artwork { cover: None, version: String::new() },
+        artwork: Artwork { cover: None, hero: None, version: String::new() },
         last_played: None,
         playtime_minutes: None,
         collections: Vec::new(),
@@ -566,6 +566,48 @@ fn resolution_and_frame_rate_offer_presets_and_custom_with_its_row() {
 }
 
 #[test]
+fn only_an_iphone_duo_offers_its_own_size() {
+    use crate::ui::safe_area::{Duo, MobileContext, set_mobile_context};
+    const LABEL: &str = "iPhone Duo (2670x1808)";
+    for duo in [false, true] {
+        let mut f = Frames::new(record("PC", true, false), Reach::Online);
+        f.size = vec2(1280.0, 12000.0);
+        set_mobile_context(&f.ctx, MobileContext { duo: duo.then(Duo::default), ..MobileContext::default() });
+        video_settings(&mut f);
+        click_text(&mut f, "Native (1920x1080)");
+        assert_eq!(shows(&f, LABEL), duo, "{:?}", f.drawn);
+        if duo {
+            click_text(&mut f, LABEL);
+            assert_eq!((f.l.settings.width, f.l.settings.height, f.l.settings.native_scale), (2670, 1808, 100));
+            assert!(shows(&f, LABEL) && !shows(&f, "Custom resolution"), "{:?}", f.drawn);
+        } else {
+            (f.l.settings.width, f.l.settings.height) = (2670, 1808);
+            f.settle();
+            assert!(shows(&f, "Custom (2670x1808)") && shows(&f, "Custom resolution"), "{:?}", f.drawn);
+        }
+    }
+}
+
+#[test]
+fn native_from_a_custom_size_is_native_again() {
+    let mut f = Frames::new(record("PC", true, false), Reach::Online);
+    f.size = vec2(1280.0, 12000.0);
+    video_settings(&mut f);
+    for (pick, scale) in [("Native (1920x1080)", 100), ("Native 75% (1440x810)", 75)] {
+        (f.l.settings.width, f.l.settings.height) = (1720, 720);
+        f.settle();
+        assert!(shows(&f, "Custom (1720x720)") && shows(&f, "Custom resolution"), "{:?}", f.drawn);
+        click_text(&mut f, "Custom (1720x720)");
+        click_text(&mut f, pick);
+        f.settle();
+        // Not the Custom row's floor: drawn once more at 0x0, it clamped Native to 320x240 and
+        // kept that as a custom size.
+        assert_eq!((f.l.settings.width, f.l.settings.height, f.l.settings.native_scale), (0, 0, scale), "{pick}");
+        assert!(!shows(&f, "Custom resolution"), "{pick}: {:?}", f.drawn);
+    }
+}
+
+#[test]
 fn the_pc_render_resolution_is_named_and_ranged_as_on_android() {
     let mut f = Frames::new(record("PC", true, false), Reach::Online);
     f.size = vec2(1280.0, 12000.0);
@@ -660,4 +702,30 @@ fn the_usbipd_notice_gives_devices_back_only_when_asked() {
     let give = f.placed.iter().find(|(t, ..)| t == "Give back").map(|p| p.1).expect("Give back");
     let commands = f.click_at(give.center(), egui::PointerButton::Primary);
     assert!(commands.iter().any(|c| matches!(c, Command::GiveUsbDevicesBack)) && f.no_dialog());
+}
+
+#[test]
+fn triggers_step_main_menu_tabs_when_no_slider_or_dialog_owns_them() {
+    use crate::ui::numpad::{KEY_TRIGGER_LEFT, KEY_TRIGGER_RIGHT};
+    let mut f = Frames::new(record("Desk", true, false), Reach::Online);
+    f.l.go(Screen::Home);
+    f.settle();
+    assert_eq!(f.l.screen, Screen::Home);
+
+    f.press(KEY_TRIGGER_RIGHT);
+    assert_eq!(f.l.screen, Screen::Hosts, "RT steps Home -> PCs");
+    f.press(KEY_TRIGGER_RIGHT);
+    assert_eq!(f.l.screen, Screen::Settings, "RT steps PCs -> Settings");
+    f.press(KEY_TRIGGER_RIGHT);
+    assert_eq!(f.l.screen, Screen::Help, "RT steps Settings -> Help");
+    f.press(KEY_TRIGGER_LEFT);
+    assert_eq!(f.l.screen, Screen::Settings, "LT steps Help -> Settings");
+    f.press(KEY_TRIGGER_LEFT);
+    assert_eq!(f.l.screen, Screen::Hosts, "LT steps Settings -> PCs");
+
+    // Open dialogs block trigger tab switching.
+    f.l.ask(Dialog::ConfirmExit);
+    f.settle();
+    f.press(KEY_TRIGGER_RIGHT);
+    assert_eq!(f.l.screen, Screen::Hosts, "open dialog blocks trigger tab switch");
 }

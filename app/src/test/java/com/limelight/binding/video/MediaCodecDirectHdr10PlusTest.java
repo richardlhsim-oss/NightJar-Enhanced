@@ -324,6 +324,35 @@ public class MediaCodecDirectHdr10PlusTest {
             renderer.framePresenter.onOutputFormatChanged(output);
             assertTrue(renderer.directHdr10PlusOutputConfirmed);
             assertTrue(MediaCodecHdrControl.directPassesHdr10Plus(renderer));
+            assertEquals("hdr10+ direct (refused/out)", MediaCodecOverlayReport.describeDirectHdr10Plus(renderer));
+        }
+    }
+
+    @Test
+    public void recentStreamDiagnosticsDescribeDirectHdr10PlusVsStandardHdr10() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            setDisplayHdrTypes(activity.get(),
+                    Display.HdrCapabilities.HDR_TYPE_HDR10, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS);
+            MediaCodecDecoderRenderer renderer = createRenderer(activity.get(), HdrFormatChoice.AUTO);
+            ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_H265_MAIN10);
+            ReflectionHelpers.setField(renderer, "initialWidth", 2388);
+            ReflectionHelpers.setField(renderer, "initialHeight", 1080);
+            ReflectionHelpers.setField(renderer, "refreshRate", 120);
+            ReflectionHelpers.setField(renderer, "currentHdrMode", Boolean.TRUE);
+            assertEquals(0, renderer.initializeDecoder(false));
+
+            // Standard HDR10 stream (no ST 2094-40 metadata): diagnostics stay clean (null).
+            assertNull(MediaCodecOverlayReport.describeDirectHdr10Plus(renderer));
+
+            // Direct HDR10+ SEI applied via PARAMETER_KEY_HDR10_PLUS_INFO + profile + output confirmation.
+            byte[] auA = hevcAuWithHdr10Plus(HDR10_PLUS_T35_A);
+            MediaCodecHdrControl.noteDirectHdr10Plus(renderer, null, auA, auA.length);
+            assertEquals("hdr10+ direct (sei/param/profile)", MediaCodecOverlayReport.describeDirectHdr10Plus(renderer));
+
+            MediaFormat output = MediaFormat.createVideoFormat("video/raw", 2388, 1080);
+            output.setByteBuffer(MediaFormat.KEY_HDR10_PLUS_INFO, ByteBuffer.wrap(HDR10_PLUS_T35_A));
+            renderer.framePresenter.onOutputFormatChanged(output);
+            assertEquals("hdr10+ direct (sei/param/profile/out)", MediaCodecOverlayReport.describeDirectHdr10Plus(renderer));
         }
     }
 }

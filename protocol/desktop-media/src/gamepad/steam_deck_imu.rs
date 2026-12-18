@@ -17,7 +17,9 @@ use nightjar_core::input::packets::{button, motion_type, touch_event};
 use nightjar_core::session::InputHandle;
 use sdl3_sys::everything::*;
 
-use crate::gamepad_types::{CTYPE_NINTENDO, CTYPE_PS, Mapping};
+use crate::gamepad_types::{
+    CTYPE_NINTENDO, CTYPE_PS, CTYPE_STEAM, Mapping, drops_motion_and_touchpad_for,
+};
 
 use super::Gamepads;
 
@@ -177,9 +179,9 @@ pub(super) fn is_steam_deck_pad(usb_id: (u16, u16), name: &str) -> bool {
 
 /// Steam Deck built-in controls use an Xbox layout, so `Automatic` (`CTYPE_UNKNOWN`) keeps the
 /// Xbox profile instead of advertising IMU sensors that make Rubylight switch to DualSense
-/// (#221). Motion engages when explicitly pinned to PlayStation or Nintendo.
+/// (#221). Motion engages when explicitly pinned to PlayStation, Nintendo, or Steam Controller.
 pub(super) fn wants_steam_deck_motion(connect_as: u8) -> bool {
-    matches!(connect_as, CTYPE_PS | CTYPE_NINTENDO)
+    matches!(connect_as, CTYPE_PS | CTYPE_NINTENDO | CTYPE_STEAM)
 }
 
 pub(super) fn is_deck_imu_candidate(usb_id: (u16, u16), name: &str, has_sdl_sensors: bool) -> bool {
@@ -345,6 +347,7 @@ pub(super) struct DeckImuShared {
     host_requested: AtomicBool,
     touchpad_as_mouse: AtomicBool,
     sent_as: AtomicU8,
+    forced_ctype: AtomicU8,
     accel_rate_hz: AtomicU16,
     gyro_rate_hz: AtomicU16,
     /// Bitmask of Steam Deck buttons currently pressed in raw hidraw (PADDLE1..4 | TOUCHPAD).
@@ -403,17 +406,23 @@ fn send_hid(queue: &mut InputQueue, ready: ReadyHid) {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl DeckImuShared {
+    fn effective_connect_as(&self, mapping: &Mapping) -> u8 {
+        mapping.effective_connect_as(self.forced_ctype.load(Ordering::Acquire))
+    }
+
     fn allows_input(&self, mapping: &Mapping) -> bool {
-        if mapping.drops_motion_and_touchpad() {
+        let connect_as = self.effective_connect_as(mapping);
+        if drops_motion_and_touchpad_for(connect_as) {
             return false;
         }
-        self.host_requested.load(Ordering::Acquire) || wants_steam_deck_motion(mapping.connect_as)
+        self.host_requested.load(Ordering::Acquire) || wants_steam_deck_motion(connect_as)
     }
 
     fn allows_touchpads(&self, mapping: &Mapping) -> bool {
+        let connect_as = self.effective_connect_as(mapping);
         self.allows_input(mapping)
             && !self.touchpad_as_mouse.load(Ordering::Acquire)
-            && mapping.connect_as != CTYPE_NINTENDO
+            && connect_as != CTYPE_NINTENDO
     }
 
     fn update_extra_buttons(&self, buttons: u32) {
@@ -471,11 +480,7 @@ impl DeckImuShared {
         if !self.sending.load(Ordering::Acquire) || self.refused.load(Ordering::Acquire) {
             return None;
         }
-        let mapping = self
-            .mapping
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let mapping = self.mapping.lock().unwrap_or_else(|p| p.into_inner());
         if !self.allows_input(&mapping) {
             return None;
         }
@@ -485,6 +490,7 @@ impl DeckImuShared {
         let gyro = gyro_gate
             .should_emit(now_us, self.gyro_rate_hz.load(Ordering::Acquire))
             .then(|| mapping.map_gyro(sample.gyro_dps));
+        drop(mapping);
         (accel.is_some() || gyro.is_some())
             .then(|| (self.sent_as.load(Ordering::Acquire), accel, gyro))
     }
@@ -502,13 +508,17 @@ impl DeckImuShared {
         let sample = parse_deck_hid_report(report)?;
         let active =
             self.sending.load(Ordering::Acquire) && !self.refused.load(Ordering::Acquire);
-        let mapping = self
-            .mapping
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let allowed = active && self.allows_input(&mapping);
-        let touch_allowed = active && self.allows_touchpads(&mapping);
+        let (allowed, touch_allowed, mapped_gyro) = {
+            let mapping = self.mapping.lock().unwrap_or_else(|p| p.into_inner());
+            let allowed = active && self.allows_input(&mapping);
+            let touch_allowed = active && self.allows_touchpads(&mapping);
+            let accel_wanted = allowed
+                && accel_gate.should_emit(now_us, self.accel_rate_hz.load(Ordering::Acquire));
+            let gyro = (allowed
+                && gyro_gate.should_emit(now_us, self.gyro_rate_hz.load(Ordering::Acquire)))
+            .then(|| mapping.map_gyro(sample.gyro_dps));
+            (allowed, touch_allowed, (accel_wanted, gyro))
+        };
         let extra = if allowed {
             if touch_allowed {
                 sample.extra_buttons
@@ -523,13 +533,10 @@ impl DeckImuShared {
         self.active_touches
             .store(touches.active_mask(), Ordering::Release);
         let (accel, gyro) = if allowed {
-            let accel = accel_gate
-                .should_emit(now_us, self.accel_rate_hz.load(Ordering::Acquire))
-                .then_some(sample.accel_ms2);
-            let gyro = gyro_gate
-                .should_emit(now_us, self.gyro_rate_hz.load(Ordering::Acquire))
-                .then(|| mapping.map_gyro(sample.gyro_dps));
-            (accel, gyro)
+            (
+                mapped_gyro.0.then_some(sample.accel_ms2),
+                mapped_gyro.1,
+            )
         } else {
             (None, None)
         };
@@ -595,9 +602,13 @@ impl DeckImu {
         refused: bool,
         mapping: &Mapping,
         touchpad_as_mouse: bool,
+        forced_ctype: u8,
     ) {
         self.shared.sent_as.store(sent_as, Ordering::Release);
         self.shared.refused.store(refused, Ordering::Release);
+        self.shared
+            .forced_ctype
+            .store(forced_ctype, Ordering::Release);
         self.shared
             .touchpad_as_mouse
             .store(touchpad_as_mouse, Ordering::Release);
@@ -818,10 +829,12 @@ impl Gamepads {
             }
             return;
         }
+        let forced_ctype = self.forced_ctype;
         for pad in &mut self.pads {
+            let effective = pad.mapping.effective_connect_as(forced_ctype);
             let keep = pad.deck_imu.as_ref().is_some_and(|imu| {
-                !pad.mapping.drops_motion_and_touchpad()
-                    && (wants_steam_deck_motion(pad.mapping.connect_as) || imu.is_host_requested())
+                !drops_motion_and_touchpad_for(effective)
+                    && (wants_steam_deck_motion(effective) || imu.is_host_requested())
             });
             if !keep && pad.deck_imu.take().is_some() {
                 pad.motion_rates[0].set(0);
@@ -831,12 +844,15 @@ impl Gamepads {
         }
         if !self.pads.iter().any(|p| p.deck_imu.is_some()) {
             let candidate_idx = self.pads.iter().position(|p| {
-                wants_steam_deck_motion(p.mapping.connect_as)
+                wants_steam_deck_motion(p.mapping.effective_connect_as(forced_ctype))
                     && is_deck_imu_candidate(p.usb_id, &p.name, p.has_sdl_sensors())
             });
             if let Some(idx) = candidate_idx {
                 let pad_ids: Vec<SDL_JoystickID> = self.pads.iter().map(|p| p.id).collect();
-                let candidate = (self.pads[idx].id, self.pads[idx].mapping.connect_as);
+                let candidate = (
+                    self.pads[idx].id,
+                    self.pads[idx].mapping.effective_connect_as(forced_ctype),
+                );
                 if self.deck_imu_probe.should_probe(now, &pad_ids, candidate) {
                     if let Some(path) = probe() {
                         self.deck_imu_probe.reset();
@@ -861,7 +877,13 @@ impl Gamepads {
         let touchpad_as_mouse = self.touchpad_as_mouse;
         for pad in &self.pads {
             if let Some(imu) = &pad.deck_imu {
-                imu.sync(pad.sent_as, pad.refused, &pad.mapping, touchpad_as_mouse);
+                imu.sync(
+                    pad.sent_as,
+                    pad.refused,
+                    &pad.mapping,
+                    touchpad_as_mouse,
+                    forced_ctype,
+                );
             }
         }
     }
@@ -888,7 +910,9 @@ impl Gamepads {
             }
             return true;
         }
-        if pad.mapping.drops_motion_and_touchpad()
+        let forced_ctype = self.forced_ctype;
+        let effective = pad.mapping.effective_connect_as(forced_ctype);
+        if drops_motion_and_touchpad_for(effective)
             || !is_deck_imu_candidate(pad.usb_id, &pad.name, pad.has_sdl_sensors())
         {
             return false;
@@ -900,7 +924,7 @@ impl Gamepads {
             return false;
         }
         let pad_ids: Vec<SDL_JoystickID> = self.pads.iter().map(|p| p.id).collect();
-        let candidate = (pad.id, pad.mapping.connect_as);
+        let candidate = (pad.id, effective);
         if !self.deck_imu_probe.should_probe(now, &pad_ids, candidate) {
             return false;
         }
@@ -919,7 +943,13 @@ impl Gamepads {
             path.display()
         );
         let imu = DeckImu::new_host_requested(path);
-        imu.sync(pad.sent_as, pad.refused, &pad.mapping, touchpad_as_mouse);
+        imu.sync(
+            pad.sent_as,
+            pad.refused,
+            &pad.mapping,
+            touchpad_as_mouse,
+            forced_ctype,
+        );
         imu.set_sending(sending);
         pad.deck_imu = Some(imu);
         true

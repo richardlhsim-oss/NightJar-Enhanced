@@ -185,6 +185,51 @@ fn wireless_route_is_flagged_for_every_codec_and_never_sent_as_zero() {
 }
 
 #[test]
+fn wifi_keepawake_is_sent_only_when_offered_and_opted_in() {
+    const ATTR: &str = rubylight_protocol::wifi_keepawake::ANNOUNCE_ATTRIBUTE;
+    const GFE: [i32; 4] = [7, 1, 431, 0];
+    for format in [
+        VIDEO_FORMAT_H264,
+        VIDEO_FORMAT_H265,
+        VIDEO_FORMAT_AV1_MAIN8,
+        VIDEO_FORMAT_PYROWAVE,
+    ] {
+        let off = StreamConfig { wifi_keepawake: false, ..Default::default() };
+        let on = StreamConfig { wifi_keepawake: true, ..Default::default() };
+        let plain = generate(&params(&off, SUNSHINE, "10.0.0.7", format)).text;
+        assert!(!plain.contains("wifiKeepAwake"), "{format:#x}");
+
+        // Offered but opted out -> byte-identical to stock SDP.
+        let mut p = params(&off, SUNSHINE, "10.0.0.7", format);
+        p.wifi_keepawake_offered = true;
+        assert_eq!(generate(&p).text, plain, "{format:#x}");
+
+        // Opted in but not offered -> omitted.
+        let mut p = params(&on, SUNSHINE, "10.0.0.7", format);
+        p.wifi_keepawake_offered = false;
+        assert_eq!(generate(&p).text, plain, "{format:#x}");
+
+        // Opted in and offered on Sunshine/Rubylight -> emits default 2 ms interval.
+        let mut p = params(&on, SUNSHINE, "10.0.0.7", format);
+        p.wifi_keepawake_offered = true;
+        let out = generate(&p);
+        assert_eq!(
+            attribute(&out.text, ATTR),
+            Some("a=x-rl-video[0].wifiKeepAwake:2"),
+            "{format:#x}"
+        );
+        assert_eq!(out.wifi_keepawake_ms, 2, "{format:#x}");
+
+        // Legacy GFE never sees x-rl-* attributes.
+        let mut p = params(&on, GFE, "10.0.0.7", format);
+        p.wifi_keepawake_offered = true;
+        let gfe_out = generate(&p);
+        assert_eq!(attribute(&gfe_out.text, ATTR), None, "{format:#x}");
+        assert_eq!(gfe_out.wifi_keepawake_ms, 0, "{format:#x}");
+    }
+}
+
+#[test]
 fn granted_receive_buffer_kib_is_sent_for_sunshine_hosts_only_when_known() {
     const RECV_BUF: &str = rubylight_protocol::video_packet::RECV_BUF_KIB_ATTRIBUTE;
     const GFE: [i32; 4] = [7, 1, 431, 0];
@@ -385,4 +430,44 @@ fn row_order_is_requested_only_for_pyrowave_with_records_and_the_setting() {
     p.pyrowave_records_enabled = true;
     let with = generate(&p).text;
     assert_eq!(with.replace("a=x-ss-video[0].pyrowaveRowOrder:1 \r\n", ""), without);
+}
+
+#[test]
+fn pyrowave_gf16_auto_trigger_depends_on_per_frame_budget() {
+    // 4K 141 Hz on 2.5 GbE (2250 Mbps) and even 3742 Mbps fit comfortably in GF(2^8) record framing.
+    for (bitrate_kbps, fps, packet_size, expect_gf16) in [
+        (2_250_000, 141, 1392, false),
+        (3_742_000, 141, 1392, false),
+        (5_000_000, 141, 1392, true),
+        (2_500_000, 60, 1392, true),
+        (1_500_000, 60, 1392, false),
+        (6_000_000, 240, 1392, false),
+        (8_000_000, 240, 1392, true),
+    ] {
+        let config = StreamConfig {
+            width: 3840,
+            height: 2160,
+            fps,
+            bitrate_kbps,
+            packet_size,
+            ..Default::default()
+        };
+        let mut p = params(&config, SUNSHINE, "10.0.0.7", VIDEO_FORMAT_PYROWAVE);
+        p.fec_gf16_offered = true;
+        let sdp = generate(&p);
+        assert_eq!(
+            sdp.fec_gf16, expect_gf16,
+            "bitrate={bitrate_kbps} fps={fps} pkt={packet_size}"
+        );
+    }
+    // Explicit opt-in always enables GF(2^16) when offered.
+    let config = StreamConfig {
+        fps: 141,
+        bitrate_kbps: 2_250_000,
+        fec_gf16: true,
+        ..Default::default()
+    };
+    let mut p = params(&config, SUNSHINE, "10.0.0.7", VIDEO_FORMAT_PYROWAVE);
+    p.fec_gf16_offered = true;
+    assert!(generate(&p).fec_gf16);
 }

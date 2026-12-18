@@ -40,14 +40,41 @@ pub fn system(_config_dir: &Path) -> Option<Arc<dyn Writer>> {
 
 #[cfg(target_os = "linux")]
 pub fn system(config_dir: &Path) -> Option<Arc<dyn Writer>> {
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    let current = std::env::current_exe().ok();
     linux_writer(
         Path::new("/.flatpak-info").exists(),
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
-        std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()),
+        linux_exe(appimage.as_deref(), appdir.as_deref(), current.as_deref()),
         config_dir,
         portal::request_background,
     )
+}
+
+/// Validates a Linux executable path for XDG `.desktop` autostart entries: must be absolute and
+/// must not contain NUL, CR, or LF.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn valid_linux_exe(path: &Path) -> bool {
+    let is_abs = if cfg!(target_os = "linux") {
+        path.is_absolute()
+    } else {
+        path.is_absolute() || path.to_string_lossy().starts_with('/')
+    };
+    is_abs && !path.to_string_lossy().contains(['\0', '\r', '\n'])
+}
+
+/// Resolves the Linux executable path for autostart: trusts `$APPIMAGE` only when it passes the
+/// same `$APPDIR` containment check as `self_update::appimage_copy`, falling back to `current_exe`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_exe(appimage: Option<&Path>, appdir: Option<&Path>, current_exe: Option<&Path>) -> Option<PathBuf> {
+    let exe = current_exe?;
+    let chosen = match crate::self_update::appimage_copy(appimage, appdir, exe) {
+        crate::self_update::CopyKind::AppImage(path) => path,
+        _ => exe.to_path_buf(),
+    };
+    valid_linux_exe(&chosen).then_some(chosen)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -73,7 +100,10 @@ fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 
 
 /// What the saved entry is to this copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+    allow(dead_code)
+)]
 enum Saved {
     Off,
     Current,
@@ -84,7 +114,10 @@ enum Saved {
     Others,
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+    allow(dead_code)
+)]
 fn compare(saved: Option<&str>, command: &str, program_of: fn(&str) -> Option<String>) -> Saved {
     let Some(saved) = saved else { return Saved::Off };
     if saved == command {
@@ -98,7 +131,10 @@ fn compare(saved: Option<&str>, command: &str, program_of: fn(&str) -> Option<St
 }
 
 /// `is_on`'s answer. A failed refresh leaves the entry on as it was, which the log says.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+    allow(dead_code)
+)]
 fn settle(saved: Saved, refresh: impl FnOnce() -> Result<(), String>) -> bool {
     match saved {
         Saved::Off | Saved::Others => false,
@@ -190,7 +226,7 @@ fn linux_writer(
         return Some(Arc::new(Portal { marker: config_dir.join("sign_in_portal"), request }));
     }
     let config = xdg_config_home.filter(|p| p.is_absolute()).or_else(|| home.map(|h| h.join(".config")))?;
-    let exe = exe?;
+    let exe = exe.filter(|p| valid_linux_exe(p))?;
     Some(Arc::new(XdgFile {
         path: config.join("autostart").join(format!("{APP_ID}.desktop")),
         exec: format!("{} {SIGN_IN_ARG}", exec_field(&exe)),
@@ -212,6 +248,9 @@ fn exec_field(exe: &Path) -> String {
                 quoted.push(c);
             }
             '%' => quoted.push_str("%%"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
             c => quoted.push(c),
         }
     }
@@ -222,7 +261,18 @@ fn exec_field(exe: &Path) -> String {
 /// A path as `TryExec` wants it: no quoting, only the key file format's own escapes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn try_exec_field(exe: &Path) -> String {
-    exe.to_string_lossy().replace('\\', "\\\\").replace('\n', "\\n")
+    let raw = exe.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `TryExec`: nothing takes a per-user file away when a package goes, so the desktop skips the entry
@@ -596,5 +646,71 @@ mod tests {
         assert_eq!(refused.set(true), Err("no".to_string()));
         assert!(!refused.is_on().unwrap(), "a refusal changes nothing");
         let _ = std::fs::remove_dir_all(&config);
+    }
+
+    #[test]
+    fn appimage_requires_appdir_containment_and_invalid_exe_paths_are_rejected() {
+        let root = folder("appimage-check");
+        let appdir = root.join("mount");
+        let inside_exe = appdir.join("usr").join("bin").join("nightjar");
+        let outside_exe = root.join("other").join("nightjar");
+        let appimage = root.join("Nightjar.AppImage");
+        std::fs::create_dir_all(inside_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(outside_exe.parent().unwrap()).unwrap();
+        std::fs::write(&inside_exe, b"exe").unwrap();
+        std::fs::write(&outside_exe, b"exe").unwrap();
+        std::fs::write(&appimage, b"appimage").unwrap();
+
+        // Legitimate AppImage: current_exe runs inside $APPDIR and $APPIMAGE is a file.
+        assert_eq!(
+            linux_exe(Some(&appimage), Some(&appdir), Some(&inside_exe)),
+            Some(appimage.canonicalize().unwrap())
+        );
+        // Leaked $APPIMAGE into a process outside $APPDIR falls back to current_exe.
+        assert_eq!(
+            linux_exe(Some(&appimage), Some(&appdir), Some(&outside_exe)),
+            Some(outside_exe.clone())
+        );
+        // Missing $APPDIR falls back to current_exe even if $APPIMAGE is set.
+        assert_eq!(
+            linux_exe(Some(&appimage), None, Some(&inside_exe)),
+            Some(inside_exe.clone())
+        );
+        // Relative paths and paths containing NUL/CR/LF are rejected.
+        for bad in [
+            "relative/nightjar",
+            "./nightjar",
+            "/usr/bin/bad\nExec=evil",
+            "/usr/bin/bad\rExec=evil",
+            "/usr/bin/bad\0evil",
+        ] {
+            assert!(!valid_linux_exe(Path::new(bad)), "{bad:?}");
+            assert!(
+                linux_writer(false, Some(root.clone()), None, Some(bad.into()), &root, |_| Ok(()))
+                    .is_none(),
+                "{bad:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exec_and_try_exec_escape_control_whitespace() {
+        let weird = Path::new("/opt/a\nb\rc\td\\e");
+        let exec = exec_field(weird);
+        assert_eq!(exec, "\"/opt/a\\nb\\rc\\td\\\\\\\\e\"");
+        assert!(!exec.contains(['\n', '\r', '\t']));
+        assert_eq!(
+            exec_program(&format!("{exec} --autostart")).as_deref(),
+            Some("/opt/a\nb\rc\td\\e")
+        );
+
+        let try_exec = try_exec_field(weird);
+        assert_eq!(try_exec, "/opt/a\\nb\\rc\\td\\\\e");
+        assert!(!try_exec.contains(['\n', '\r', '\t']));
+        assert_eq!(
+            unescape_keyfile_value(&try_exec).as_deref(),
+            Some("/opt/a\nb\rc\td\\e")
+        );
     }
 }

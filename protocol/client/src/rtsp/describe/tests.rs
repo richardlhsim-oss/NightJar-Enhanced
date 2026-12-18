@@ -5,9 +5,9 @@ const RUBYLIGHT: &str = "a=x-ss-general.featureFlags:3\r\na=x-ss-general.encrypt
         a=x-rl-control:0x5530,0x5531,0x5532,0x5533,0x5534,0x5535,0x5536,0x5537\r\n\
         sprop-parameter-sets=AAAAAU\r\na=rtpmap:98 AV1/90000\r\n\
         a=rtpmap:99 PYROWAVE/90000\r\na=x-ss-pyrowave.bitstream:186f0393\r\n\
-        a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014523\r\n\
-        a=fmtp:97 surround-params=85301456723\r\na=fmtp:97 surround-params=21101\r\n\
-        a=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001456723\r\n\
+        a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014235\r\n\
+        a=fmtp:97 surround-params=85301623457\r\na=fmtp:97 surround-params=21101\r\n\
+        a=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001672345\r\n\
         a=x-nv-video[0].refPicInvalidation:1\r\n\
         m=audio 48012 RTP/AVP 96\r\na=rtpmap:96 opus/48000/1\r\na=fmtp:96 minptime=10;useinbandfec=1\r\n";
 
@@ -122,6 +122,18 @@ fn roaming_needs_the_advertisement() {
 }
 
 #[test]
+fn direct_input_needs_the_advertisement() {
+    let with = |line: &str| DescribeInfo::parse(&format!("{RUBYLIGHT}{line}\r\n")).direct_input;
+    assert!(with(rubylight_protocol::direct_input::SDP_ATTRIBUTE));
+    assert!(with("a=x-rl-direct-input:1"));
+    assert!(with("a=x-rl-direct-input:2"));
+    assert!(!with("a=x-rl-direct-input:0"));
+    assert!(!with("a=x-rl-direct-input:"));
+    assert!(!with("a=x-rl-direct-input:yes"));
+    assert!(!with("b=x-rl-direct-input:1"));
+}
+
+#[test]
 fn video_format_selection() {
     let info = DescribeInfo::parse(RUBYLIGHT);
     let all = 0x0F_FF05;
@@ -232,8 +244,8 @@ fn opus_layouts() {
         (surround.normal.streams, surround.normal.coupled_streams),
         (4, 2)
     );
-    // GFE's order with LFE moved after C.
-    assert_eq!(surround.normal.mapping[..6], [0, 1, 4, 3, 5, 2]);
+    // GFE's order with LFE moved after C matches OpusLayout::select(6, false, None).
+    assert_eq!(surround.normal.mapping[..6], [0, 1, 4, 5, 2, 3]);
     let hq = surround.high_quality.unwrap();
     assert_eq!(
         (hq.streams, hq.coupled_streams, hq.mapping[..6].to_vec()),
@@ -241,7 +253,7 @@ fn opus_layouts() {
     );
     let seven = parse_opus_configs(RUBYLIGHT, 8).unwrap();
     assert_eq!((seven.normal.streams, seven.normal.coupled_streams), (5, 3));
-    assert_eq!(seven.normal.mapping[..8], [0, 1, 4, 3, 5, 6, 7, 2]);
+    assert_eq!(seven.normal.mapping[..8], [0, 1, 6, 7, 2, 3, 4, 5]);
     assert!(parse_opus_configs("", 6).is_err());
     assert!(parse_opus_configs("", 8).is_err());
     assert!(parse_opus_configs("a=fmtp:97 surround-params=64201", 6).is_err());
@@ -314,6 +326,39 @@ fn control_message_lists() {
         [16]
     );
     assert!(parse_control_messages("b=x-rl-control:1").is_empty());
+}
+
+/// A host at full offer today: 9 stock messages, the 19 extensions in the
+/// host's document order, then the reserved `0x5550`-`0x5557` range. That is
+/// more than the old 32-id cap, which dropped the newest ids first (DVR
+/// `0x554A`, Quick Suspend `0x554B`, Party Audio `0x554C`); all of them stay.
+#[test]
+fn a_maximal_offer_keeps_every_control_message() {
+    let extensions = [
+        0x5508, 0x5539, 0x553A, 0x553B, 0x553C, 0x553D, 0x553E, 0x5540, 0x5542, 0x5543, 0x5544,
+        0x5545, 0x5546, 0x5547, 0x5548, 0x5549, 0x554A, 0x554B, 0x554C,
+    ];
+    let expected: Vec<u16> = (0x5530..=0x5538)
+        .chain(extensions)
+        .chain(0x5550..=0x5557)
+        .collect();
+    let line = |ids: &[u16]| {
+        ids.iter()
+            .map(|id| format!("{id:#x}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let sdp = format!(
+        "a=x-rl-control:{}\r\na=x-rl-control:{}\r\na=x-rl-control:{}\r\n",
+        line(&expected[..9]),
+        line(&expected[9..28]),
+        line(&expected[28..]),
+    );
+    let info = DescribeInfo::parse(&sdp);
+    assert_eq!(info.control_messages, expected);
+    for newest in [0x554A, 0x554B, 0x554C, 0x5557] {
+        assert!(info.control_messages.contains(&newest), "{newest:#x}");
+    }
 }
 
 #[test]

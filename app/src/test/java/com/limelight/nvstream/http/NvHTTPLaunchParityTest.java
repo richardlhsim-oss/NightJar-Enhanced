@@ -638,6 +638,87 @@ public class NvHTTPLaunchParityTest {
     }
 
     @Test
+    public void hdrCalibrationLaunchParamsAreCapabilityGated() throws Exception {
+        com.limelight.utils.HdrCalibrationStore.Volume volume =
+                new com.limelight.utils.HdrCalibrationStore.Volume(5, 1400, 500);
+
+        // Host advertising HdrCalibrationVersion=1 receives the calibrated volume params.
+        ConnectionContext capable = context("rubylight-30-serverinfo.xml");
+        capable.hostCaps = TestHosts.caps(TestHosts.serverInfo("rubylight-30-serverinfo.xml")
+                .replace("</root>", "<HdrCalibrationVersion>1</HdrCalibrationVersion></root>"));
+        capable.streamConfig = new StreamConfiguration.Builder()
+                .setLaunchRefreshRate(60)
+                .setHdrCalibration(volume)
+                .build();
+        Query capableQuery = query(capable, true);
+        assertEquals("5", capableQuery.queryParameter("rlHdrMinMillinits"));
+        assertEquals("1400", capableQuery.queryParameter("rlHdrPeakNits"));
+        assertEquals("500", capableQuery.queryParameter("rlHdrMaxFallNits"));
+
+        // Plain SDR launches omit rlHdr* calibration params even when the host supports them.
+        Query sdrQuery = query(capable, false);
+        assertNull(sdrQuery.queryParameter("rlHdrMinMillinits"));
+        assertNull(sdrQuery.queryParameter("rlHdrPeakNits"));
+        assertNull(sdrQuery.queryParameter("rlHdrMaxFallNits"));
+
+        // Stock Sunshine, GameStream, and older Rubylight hosts without HdrCalibrationVersion never receive them.
+        for (String server : new String[] {"sunshine-serverinfo.xml", "gamestream-serverinfo.xml", "rubylight-serverinfo.xml"}) {
+            ConnectionContext legacy = context(server);
+            legacy.streamConfig = new StreamConfiguration.Builder()
+                    .setLaunchRefreshRate(60)
+                    .setHdrCalibration(volume)
+                    .build();
+            Query legacyQuery = query(legacy, true);
+            assertNull(server, legacyQuery.queryParameter("rlHdrMinMillinits"));
+            assertNull(server, legacyQuery.queryParameter("rlHdrPeakNits"));
+            assertNull(server, legacyQuery.queryParameter("rlHdrMaxFallNits"));
+        }
+    }
+
+    @Test
+    public void emulatedControllerEmitsRlGamepadOnlyWhenHostAdvertisesGamepadOverride() throws Exception {
+        ConnectionContext capable = context("rubylight-30-serverinfo.xml");
+        capable.hostCaps = TestHosts.caps(TestHosts.serverInfo("rubylight-30-serverinfo.xml")
+                .replace("</root>", "<GamepadOverrideVersion>1</GamepadOverrideVersion></root>"));
+        assertTrue(capable.hostCaps.has(HostCapabilities.Feature.GAMEPAD_OVERRIDE));
+
+        // Canonical choice maps to canonical rlGamepad wire token when GamepadOverrideVersion >= 1.
+        capable.streamConfig = new StreamConfiguration.Builder()
+                .setLaunchRefreshRate(60).setEmulatedController("steam").build();
+        assertEquals("vhf_steam", query(capable, false).queryParameter("rlGamepad"));
+
+        capable.streamConfig = new StreamConfiguration.Builder()
+                .setLaunchRefreshRate(60).setEmulatedController("usbip_ds5").build();
+        assertEquals("usbip_ds5", query(capable, false).queryParameter("rlGamepad"));
+
+        // "auto" omits rlGamepad so the host uses its own setting.
+        capable.streamConfig = new StreamConfiguration.Builder()
+                .setLaunchRefreshRate(60).setEmulatedController("auto").build();
+        assertNull(query(capable, false).queryParameter("rlGamepad"));
+
+        // Remote Monitor sessions never emit rlGamepad.
+        NvApp monitor = new NvApp("Remote Monitor", 2147483505, false);
+        assertEquals(NvApp.Role.REMOTE_MONITOR, monitor.getRole());
+        capable.streamConfig = new StreamConfiguration.Builder()
+                .setApp(monitor).setLaunchRefreshRate(60).setEmulatedController("steam").build();
+        assertNull(query(capable, false).queryParameter("rlGamepad"));
+
+        // Hosts without GamepadOverrideVersion never receive rlGamepad.
+        for (String server : new String[] {"sunshine-serverinfo.xml", "apollo-serverinfo.xml",
+                "vibepollo-serverinfo.xml", "rubylight-serverinfo.xml", "rubylight-30-serverinfo.xml"}) {
+            ConnectionContext legacy = context(server);
+            assertFalse(server, legacy.hostCaps.has(HostCapabilities.Feature.GAMEPAD_OVERRIDE));
+            String plain = NvHTTP.getLaunchQuery(legacy, 42, false);
+            legacy.streamConfig = new StreamConfiguration.Builder()
+                    .setResolution(1968, 2184).setRefreshRate(120).setLaunchRefreshRate(120)
+                    .setClientRefreshRateX100(11988).setVirtualDisplay(true, 100)
+                    .setEmulatedController("steam").build();
+            assertNull(server, query(legacy, false).queryParameter("rlGamepad"));
+            assertEquals(server, plain, NvHTTP.getLaunchQuery(legacy, 42, false));
+        }
+    }
+
+    @Test
     public void emptyAppListAllowsRootWhitespaceAndExtensionText() throws Exception {
         assertTrue(NvHTTP.getAppListByReader(new StringReader(
                 "<root status_code=\"200\">\n<Extension>host data</Extension>\n</root>\n")).isEmpty());

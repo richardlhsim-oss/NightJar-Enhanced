@@ -24,6 +24,20 @@ impl App {
     /// requires it (`windows_needs_linear`), so SDR streams avoid the bandwidth and DWM scRGB
     /// composition cost of a 64-bit floating-point swapchain.
     pub(crate) fn switch_for_stream(&mut self, settings: &config::Settings) {
+        let linear = windows_needs_linear(settings, sdl::window_display_hdr(self.window));
+        self.switch_swapchain_linear(linear, "stream");
+    }
+
+    /// Switches the Windows D3D11 swapchain into 16-bit float scRGB while the interactive HDR
+    /// calibration page is open on an HDR-enabled display, and back to 8-bit sRGB once left.
+    /// Returns `true` when the renderer was recreated for the new colorspace.
+    pub(crate) fn sync_hdr_calibration_swapchain(&mut self) -> bool {
+        let wants_linear = self.launcher.screen == Screen::HdrCalibration
+            && sdl::window_display_hdr(self.window);
+        self.switch_swapchain_linear(wants_linear, "HDR calibration")
+    }
+
+    fn switch_swapchain_linear(&mut self, linear: bool, reason: &str) -> bool {
         if self.streaming.is_some()
             || self.attempts.is_busy()
             || self.probe.is_some()
@@ -31,11 +45,10 @@ impl App {
             || self.pending_replace.is_some()
             || self.recovery.is_lost()
         {
-            return;
+            return false;
         }
-        let linear = windows_needs_linear(settings, sdl::window_display_hdr(self.window));
         if sdl::renderer_linear(self.renderer) == linear {
-            return;
+            return false;
         }
         if !self.join_teardowns(stream::LEAVE_WAIT)
             || !stream::decoder_cache::clear(Instant::now() + stream::LEAVE_WAIT)
@@ -44,14 +57,15 @@ impl App {
                 self.gpu_failure = Some(teardown_switch_text().to_owned());
             } else {
                 eprintln!(
-                    "nightjar: keeping current swapchain for SDR stream: a previous stream is still releasing the device"
+                    "nightjar: keeping current swapchain for {reason}: a previous stream is still releasing the device"
                 );
             }
-            return;
+            return false;
         }
         stream::pyrowave_mode::settings_probe_reset();
         self.latency_bench.finish();
         self.launcher.latency_bench = self.latency_bench.state();
+        self.hdr_cal_painter.release();
         self.gui.release_renderer();
         let old = self.renderer;
         let kind = sdl::renderer_name(old);
@@ -60,7 +74,7 @@ impl App {
             SDL_PROP_RENDERER_D3D11_DEVICE_POINTER,
         ));
         // SAFETY: the renderer run() made, its gui textures freed, with no stream or launch using it.
-        unsafe { crate::sdl::destroy_renderer(old) };
+        let _ = unsafe { crate::sdl::destroy_renderer(old) };
         let mut devices: Vec<_> = self.launch_devices().cloned().collect();
         devices.push(held);
         Self::flush_released(devices, Self::FLUSH_WAIT);
@@ -95,14 +109,16 @@ impl App {
         self.base_probe_retried = None;
         self.packed_probed = None;
         self.window_changed = true;
+        self.gui.ctx.request_repaint();
         self.refresh_hdr_display();
         eprintln!(
-            "nightjar: renderer switched to {} swapchain for stream",
+            "nightjar: renderer switched to {} swapchain for {reason}",
             if sdl::renderer_linear(made) {
                 "scRGB (HDR/10-bit/AI HDR)"
             } else {
                 "sRGB (8-bit)"
             }
         );
+        true
     }
 }

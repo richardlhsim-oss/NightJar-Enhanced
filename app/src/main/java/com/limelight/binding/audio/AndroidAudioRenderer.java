@@ -1,6 +1,7 @@
 package com.limelight.binding.audio;
 
 import android.content.Context;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
@@ -22,6 +23,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     private final Context context;
     private final boolean enableAudioFx;
+    private final String audioOutputDevice;
     public interface HeadphoneSink {
         boolean write(short[] pcm, int length, float volume);
         // Lets the audio thread skip AudioService volume reads while no headset route exists.
@@ -54,6 +56,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
     private int loggedUnderruns;
     long lastBufferCheckMs;
     int channelConfig, sampleRate, samplesPerFrame, channels;
+    boolean passthroughPcm;
     private boolean stopped;
     // Buffers that never played, for the problem report: over the 40 ms queue bound, or refused by the output.
     long lateDropped, droppedWrites, nextDropReportAt;
@@ -79,21 +82,37 @@ public class AndroidAudioRenderer implements AudioRenderer {
     private int nativeStalls;
     static final int MAX_NATIVE_STALLS = 3;
 
-    private static native long nativeOpenAudio(int sampleRate, int channels, int channelMask, long concealer);
+    private static native long nativeOpenAudio(int sampleRate, int channels, int channelMask, long concealer, int preferredDeviceId);
     /**
      * nativeWriteAudio's answers: the buffer is in the ring; the AAudio callback took nothing for
      * 100 ms while the stream still runs (a short stall: the rest of the buffer is dropped, the
      * stream and its tuned reserve stay); the stream stopped or disconnected and must be reopened.
      */
     static final int NATIVE_WRITE_DONE = 0, NATIVE_WRITE_STALLED = 1, NATIVE_WRITE_STOPPED = 2;
+    // The packed status of nativeAudioDirectSubmit and nativeAudioArraySubmit (bits 0-7 of their
+    // jlong results): the write outcomes above, plus the per-packet policy decisions made in the
+    // same JNI crossing.
+    static final int NATIVE_DIRECT_DONE = 0, NATIVE_DIRECT_STALLED = 1, NATIVE_DIRECT_STOPPED = 2,
+            NATIVE_DIRECT_LATE_SKIPPED = 3, NATIVE_DIRECT_LATE_DROPPED = 4,
+            NATIVE_DIRECT_DRIFT_TRIMMED = 5, NATIVE_DIRECT_FALLBACK = 6;
+    private static final long DIRECT_STATUS_MASK = 0xFFL;
+    private static final int DIRECT_QUEUED_SHIFT = 8;
+    private static final int DIRECT_ECHO_MS_SHIFT = 40;
+    private static final long DIRECT_ECHO_MS_MASK = 0xFFFFFFL;
 
     private static native int nativeWriteAudio(long handle, short[] samples, int length);
     private static native int nativeWriteAudioDirect(long handle, long pcmPtr, int frames);
+    private static native long nativeAudioDirectSubmit(long handle, long pcmPtr, int frames,
+            int pendingMs, int reserveFrames, int lateBoundMs, int trimAfterMs,
+            boolean wantEchoMs, boolean needsFallback);
+    private static native long nativeAudioArraySubmit(long handle, short[] samples, int length,
+            int pendingMs, int reserveFrames, int lateBoundMs, int trimAfterMs, boolean needsFallback);
     private static native void nativeCopyShorts(long pcmPtr, short[] dst, int count);
     private static native int[] nativeAudioStats(long handle);
     private static native int nativeAudioBuffer(long handle, int frames);
     private static native int nativeAudioReserve(long handle, int frames);
     private static native void nativeAudioReserveLimit(long handle, int frames);
+    private static native int nativeAudioLatencyMillis(long handle);
     private static native int nativeAudioQueued(long handle);
     private static native boolean nativeAudioSkipLate(long handle, int frames, int pendingFrames);
     private static native int nativeAudioCheckAndQueued(long handle, int frames, int pendingFrames);
@@ -101,19 +120,35 @@ public class AndroidAudioRenderer implements AudioRenderer {
     private static native void nativeAbortAudio(long handle);
 
     public AndroidAudioRenderer(Context context, boolean enableAudioFx) {
-        this(context, enableAudioFx, null);
+        this(context, enableAudioFx, null, AudioOutputSupport.OUTPUT_AUTO);
     }
 
     public AndroidAudioRenderer(Context context, boolean enableAudioFx, HeadphoneSink headphoneSink) {
+        this(context, enableAudioFx, headphoneSink, AudioOutputSupport.OUTPUT_AUTO);
+    }
+
+    public AndroidAudioRenderer(Context context, boolean enableAudioFx, HeadphoneSink headphoneSink, String audioOutputDevice) {
         this.context = context;
         this.enableAudioFx = enableAudioFx;
+        this.audioOutputDevice = AudioOutputSupport.normalizeOutputPreference(audioOutputDevice);
         this.headphoneSink = headphoneSink;
         this.audioTrack = new AudioTrackBackend(this, context, enableAudioFx);
         this.encodedOutput = new AudioEncodedOutput(this);
     }
 
+    /** Resolves the preferred output device fresh on each open/reopen for hot-plug safety (nightjar#285). */
+    AudioDeviceInfo preferredOutputDevice() {
+        return AudioOutputSupport.findPreferredOutputDevice(context, audioOutputDevice);
+    }
+
+    boolean isPassthroughPcm() {
+        long[] stats = new long[MoonBridge.AUDIO_STATS_FIELDS];
+        return MoonBridge.getAudioStreamStats(stats)
+                && stats[MoonBridge.AUDIO_STAT_CODEC] == MoonBridge.AUDIO_CODEC_PCM;
+    }
+
     AudioTrack createAudioTrack(int channelConfig, int sampleRate, int bufferSize, boolean lowLatency) {
-        return AudioOutputSupport.createPcmTrack(channelConfig, sampleRate, bufferSize, lowLatency);
+        return AudioOutputSupport.createPcmTrack(channelConfig, sampleRate, bufferSize, lowLatency, passthroughPcm);
     }
 
     @Override
@@ -121,6 +156,10 @@ public class AndroidAudioRenderer implements AudioRenderer {
         this.sampleRate = sampleRate;
         this.samplesPerFrame = samplesPerFrame;
         this.channels = audioConfiguration.channelCount;
+        this.passthroughPcm = isPassthroughPcm();
+        // A fresh stream re-derives the offset in refreshRoute(); never carry a prior route's delay in.
+        AvSyncOffset.clearAvOffset();
+        audioTrack.resetSessionState();
         stopped = false;
         stopRequested = false;
         lastBufferCheckMs = 0;
@@ -144,11 +183,20 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     // AAudio at the stream's rate where useAAudio allows it, with fresh buffer policies; false leaves none open.
     private boolean openAAudio() {
-        if (!AudioBufferPolicy.useAAudio(Build.VERSION.SDK_INT, channels, enableAudioFx, sampleRate, nativeRate)) {
+        String socManufacturer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? Build.SOC_MANUFACTURER : null;
+        if (!AudioBufferPolicy.useAAudio(
+                Build.VERSION.SDK_INT, channels, enableAudioFx, sampleRate, nativeRate,
+                Build.HARDWARE, Build.BOARD, socManufacturer)) {
             return false;
         }
         // AAudio takes the native positional mask: AudioFormat's, shifted down two bits.
-        long opened = nativeOpenAudio(sampleRate, channels, channelConfig >>> 2, MoonBridge.audioConcealer());
+        AudioDeviceInfo preferred = preferredOutputDevice();
+        int preferredId = preferred != null ? preferred.getId() : 0;
+        if (preferredId > 0) {
+            LimeLog.info("Audio output: preference (" + audioOutputDevice + ") requesting device id " +
+                    preferredId + " (" + preferred.getProductName() + ", type " + preferred.getType() + ")");
+        }
+        long opened = nativeOpenAudio(sampleRate, channels, channelConfig >>> 2, MoonBridge.audioConcealer(), preferredId);
         synchronized (nativeLock) {
             nativeAudio = opened;
         }
@@ -257,36 +305,53 @@ public class AndroidAudioRenderer implements AudioRenderer {
         if (trimHeadSamples > 0) return 0;
         int frames = length / 2;
         int pending = pendingMs >= 0 ? pendingMs : pendingAudioMs();
-        int pendingFrames = (int)((long)Math.max(0, pending) * sampleRate / 1000);
-        int queuedFrames = checkLateAndQueuedNativeAudio(frames, pendingFrames);
-        if (queuedFrames < 0) return 1;
-        if (AudioBufferPolicy.dropLate(pending, queuedFrames, reserveFrames, sampleRate)) {
-            onLateDropped(pending, queuedFrames);
-            return 1;
-        }
-        if (driftTrim.trim(pendingFrames, queuedFrames, reserveFrames, frames, sampleRate)) {
-            keepTrimHeadDirect(pcmPtr, length);
-            onDriftTrimmed(pending, queuedFrames);
-            return 1;
-        }
-        if (bufferPolicy != null && bufferPolicy.needsFallback()) {
-            if (!fallbackToAudioTrack("AAudio hardware keeps underrunning at its largest device buffer")) {
-                droppedWrites++;
+        boolean wantEchoMs = sampleRate == EchoCanceller.RATE && channels > 0 && EchoCanceller.isActive();
+        boolean needsFallback = bufferPolicy != null && bufferPolicy.needsFallback();
+        long packed = submitDirectNativeAudio(nativeAudio, pcmPtr, frames, pending, reserveFrames,
+                AudioBufferPolicy.LATE_BOUND_MS, AudioBufferPolicy.DriftTrim.TRIM_AFTER_MS,
+                wantEchoMs, needsFallback);
+        int status = packedStatus(packed);
+        int queuedFrames = packedQueuedFrames(packed);
+        int echoOutputMs = (int)((packed >>> DIRECT_ECHO_MS_SHIFT) & DIRECT_ECHO_MS_MASK);
+        switch (status) {
+            case NATIVE_DIRECT_LATE_SKIPPED:
                 return 1;
-            }
-            return -1;
+            case NATIVE_DIRECT_LATE_DROPPED:
+                onLateDropped(pending, queuedFrames);
+                return 1;
+            case NATIVE_DIRECT_DRIFT_TRIMMED:
+                keepTrimHeadDirect(pcmPtr, length);
+                onDriftTrimmed(pending, queuedFrames);
+                return 1;
+            case NATIVE_DIRECT_FALLBACK:
+                if (!fallbackToAudioTrack("AAudio hardware keeps underrunning at its largest device buffer")) {
+                    droppedWrites++;
+                    return 1;
+                }
+                return -1;
+            case NATIVE_DIRECT_DONE:
+                nativeStalls = 0;
+                tuneBuffer();
+                return wantEchoMs ? (echoOutputMs << 2) | 3 : 1;
+            case NATIVE_DIRECT_STALLED:
+            case NATIVE_DIRECT_STOPPED:
+                return finishNativeWrite(status, null, length, pcmPtr, frames, queuedFrames);
+            default:
+                return 1;
         }
-        int written = writeNativeAudioDirect(pcmPtr, frames);
-        return finishNativeWrite(written, null, length, pcmPtr, frames, queuedFrames);
     }
 
     // Completes a native AAudio write (direct when audioData == null); returns 1 if handled, -1 if fallen back to AudioTrack.
     private int finishNativeWrite(int written, short[] audioData, int length, long pcmPtr, int frames, int queuedFrames) {
         if (written == NATIVE_WRITE_DONE) {
             nativeStalls = 0;
-            if (audioData != null) echoReference(audioData, length, queuedFrames);
+            if (audioData != null) {
+                echoReference(audioData, length, queuedFrames);
+                tuneBuffer();
+                return 1;
+            }
             tuneBuffer();
-            return 1;
+            return directPlayedReturnCode(queuedFrames);
         }
         if (stopRequested || (written == NATIVE_WRITE_STALLED && ++nativeStalls < MAX_NATIVE_STALLS)) {
             droppedWrites++;
@@ -300,13 +365,19 @@ public class AndroidAudioRenderer implements AudioRenderer {
         }
         if (nativeAudio == 0) return -1;
         int retry = audioData != null ? writeNativeAudio(audioData, length) : writeNativeAudioDirect(pcmPtr, frames);
+        int result = 1;
         if (retry == NATIVE_WRITE_DONE) {
-            if (audioData != null) echoReference(audioData, length, outputQueuedFrames());
+            int retryQueued = (audioData != null || EchoCanceller.isActive()) ? outputQueuedFrames() : 0;
+            if (audioData != null) {
+                echoReference(audioData, length, retryQueued);
+            } else {
+                result = directPlayedReturnCode(retryQueued);
+            }
             tuneBuffer();
         } else if (!stopRequested) {
             droppedWrites++;
         }
-        return 1;
+        return result;
     }
 
     private synchronized void playDecodedAudio(short[] audioData, int length, boolean headphones, int pendingMsIn) {
@@ -329,33 +400,24 @@ public class AndroidAudioRenderer implements AudioRenderer {
         // Only queue up to 40 ms of audio beyond the output's reserve. The output's own level counts: after a
         // network stall drained it, the burst that follows refills it instead of being dropped.
         int pendingMs = pendingMsIn >= 0 ? pendingMsIn : pendingAudioMs();
-        int pendingFrames = (int)((long)Math.max(0, pendingMs) * sampleRate / 1000);
-        int queuedFrames;
-        if (nativeAudio != 0 && channels > 0) {
-            queuedFrames = checkLateAndQueuedNativeAudio(length / channels, pendingFrames);
-            if (queuedFrames < 0) return;
-        } else {
-            queuedFrames = outputQueuedFrames();
+        if (nativeAudio != 0) {
+            playNativeArrayAudio(audioData, length, pendingMs);
+            return;
         }
-        if (!AudioBufferPolicy.dropLate(pendingMs, queuedFrames, reserveFrames, sampleRate)) {
-            if (channels > 0 && driftTrim.trim(pendingFrames, queuedFrames,
+        int pendingFrames = (int)((long)Math.max(0, pendingMs) * sampleRate / 1000);
+        audioTrack.checkStalledPlaybackHead(uptimeMillis());
+        int queuedFrames = outputQueuedFrames();
+        if (!AudioBufferPolicy.dropLateForTrack(pendingMs, queuedFrames, reserveFrames, sampleRate)) {
+            int trimQueued = Math.min(Math.max(0, queuedFrames), Math.max(0, reserveFrames));
+            if (channels > 0 && driftTrim.trim(pendingFrames, trimQueued,
                     reserveFrames, length / channels, sampleRate)) {
                 keepTrimHead(audioData, length);
-                onDriftTrimmed(pendingMs, queuedFrames);
+                onDriftTrimmed(pendingMs, trimQueued);
                 return;
             }
             if (trimHeadSamples > 0) {
                 crossfade(trimHead, trimHeadSamples, audioData, length, channels);
                 trimHeadSamples = 0;
-            }
-            if (nativeAudio != 0 && bufferPolicy.needsFallback() &&
-                    !fallbackToAudioTrack("AAudio hardware keeps underrunning at its largest device buffer")) {
-                droppedWrites++;
-                return;
-            }
-            if (nativeAudio != 0) {
-                int written = writeNativeAudio(audioData, length);
-                if (finishNativeWrite(written, audioData, length, 0, 0, queuedFrames) >= 0) return;
             }
             // Blocking write; a failed write drops only this buffer so the session's audio keeps playing.
             if (writeAudioTrackFully(audioData, length)) {
@@ -368,6 +430,75 @@ public class AndroidAudioRenderer implements AudioRenderer {
         } else {
             onLateDropped(pendingMs, queuedFrames);
         }
+    }
+
+    // AAudio short[] packet: crossfade first when a trim left a head, then one native crossing makes
+    // the same late-skip, late-drop, shared DriftTrim and fallback decisions as the direct path and
+    // writes the array into the ring. DriftTrim state lives only in native memory for AAudio.
+    private void playNativeArrayAudio(short[] audioData, int length, int pendingMs) {
+        short[] rawHead = null;
+        int rawHeadSamples = 0;
+        if (trimHeadSamples > 0) {
+            // If this packet is itself drift-trimmed, its saved head is the packet's own start.
+            rawHeadSamples = channels > 0 ? Math.min(length, sampleRate / 200 * channels) : 0;
+            if (rawHeadSamples > 0) {
+                rawHead = new short[rawHeadSamples];
+                System.arraycopy(audioData, 0, rawHead, 0, rawHeadSamples);
+            }
+            crossfade(trimHead, trimHeadSamples, audioData, length, channels);
+        }
+        boolean needsFallback = bufferPolicy != null && bufferPolicy.needsFallback();
+        long packed = submitArrayNativeAudio(nativeAudio, audioData, length, pendingMs, reserveFrames,
+                AudioBufferPolicy.LATE_BOUND_MS, AudioBufferPolicy.DriftTrim.TRIM_AFTER_MS, needsFallback);
+        int status = packedStatus(packed);
+        int queuedFrames = packedQueuedFrames(packed);
+        switch (status) {
+            case NATIVE_DIRECT_LATE_SKIPPED:
+                return;
+            case NATIVE_DIRECT_LATE_DROPPED:
+                onLateDropped(pendingMs, queuedFrames);
+                return;
+            case NATIVE_DIRECT_DRIFT_TRIMMED:
+                if (rawHead != null) {
+                    if (trimHead.length < rawHeadSamples) trimHead = new short[rawHeadSamples];
+                    System.arraycopy(rawHead, 0, trimHead, 0, rawHeadSamples);
+                    trimHeadSamples = rawHeadSamples;
+                } else {
+                    keepTrimHead(audioData, length);
+                }
+                onDriftTrimmed(pendingMs, queuedFrames);
+                return;
+            case NATIVE_DIRECT_FALLBACK:
+                trimHeadSamples = 0;
+                if (!fallbackToAudioTrack("AAudio hardware keeps underrunning at its largest device buffer")) {
+                    droppedWrites++;
+                    return;
+                }
+                break;
+            default:
+                trimHeadSamples = 0;
+                if (finishNativeWrite(status, audioData, length, 0, 0, queuedFrames) >= 0) return;
+                break;
+        }
+        writeAudioTrackFullyAfterFallback(audioData, length, queuedFrames);
+    }
+
+    private void writeAudioTrackFullyAfterFallback(short[] audioData, int length, int queuedFrames) {
+        if (writeAudioTrackFully(audioData, length)) {
+            echoReference(audioData, length, queuedFrames);
+            tuneBuffer();
+        } else {
+            droppedWrites++;
+            reportDrops();
+        }
+    }
+
+    private static int packedStatus(long packed) {
+        return (int)(packed & DIRECT_STATUS_MASK);
+    }
+
+    private static int packedQueuedFrames(long packed) {
+        return (int)((packed >>> DIRECT_QUEUED_SHIFT) & 0xFFFFFFFFL);
     }
 
     private void onDriftTrimmed(int pendingMs, int queuedFrames) {
@@ -410,6 +541,13 @@ public class AndroidAudioRenderer implements AudioRenderer {
     /** Fades pcm in from head over the samples both have, whole frames, as the AAudio stall fade-in does. */
     static void crossfade(short[] head, int headSamples, short[] pcm, int length, int channels) {
         AudioOutputSupport.crossfade(head, headSamples, pcm, length, channels);
+    }
+
+    private int directPlayedReturnCode(int queuedFrames) {
+        if (sampleRate == EchoCanceller.RATE && channels > 0 && EchoCanceller.isActive()) {
+            return (Math.max(0, framesToMs(queuedFrames)) << 2) | 3;
+        }
+        return 1;
     }
 
     // What the speaker is about to play, for the microphone's echo canceller (a volatile read while none runs).
@@ -520,6 +658,35 @@ public class AndroidAudioRenderer implements AudioRenderer {
         routes = AudioDiagnostics.route(routed, types);
         routeResolved = routed >= 0;
         routeRetries = 0;
+        updateAvSyncOffset(routed);
+    }
+
+    /**
+     * Pushes the Bluetooth A/V-sync candidate offset for this route to the video presentation seam:
+     * the routed kind decides Bluetooth, the AAudio stream's measured latency (0 = unavailable, every
+     * route today) decides how much. Wired and unmeasured routes push 0, which is the unchanged path.
+     * The seam latches what it applies at the first presented frame (AvSyncOffset), so a mid-stream
+     * route change only changes the candidate for the next stream; this logs that applied offset.
+     */
+    private void updateAvSyncOffset(int routedType) {
+        int measuredMs = measuredLatencyMillis();
+        int previousApplied = AvSyncOffset.appliedOffsetMs();
+        AvSyncOffset.updateAvOffset(AudioDiagnostics.isBluetoothType(routedType), measuredMs);
+        int applied = AvSyncOffset.appliedOffsetMs();
+        if (applied != previousApplied) {
+            LimeLog.info("Bluetooth A/V sync: video presentation offset " + applied +
+                    " ms (measured output latency " + measuredMs + " ms, route " + routes + ")");
+        }
+    }
+
+    /** The AAudio stream's measured output latency in ms, 0 when unknown (AudioTrack path included). */
+    int measuredLatencyMillis() {
+        if (nativeAudio == 0) return 0;
+        try {
+            return Math.max(0, nativeAudioLatencyMillis(nativeAudio));
+        } catch (UnsatisfiedLinkError | RuntimeException e) {
+            return 0;
+        }
     }
 
     // A track is often not routed yet right after play(); look again in a few reports before giving up.
@@ -572,6 +739,20 @@ public class AndroidAudioRenderer implements AudioRenderer {
         return nativeWriteAudioDirect(nativeAudio, pcmPtr, frames);
     }
 
+    long submitDirectNativeAudio(long handle, long pcmPtr, int frames, int pendingMs,
+                                 int reserveFrames, int lateBoundMs, int trimAfterMs,
+                                 boolean wantEchoMs, boolean needsFallback) {
+        return nativeAudioDirectSubmit(handle, pcmPtr, frames, pendingMs, reserveFrames,
+                lateBoundMs, trimAfterMs, wantEchoMs, needsFallback);
+    }
+
+    long submitArrayNativeAudio(long handle, short[] samples, int length, int pendingMs,
+                                int reserveFrames, int lateBoundMs, int trimAfterMs,
+                                boolean needsFallback) {
+        return nativeAudioArraySubmit(handle, samples, length, pendingMs, reserveFrames,
+                lateBoundMs, trimAfterMs, needsFallback);
+    }
+
     void copyNativeShorts(long pcmPtr, short[] dst, int count) {
         nativeCopyShorts(pcmPtr, dst, count);
     }
@@ -594,14 +775,16 @@ public class AndroidAudioRenderer implements AudioRenderer {
     }
 
     private void tuneBuffer() {
-        long now = SystemClock.uptimeMillis();
-        if (bufferPolicy == null || now - lastBufferCheckMs < 1000) return;
-        lastBufferCheckMs = now;
+        long now = uptimeMillis();
+        if (now - lastBufferCheckMs < 1000) return;
         if (nativeAudio != 0) {
+            if (bufferPolicy == null) return;
+            lastBufferCheckMs = now;
             int[] stats = nativeAudioStats(nativeAudio);
-            // Starvation of the ring is the network's or the decoder's: only the reserve grows. Device
-            // xruns grow only the device buffer, the callback keeps that one full of whatever it has. Only
-            // jitter grows the reserve (reserveStarvations).
+            // Starvation of the ring is the network's or the decoder's: only the reserve grows for it,
+            // and gives the growth back after 30 s clean. Device xruns grow only the device buffer,
+            // the callback keeps that one full of whatever it has. Only jitter grows the reserve
+            // (reserveStarvations).
             int reserve = reservePolicy.sample(reserveStarvations(stats), now);
             int device = bufferPolicy.sample(stats[5], now);
             boolean resized = reserve != stats[2] || device != stats[4];
@@ -627,7 +810,8 @@ public class AndroidAudioRenderer implements AudioRenderer {
                         AudioBufferPolicy.StallWatch.STALL_WARN_COUNT + " stalls within a minute), its gaps are concealed");
             }
             reportNativeAudio(stats);
-        } else {
+        } else if (audioTrack.current() != null) {
+            lastBufferCheckMs = now;
             audioTrack.tune(now);
         }
     }
@@ -642,12 +826,14 @@ public class AndroidAudioRenderer implements AudioRenderer {
     public synchronized int setupEncoded(MoonBridge.AudioConfiguration audioConfiguration, int codec) {
         stopped = false;
         stopRequested = false;
+        // A fresh stream re-derives the offset in refreshRoute(); never carry a prior route's delay in.
+        AvSyncOffset.clearAvOffset();
         return encodedOutput.setup(audioConfiguration, codec);
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     AudioTrack createEncodedTrack(int encoding, int channelMask, int bufferBytes) {
-        return AudioEncodedOutput.createTrack(encoding, channelMask, bufferBytes);
+        return AudioEncodedOutput.createTrack(encoding, channelMask, bufferBytes, preferredOutputDevice());
     }
 
     // A lost frame never reaches here: the sink hears a gap, never a broken frame.
@@ -692,6 +878,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     private synchronized void cleanupLocked() {
         stopped = true;
+        AvSyncOffset.clearAvOffset();
         logSummary();
         closeNativeAudio();
         reservePolicy = null;

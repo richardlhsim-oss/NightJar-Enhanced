@@ -67,6 +67,10 @@ impl Launcher {
     }
 
     pub fn go(&mut self, screen: Screen) {
+        if self.screen == Screen::Controllers && screen != Screen::Controllers {
+            self.controller_test = false;
+            self.test_exit_hold = None;
+        }
         if matches!(screen, Screen::HostSettings(_) | Screen::AppSettings(_) | Screen::ProfileSettings(_)) {
             self.settings_return = self.screen;
         }
@@ -89,7 +93,7 @@ impl Launcher {
     pub fn open_settings(&mut self) {
         match self.screen {
             Screen::Settings => {}
-            Screen::Profiles | Screen::Controllers | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark => self.leave_subpage(),
+            Screen::Profiles | Screen::Controllers | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark | Screen::HdrCalibration => self.leave_subpage(),
             Screen::HostSettings(_) | Screen::AppSettings(_) | Screen::ProfileSettings(_) => self.go(Screen::Settings),
             // A library or game page is not a destination: Settings opens over it, and Back
             // returns to the page with its item focused.
@@ -208,7 +212,13 @@ impl Launcher {
     /// Scrolls an item into view, clear of the chrome content passes beneath.
     pub(super) fn reveal(&self, response: &Response) {
         let mut clear = response.clone();
-        clear.rect = clear.rect.with_min_y(clear.rect.top() - self.scroll_inset);
+        // Clear of the screen's bottom safe area too (a TV's overscan), as `gui::follow_focus`.
+        let below = super::safe_area::safe_area(&response.ctx).bottom;
+        let below = if below > 0.0 { below + 16.0 } else { 0.0 };
+        clear.rect = clear
+            .rect
+            .with_min_y(clear.rect.top() - self.scroll_inset)
+            .with_max_y(clear.rect.bottom() + below);
         clear.scroll_to_me(None);
     }
 
@@ -440,7 +450,7 @@ impl Launcher {
                     commands.extend(self.screen.save_command());
                     self.go(self.settings_return);
                 }
-                Screen::Profiles | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark => self.leave_subpage(),
+                Screen::Profiles | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark | Screen::HdrCalibration => self.leave_subpage(),
                 Screen::Controllers => {
                     commands.push(Command::SaveControllerMapping);
                     self.leave_subpage();
@@ -480,6 +490,7 @@ impl Launcher {
         let Some(at) = offered.iter().position(|s| *s == self.screen.destination()) else { return };
         let to = offered[if forward { (at + 1) % offered.len() } else { (at + offered.len() - 1) % offered.len() }];
         if to != self.screen {
+            super::feedback_hook::report(ctx, nightjar_policy::ui_feedback_contract::Event::FocusTick);
             self.go_destination(to, commands);
             self.focus_screen = true;
         }
@@ -530,7 +541,7 @@ impl Launcher {
                 }
             }
             Screen::AllGames => {
-                used = self.all_games_head(ui);
+                used = self.all_games_head(ui, view);
             }
             _ => {}
         }
@@ -568,6 +579,7 @@ pub(super) fn page_area(screen: Screen) -> Id {
         Screen::Help => Id::unique("help"),
         Screen::About => Id::unique("about"),
         Screen::LatencyBenchmark => Id::unique("latency-benchmark"),
+        Screen::HdrCalibration => Id::unique("hdr-calibration"),
         Screen::Settings | Screen::HostSettings(_) | Screen::AppSettings(_) | Screen::ProfileSettings(_) => Id::unique("settings"),
     }
 }

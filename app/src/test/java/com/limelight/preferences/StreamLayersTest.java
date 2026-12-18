@@ -264,4 +264,91 @@ public class StreamLayersTest {
         assertEquals("network home_wifi, profile #1 (for network)", text);
         assertFalse(text.contains("Grandma"));
     }
+
+    @Test
+    public void rtxEnhancementHostOverrideClearsAnOuterOnLayer() {
+        profile("1", "HDR Profile", "v2;rtx_hdr=on;rtx_video=true");
+        stored.put(StreamProfiles.ACTIVE, "1");
+        StreamLayers.Input in = input(Network.OTHER);
+        in.pcValues = "v2;rtx_hdr=host";
+        StreamLayers.Result resolved = StreamLayers.resolve(in);
+        assertEquals(HostStreamProfile.RTX_ENHANCE_HOST, resolved.values.rtxHdr);
+        assertEquals(Source.PC, resolved.source(Field.RTX_HDR));
+        assertEquals(HostStreamProfile.RTX_ENHANCE_ON, resolved.values.rtxVideo);
+        assertEquals(Source.PROFILE, resolved.source(Field.RTX_VIDEO));
+
+        PreferenceConfiguration config = new PreferenceConfiguration();
+        config.rtxHdr = Boolean.TRUE;
+        config.rtxVideo = null;
+        resolved.values.applyTo(config);
+        assertNull("PC host override resets RTX HDR back to PC's setting", config.rtxHdr);
+        assertEquals(Boolean.TRUE, config.rtxVideo);
+
+        // A game-level host override clears a PC-level legacy "1" override too.
+        in.pcValues = "v2;rtx_hdr=1";
+        in.gameValues = "v2;rtx_hdr=host";
+        StreamLayers.Result gameResolved = StreamLayers.resolve(in);
+        assertEquals(HostStreamProfile.RTX_ENHANCE_HOST, gameResolved.values.rtxHdr);
+        assertEquals(Source.GAME, gameResolved.source(Field.RTX_HDR));
+        config.rtxHdr = Boolean.TRUE;
+        gameResolved.values.applyTo(config);
+        assertNull("Game host override resets RTX HDR back to PC's setting", config.rtxHdr);
+    }
+
+    @Test
+    public void emulatedControllerGameOverrideBeatsPcAndExplicitAutoClearsOuterLayer() {
+        StreamLayers.Input in = input(Network.OTHER);
+        in.gameValues = "v2;gamepad=steam";
+        StreamLayers.Result steamResolved = StreamLayers.resolve(in);
+        assertEquals("steam", steamResolved.values.emulatedController);
+        assertEquals(Source.GAME, steamResolved.source(Field.EMULATED_CONTROLLER));
+
+        PreferenceConfiguration config = new PreferenceConfiguration();
+        config.emulatedController = "auto";
+        steamResolved.values.applyTo(config);
+        assertEquals("steam", config.emulatedController);
+
+        // Explicit "auto" game override clears an outer PC "xbox" layer back to Automatic.
+        in.pcValues = "v2;gamepad=xbox";
+        in.gameValues = "v2;gamepad=auto";
+        StreamLayers.Result autoResolved = StreamLayers.resolve(in);
+        assertEquals("auto", autoResolved.values.emulatedController);
+        assertEquals(Source.GAME, autoResolved.source(Field.EMULATED_CONTROLLER));
+
+        config.emulatedController = "xbox";
+        autoResolved.values.applyTo(config);
+        assertEquals("auto", config.emulatedController);
+    }
+
+    @Test
+    public void vulkanRenderInheritsAndFollowsLayerPrecedence() {
+        profile("1", "TV", "v2;vulkan_render=true");
+        stored.put(StreamProfiles.ACTIVE, "1");
+
+        // Named profile enables Vulkan when higher layers leave it unset.
+        StreamLayers.Input in = input(Network.OTHER);
+        StreamLayers.Result fromProfile = StreamLayers.resolve(in);
+        assertEquals(Boolean.TRUE, fromProfile.values.vulkanRender);
+        assertEquals(Source.PROFILE, fromProfile.source(Field.VULKAN_RENDER));
+
+        // PC override explicitly turning Vulkan off beats the named profile's on.
+        in.pcValues = "v2;vulkan_render=false";
+        StreamLayers.Result fromPc = StreamLayers.resolve(in);
+        assertEquals(Boolean.FALSE, fromPc.values.vulkanRender);
+        assertEquals(Source.PC, fromPc.source(Field.VULKAN_RENDER));
+
+        // Game override explicitly turning Vulkan back on beats the PC's off.
+        in.gameValues = "v2;vulkan_render=true";
+        StreamLayers.Result fromGame = StreamLayers.resolve(in);
+        assertEquals(Boolean.TRUE, fromGame.values.vulkanRender);
+        assertEquals(Source.GAME, fromGame.source(Field.VULKAN_RENDER));
+
+        // Switching to a profile without vulkan_render inherits from main settings.
+        profile("2", "Tablet", "v2;bitrate=80000");
+        stored.put(StreamProfiles.ACTIVE, "2");
+        StreamLayers.Input tabletIn = input(Network.OTHER);
+        StreamLayers.Result fromTablet = StreamLayers.resolve(tabletIn);
+        assertNull(fromTablet.values.vulkanRender);
+        assertEquals(Source.MAIN, fromTablet.source(Field.VULKAN_RENDER));
+    }
 }

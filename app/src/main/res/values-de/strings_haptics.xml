@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_audio_haptics">Audio-zu-Haptik</string>
+    <string name="summary_checkbox_audio_haptics">Wandelt dekodiertes Stream-Audio in Echtzeit-Vibration auf diesem Gerät oder verbundenen Controllern um. Funktioniert mit jedem Host; echte Spielvibration hat immer Vorrang.</string>
+    <string name="title_list_audio_haptics_scene">Audio-zu-Haptik-Szene</string>
+    <string name="summary_list_audio_haptics_scene">Spiel betont anhaltende Bässe und Einschläge, Musik hebt rhythmische Beats hervor und Automatisch wechselt fließend zwischen beiden.</string>
+    <string name="audio_haptics_scene_auto">Automatisch</string>
+    <string name="audio_haptics_scene_game">Spiel</string>
+    <string name="audio_haptics_scene_music">Musik</string>
+    <string name="title_list_audio_haptics_target">Audio-zu-Haptik-Ausgabe</string>
+    <string name="summary_list_audio_haptics_target">Wählt, ob dieses Gerät, verbundene Controller oder beide gleichzeitig vibrieren.</string>
+    <string name="audio_haptics_target_device">Gerätemotor</string>
+    <string name="audio_haptics_target_controller">Controller</string>
+    <string name="audio_haptics_target_both">Beide</string>
+    <string name="title_seekbar_audio_haptics_intensity">Audio-zu-Haptik-Stärke</string>
+    <string name="summary_seekbar_audio_haptics_intensity" formatted="false">Skaliert die Vibrationsstärke von 10 % bis 200 %.</string>
+    <string name="title_seekbar_audio_haptics_noise_gate">Audio-zu-Haptik-Rauschunterdrückung</string>
+    <string name="summary_seekbar_audio_haptics_noise_gate">Ignoriert leise Hintergrundgeräusche unterhalb dieses Schwellenwerts, damit Dialoge und Atmosphäre ruhig bleiben.</string>
+    <string name="stream_audio_haptics_menu">Audio-zu-Haptik</string>
+    <string name="audio_haptics_sheet_toggle">Audio-zu-Haptik aktivieren</string>
+    <string name="audio_haptics_sheet_scene">Szenenmodus</string>
+    <string name="audio_haptics_sheet_detected">Automatische Erkennung aktuell auf %1$s abgestimmt</string>
+    <string name="audio_haptics_sheet_target">Ausgabeziel</string>
+    <string name="audio_haptics_sheet_tuning">Stärke und Schwellenwert</string>
+    <string name="audio_haptics_sheet_intensity">Stärke</string>
+    <string name="audio_haptics_sheet_noise_gate">Rauschunterdrückung</string>
+    <string name="audio_haptics_sheet_priority_note">Echte Spielvibration und Hardware-Wellenform-Haptik haben immer Vorrang vor Audio-zu-Haptik.</string>
+    <string name="title_waveform_rumble_fallback">Wellenform-zu-Vibration-Fallback</string>
+    <string name="summary_waveform_rumble_fallback">Wandelt eingehende DualSense-Wellenform-Haptik auf Controllern ohne Hardware-Wellenform in sanfte Standardvibration um.</string>
+    <string name="stream_waveform_haptics_menu">Wellenform-Haptik</string>
+    <string name="waveform_haptics_sheet_routes">USB-Wellenform-Controller</string>
+    <string name="waveform_haptics_sheet_none">Kein DualSense- oder Razer-Kishi-Sensa-HD-USB-Controller erkannt. Für Hardware-Wellenform-Haptik per USB verbinden.</string>
+    <string name="waveform_haptics_status_ready">Bereit</string>
+    <string name="waveform_haptics_status_active">Wellenform aktiv</string>
+    <string name="waveform_haptics_status_initializing">Wird initialisiert</string>
+    <string name="waveform_haptics_status_permission">USB-Berechtigung erforderlich</string>
+    <string name="waveform_haptics_status_association">Wartet auf Controller-Slot</string>
+    <string name="waveform_haptics_status_busy">Durch USB-Weiterleitung belegt</string>
+    <string name="waveform_haptics_status_unsupported">Nicht unterstütztes USB-Layout oder Android-Version</string>
+    <string name="waveform_haptics_status_failed">USB-Haptik-Schnittstelle konnte nicht geöffnet werden</string>
+    <string name="waveform_haptics_player_slot">Spieler %1$d</string>
+    <string name="waveform_haptics_grant_permission">USB-Zugriff erlauben</string>
+    <string name="waveform_haptics_test_pulse">Testimpuls (L → R)</string>
+    <string name="waveform_haptics_stop_test">Testimpuls stoppen</string>
+    <string name="waveform_haptics_fallback_section">Standardvibrations-Fallback</string>
+    <string name="waveform_haptics_fallback_note">Wandelt DualSense-Wellenformpakete auf Controllern ohne Hardware-Wellenform in sanfte Dual-Motor-Vibration um. Neu verbinden, falls beim Streamstart keine Wellenform-Haptik ausgehandelt wurde.</string>
+</resources>

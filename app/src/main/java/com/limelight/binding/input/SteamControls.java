@@ -17,6 +17,8 @@ public final class SteamControls {
     public static final short LI_CCAP_GRIP_SENSE = 0x200;
     /** Arrival capability: stick touch through the stick touch flags. */
     public static final short LI_CCAP_STICK_TOUCH = 0x400;
+    /** Arrival capability: the client receives raw Steam haptic reports (0x5504) and routes them. */
+    public static final short LI_CCAP_STEAM_HAPTIC = 0x800;
     /** Arrival capability: the controls send the pad and trigger clicks through the click flags. */
     public static final short LI_CCAP_SC26_BUTTONS = 0x1000;
 
@@ -53,7 +55,7 @@ public final class SteamControls {
      * a tap on them, a trigger's from a pull past {@link #TRIGGER_CLICK_THRESHOLD}.
      */
     public static final short CAPABILITIES =
-            (short) (LI_CCAP_GRIP_SENSE | LI_CCAP_STICK_TOUCH | LI_CCAP_SC26_BUTTONS);
+            (short) (LI_CCAP_GRIP_SENSE | LI_CCAP_STICK_TOUCH | LI_CCAP_STEAM_HAPTIC | LI_CCAP_SC26_BUTTONS);
 
     public static final int LEFT_PAD = 0, RIGHT_PAD = 1;
 

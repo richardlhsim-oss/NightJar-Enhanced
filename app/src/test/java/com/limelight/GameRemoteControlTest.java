@@ -1,6 +1,8 @@
 package com.limelight;
 
 import android.app.Application;
+import android.content.Context;
+import android.hardware.input.InputManager;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 
@@ -16,6 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowInputDevice;
@@ -53,6 +56,25 @@ public class GameRemoteControlTest {
         return device;
     }
 
+    private InputDevice gamepadDevice(int sources) {
+        InputDevice device = ShadowInputDevice.makeInputDeviceNamed("Gamepad");
+        ReflectionHelpers.setField(device, "mId", 13);
+        ReflectionHelpers.setField(device, "mDescriptor", "test-gamepad-13");
+        ReflectionHelpers.setField(device, "mMotionRanges", new ArrayList<InputDevice.MotionRange>());
+        ReflectionHelpers.setField(device, "mSources", sources);
+        ReflectionHelpers.setField(device, "mKeyboardType", InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        InputManager im = (InputManager) RuntimeEnvironment.getApplication().getSystemService(Context.INPUT_SERVICE);
+        Shadows.shadowOf(im).addInputDevice(device);
+        Shadows.shadowOf(im).addInputDeviceKeys(13, new int[] {
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.KEYCODE_BUTTON_Y
+        });
+        attached = device;
+        return device;
+    }
+
     private KeyEvent event(int action, int key, int deviceId, int source) {
         KeyEvent event = new KeyEvent(100, 150, action, key, 0, 0, deviceId, 0, 0, source);
         Shadows.shadowOf(event).setDevice(attached != null && attached.getId() == deviceId ? attached : null);
@@ -77,8 +99,7 @@ public class GameRemoteControlTest {
     }
 
     @Test public void gamepadAndAlphabeticKeyboardAreNotRemotes() {
-        InputDevice pad = device(InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD,
-                InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        InputDevice pad = gamepadDevice(InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD);
         assertTrue(ControllerHandler.isGameControllerDevice(pad));
         assertFalse(ControllerHandler.isRemoteControlEvent(
                 event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, pad.getId(), InputDevice.SOURCE_DPAD)));
@@ -86,6 +107,47 @@ public class GameRemoteControlTest {
                 InputDevice.KEYBOARD_TYPE_ALPHABETIC);
         assertFalse(ControllerHandler.isRemoteControlEvent(
                 event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, keyboard.getId(), InputDevice.SOURCE_KEYBOARD)));
+    }
+
+    @Test public void tvRemoteWithSourceGamepadAndNoFaceButtonsIsStillRemoteAndNotGameController() {
+        InputDevice remote = device(InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD,
+                InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        assertFalse(ControllerHandler.isGameControllerDevice(remote));
+        assertTrue(ControllerHandler.isRemoteControlEvent(
+                event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, remote.getId(), InputDevice.SOURCE_GAMEPAD)));
+        assertTrue(ControllerHandler.isRemoteControlEvent(
+                event(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, remote.getId(), InputDevice.SOURCE_DPAD)));
+    }
+
+    @Test public void sourceGamepadFlaggedRemoteWithoutFaceButtonsIsNotAGameController() {
+        InputDevice gamepadFlaggedRemote = device(InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_GAMEPAD,
+                InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        assertFalse(ControllerHandler.isGameControllerDevice(gamepadFlaggedRemote));
+
+        // Standalone DS4/DualSense touchpads and built-in handheld gpio-keys must stay routable.
+        InputDevice touchpad = device(InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE,
+                InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        assertTrue(ControllerHandler.isGameControllerDevice(touchpad));
+        InputDevice gpioKeys = device(InputDevice.SOURCE_KEYBOARD, InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        assertTrue(ControllerHandler.isGameControllerDevice(gpioKeys));
+
+        // Generic HID / DirectInput button-only fight sticks using BUTTON_1..BUTTON_4 stay gamepads.
+        InputDevice fightStick = ShadowInputDevice.makeInputDeviceNamed("Generic Arcade Stick");
+        ReflectionHelpers.setField(fightStick, "mId", 14);
+        ReflectionHelpers.setField(fightStick, "mDescriptor", "test-fightstick-14");
+        ReflectionHelpers.setField(fightStick, "mMotionRanges", new ArrayList<InputDevice.MotionRange>());
+        ReflectionHelpers.setField(fightStick, "mSources", InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD);
+        ReflectionHelpers.setField(fightStick, "mKeyboardType", InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        InputManager im = (InputManager) RuntimeEnvironment.getApplication().getSystemService(Context.INPUT_SERVICE);
+        Shadows.shadowOf(im).addInputDevice(fightStick);
+        Shadows.shadowOf(im).addInputDeviceKeys(14, new int[] {
+                KeyEvent.KEYCODE_BUTTON_1,
+                KeyEvent.KEYCODE_BUTTON_2,
+                KeyEvent.KEYCODE_BUTTON_3,
+                KeyEvent.KEYCODE_BUTTON_4
+        });
+        assertTrue(ControllerHandler.isGameControllerDevice(fightStick));
+        assertFalse(ControllerHandler.isRemoteControlDevice(fightStick));
     }
 
     @Test public void backAndMenuStayLocalAndOnlyActOnUncancelledRelease() {
@@ -136,8 +198,7 @@ public class GameRemoteControlTest {
     }
 
     @Test public void handheldBackIsOptInAndDoesNotStealSelectOrStart() {
-        InputDevice pad = device(InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD,
-                InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+        InputDevice pad = gamepadDevice(InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
         RecordingConnection connection = new RecordingConnection();
         RemoteGame game = game(connection);
         PreferenceConfiguration prefs = ReflectionHelpers.getField(game, "prefConfig");

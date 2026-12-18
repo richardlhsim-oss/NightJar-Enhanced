@@ -2,7 +2,7 @@ use std::fs::File;
 
 use super::*;
 
-fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("nj-self-update-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     // Windows reuses process ids: an earlier run's folder of the same name may still be there.
@@ -35,12 +35,24 @@ fn a_portable_copy_has_no_asset_and_nothing_to_run() {
 }
 
 #[test]
-fn macos_app_bundle_resolves_to_portable_not_managed() {
-    let exe = Path::new("/Applications/Nightjar.app/Contents/MacOS/nightjar");
+fn a_mac_copy_always_checks_and_is_never_managed() {
+    // No bundle is there, so none can be replaced: the link, on every platform this test runs on.
+    let exe = Path::new("/nowhere/Nightjar.app/Contents/MacOS/nightjar");
     let copy = detect_for_os("macos", exe, None, None, None);
     assert_eq!(copy, CopyKind::Portable);
     assert!(copy.checks(), "macOS .app bundles must check for updates");
     assert_eq!(detect_for_os("linux", exe, None, None, None), CopyKind::Managed);
+    let replaceable = CopyKind::MacApp("/Applications/Nightjar.app".into());
+    assert!(replaceable.checks());
+    let net: Arc<dyn Transport> = Arc::new(crate::update_net::Native::new("test".into()));
+    let steps = Steps::for_copy(&replaceable, net);
+    if cfg!(target_os = "macos") {
+        let steps = steps.expect("Update now");
+        assert_eq!(steps.beside.as_deref(), Some(Path::new("/Applications")), "where the old bundle is left");
+        assert!(steps.own_dir && steps.dir.ends_with("update"), "the download waits in the user's own folder: {}", steps.dir.display());
+    } else {
+        assert!(steps.is_none(), "only a Mac opens a disk image");
+    }
 }
 
 #[test]
@@ -134,7 +146,7 @@ fn the_silent_setup_keeps_its_folder_and_starts_nightjar_again() {
 
 #[test]
 fn the_setup_keeps_what_the_update_relies_on() {
-    let iss = include_str!("../../packaging/windows/nightjar.iss");
+    let iss = include_str!("../../packaging/windows/nightjar.iss").replace("\r\n", "\n");
     assert!(iss.contains("PrivilegesRequired=lowest"), "no UAC prompt");
     assert!(iss.contains("AppId={{6A3C8F12-5E7B-4D2A-9C41-7B0E8D3F2A65}"), "the same install is upgraded");
     assert!(iss.contains("DisableDirPage=yes") && !iss.contains("UsePreviousAppDir=no"), "the same folder");
@@ -187,6 +199,31 @@ fn shell(script: &str) -> (PathBuf, Vec<String>) {
     (program.into(), vec![flag.to_owned(), script.to_owned()])
 }
 
+/// A program that keeps running for about a second, then leaves the file `marker` behind as it
+/// ends. The name has no path and no spaces: it lands in the test process's own working
+/// directory, which keeps the shell line free of any quoting.
+fn slow_shell(marker: &str) -> (PathBuf, Vec<String>) {
+    let script = if cfg!(windows) {
+        format!("ping -n 2 127.0.0.1 >nul & echo done>{marker}")
+    } else {
+        format!("sleep 1; touch {marker}")
+    };
+    shell(&script)
+}
+
+/// Waits for a program `start_watched` deliberately left running to end on its own. The test is
+/// done with it at the watch, not with its running: left alone it outlives the test process,
+/// and nextest reports the test as leaked.
+fn wait_for_marker(marker: &Path) {
+    let limit = Instant::now() + Duration::from_secs(15);
+    while !marker.exists() {
+        assert!(Instant::now() < limit, "the left-running program never finished: {}", marker.display());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // The marker is the shell's last act; give it a moment to exit for good.
+    std::thread::sleep(Duration::from_millis(250));
+}
+
 #[test]
 fn a_program_that_fails_at_once_is_noticed() {
     let (program, arguments) = shell("exit 3");
@@ -200,10 +237,14 @@ fn a_program_that_fails_at_once_is_noticed() {
 
 #[test]
 fn a_program_that_keeps_running_is_left_running() {
-    let (program, arguments) = shell(if cfg!(windows) { "ping -n 4 127.0.0.1 >nul" } else { "sleep 3" });
+    let marker = Path::new("nj-self-update-left-running.finished");
+    let _ = std::fs::remove_file(marker);
+    let (program, arguments) = slow_shell("nj-self-update-left-running.finished");
     let started = Instant::now();
     assert_eq!(start_watched(&program, &arguments, Duration::from_millis(200), || false), Ok(()));
     assert!(started.elapsed() < Duration::from_secs(2));
+    wait_for_marker(marker);
+    let _ = std::fs::remove_file(marker);
 }
 
 /// Slow to start is no reason to miss a failure: a setup that has not taken its mutex is watched
@@ -213,10 +254,14 @@ fn a_setup_is_watched_until_it_holds_its_mutex() {
     let (program, arguments) = shell(if cfg!(windows) { "ping -n 3 127.0.0.1 >nul & exit 3" } else { "sleep 2; exit 3" });
     let failure = start_watched(&program, &arguments, SETUP_STARTING, || false).unwrap_err();
     assert!(failure.contains('3'), "{failure}");
-    let (program, arguments) = shell(if cfg!(windows) { "ping -n 4 127.0.0.1 >nul" } else { "sleep 3" });
+    let marker = Path::new("nj-self-update-setup-settled.finished");
+    let _ = std::fs::remove_file(marker);
+    let (program, arguments) = slow_shell("nj-self-update-setup-settled.finished");
     let started = Instant::now();
     assert_eq!(start_watched(&program, &arguments, SETUP_STARTING, || true), Ok(()));
     assert!(started.elapsed() < Duration::from_secs(2), "it holds the mutex: it runs");
+    wait_for_marker(marker);
+    let _ = std::fs::remove_file(marker);
 }
 
 #[test]
@@ -226,6 +271,7 @@ fn a_setup_that_ends_at_once_with_a_failure_keeps_nightjar_open() {
     // A real program that refuses the setup's arguments.
     #[cfg(windows)]
     std::fs::copy(std::env::var_os("SystemRoot").map(PathBuf::from).unwrap().join("System32\\where.exe"), &part).unwrap();
+    // POSIX (Linux and macOS): executable shell script that exits immediately with status 3.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -295,6 +341,7 @@ fn the_replacement_is_whole_and_runnable_or_not_at_all() {
     let dir = folder("replace");
     let target = dir.join("Nightjar.AppImage");
     std::fs::write(&target, b"old").unwrap();
+    // POSIX (Linux and macOS): set non-default executable mode bits to verify preservation.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -307,6 +354,7 @@ fn the_replacement_is_whole_and_runnable_or_not_at_all() {
     replace_file(&part, &target).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"new");
     assert!(!part.exists());
+    // POSIX (Linux and macOS): verify replacement preserved target's 0o750 mode bits.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -323,6 +371,23 @@ fn only_old_leftovers_of_ours_are_cleared() {
     let dir = old_files("stale");
     remove_stale(&dir, true);
     assert_eq!(left_in(&dir), ["mine.txt", "nightjar-desktop-4.8.0-x86_64.AppImage"]);
+}
+
+/// A Mac's update leaves a folder: the bundle it replaced. Windows opens no folder to set its time.
+#[cfg(not(windows))]
+#[test]
+fn an_old_folder_of_ours_goes_with_what_is_in_it() {
+    let dir = folder("stale-folder");
+    for name in [".nightjar-update-7-0", ".nightjar-update-8-0", "Nightjar.app"] {
+        std::fs::create_dir_all(dir.join(name).join("old").join("Contents")).unwrap();
+        std::fs::write(dir.join(name).join("old").join("Contents").join("Info.plist"), b"x").unwrap();
+    }
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+    for name in [".nightjar-update-7-0", "Nightjar.app"] {
+        File::open(dir.join(name)).unwrap().set_modified(long_ago).unwrap();
+    }
+    remove_stale(&dir, false);
+    assert_eq!(left_in(&dir), [".nightjar-update-8-0", "Nightjar.app"], "a young one may be an update that is running, and the app is never ours to remove");
 }
 
 #[test]
@@ -347,7 +412,7 @@ fn old_files(name: &str) -> PathBuf {
     dir
 }
 
-fn left_in(dir: &Path) -> Vec<String> {
+pub(super) fn left_in(dir: &Path) -> Vec<String> {
     let mut left: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     left.sort();
     left

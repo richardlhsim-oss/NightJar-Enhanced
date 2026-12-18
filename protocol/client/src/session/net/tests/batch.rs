@@ -207,12 +207,13 @@ fn a_coalesced_read_splits_into_its_datagrams() {
         assert_eq!(take_all(Segments::new(1408, size)).0, [(0, 1408)], "{size:?}");
     }
     // More datagrams than a receive takes: the rest come with the next receives.
-    let (datagrams, counts) = take_all(Segments::new(70 * 100 + 30, Some(100)));
+    let full = RECEIVE_BATCH * 2 + 6;
+    let (datagrams, counts) = take_all(Segments::new(full * 100 + 30, Some(100)));
     assert_eq!(counts, [RECEIVE_BATCH, RECEIVE_BATCH, 7]);
-    assert_eq!(datagrams.len(), 71);
+    assert_eq!(datagrams.len(), full + 1);
     assert!(datagrams.windows(2).all(|w| w[1].0 == w[0].0 + 100), "{datagrams:?}");
-    assert_eq!(datagrams[70], (7000, 30));
-    assert_eq!(datagrams.iter().map(|d| d.1).sum::<usize>(), 7030);
+    assert_eq!(datagrams[full], (full * 100, 30));
+    assert_eq!(datagrams.iter().map(|d| d.1).sum::<usize>(), full * 100 + 30);
 }
 
 #[test]

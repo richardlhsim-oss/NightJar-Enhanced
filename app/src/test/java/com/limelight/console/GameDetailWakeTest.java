@@ -29,6 +29,7 @@ import com.limelight.nativeapi.NativeApiFixtures;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.preferences.GlPreferences;
+import com.limelight.preferences.PreferenceConfiguration;
 
 import org.junit.After;
 import org.junit.Before;
@@ -301,6 +302,26 @@ public class GameDetailWakeTest {
     @Test
     public void aPcWithoutAMacAddressKeepsPlayGreyedOutAsBefore() throws Exception {
         Page page = new Page(null);
+        try {
+            String offline = page.screen.getString(R.string.library_offline);
+            await(() -> page.note.getText().toString().equals(offline));
+            assertFalse(page.play.isEnabled());
+            assertEquals(page.screen.getString(R.string.library_play), page.play.getText().toString());
+            page.play.performClick();
+            Thread.sleep(100);
+            assertTrue(Detail.woken.isEmpty());
+            assertTrue(Detail.played.isEmpty());
+        } finally {
+            page.close();
+        }
+    }
+
+    @Test
+    public void wakeOnLanDisabledKeepsPlayGreyedOutAndSendsNoWake() throws Exception {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putBoolean(PreferenceConfiguration.WAKE_ON_LAN_PREF_STRING, false)
+                .commit();
+        Page page = new Page("aa:bb:cc:dd:ee:ff");
         try {
             String offline = page.screen.getString(R.string.library_offline);
             await(() -> page.note.getText().toString().equals(offline));

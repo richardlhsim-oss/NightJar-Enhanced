@@ -59,6 +59,9 @@
     <string name="wol_waking_pc">Waking PC…</string>
     <string name="wol_waking_msg">Wait a few seconds.\nIf the PC stays asleep, check Wake-on-LAN.</string>
     <string name="wol_fail">Failed to send Wake-On-LAN packets</string>
+    <string name="wol_disabled">Wake-on-LAN is turned off in Settings</string>
+    <string name="title_wake_on_lan">Wake-on-LAN</string>
+    <string name="summary_wake_on_lan">Allows Nightjar to send Wake-on-LAN packets to wake sleeping PCs. Turn off to prevent all Wake-on-LAN packets.</string>
 
     <!-- Unpair messages -->
     <string name="unpairing">Unpairing…</string>
@@ -178,6 +181,21 @@
     <string name="title_seekbar_vibrate_fallback_strength">Device vibration strength</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Intensity of device rumble fallback.</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
+    <string name="title_list_steam_haptics_target">Steam haptics output</string>
+    <string name="summary_list_steam_haptics_target">Choose where Steam Controller haptics play: the controller itself, this device\'s vibration motor, or both at once.</string>
+    <string name="title_list_emulated_controller">Emulated controller</string>
+    <string name="summary_list_emulated_controller">Choose which controller type games see on the PC. Automatic uses the PC\'s setting and each controller\'s own type.</string>
+    <string name="emulated_controller_auto">Automatic</string>
+    <string name="emulated_controller_xbox" translatable="false">Xbox</string>
+    <string name="emulated_controller_playstation" translatable="false">PlayStation</string>
+    <string name="emulated_controller_nintendo" translatable="false">Nintendo</string>
+    <string name="emulated_controller_steam" translatable="false">Steam Controller</string>
+    <string name="emulated_controller_vhf_xbox_one" translatable="false">Xbox One</string>
+    <string name="emulated_controller_vigem_x360" translatable="false">Xbox 360 (ViGEmBus)</string>
+    <string name="emulated_controller_vhf_ds4" translatable="false">DualShock 4</string>
+    <string name="emulated_controller_usbip_ds5" translatable="false">DualSense (USB/IP)</string>
+    <string name="emulated_controller_usbip_switch2" translatable="false">Switch 2 Pro (USB/IP)</string>
+    <string name="emulated_controller_vigem_ds4" translatable="false">DualShock 4 (ViGEmBus)</string>
     <string name="title_seekbar_deadzone">Stick dead zone</string>
     <string name="summary_seekbar_deadzone">Ignores small stick movement near the center. Raise to fix stick drift; games may still apply their own dead zone.</string>
     <string name="suffix_seekbar_deadzone">%</string>
@@ -280,6 +298,8 @@
     <string name="pyrowave_check_failed">Not supported: GPU check failed</string>
     <string name="title_enable_hdr">HDR</string>
     <string name="summary_enable_hdr">Enables HDR for brighter highlights and wider color. Requires an HDR display and HDR enabled on the PC.</string>
+    <string name="title_hdr_max_brightness">Maximize screen brightness in HDR</string>
+    <string name="summary_hdr_max_brightness">Temporarily raises screen brightness to maximum while an HDR stream is active, then restores your normal brightness on SDR, pause, or exit.</string>
     <string name="title_full_range">Full color range</string>
     <string name="summary_full_range">Requests full 0-255 color range. Leave off unless both PC and display use full range, or blacks and highlights may clip.</string>
 
@@ -393,7 +413,7 @@
     <string name="title_phone_performance_hints">Phone performance hints</string>
     <string name="summary_phone_performance_hints">Report decode times to Android so CPU clocks boost if decoding falls behind. Turn off only when comparing performance.</string>
     <string name="title_fractional_vsync">Fractional V-Sync</string>
-    <string name="summary_fractional_vsync">On displays running at 2x-4x stream FPS (such as 60 FPS on 120 Hz), holds each frame evenly to reduce stutter with slight extra delay.</string>
+    <string name="summary_fractional_vsync">Holds each frame evenly on fixed-refresh displays running at 2x-4x stream FPS (such as 60 FPS on 120 Hz) to reduce stutter for slight extra delay. Has no effect or delay on 1:1, non-multiple, or VRR displays.</string>
     <string name="stream_menu">Stream</string>
     <string name="stream_disconnect">Disconnect</string>
     <string name="stream_clipboard_send">Send clipboard to PC</string>
@@ -472,7 +492,7 @@
     <string name="upscaling_sharpness_value">%1$d%%</string>
     <string name="upscaling_direct">Off (direct output)</string>
     <string name="title_vulkan_render">Render through Vulkan</string>
-    <string name="summary_vulkan_render">Render stream video via Vulkan for compatible external frame-generation overlays. Adds slight latency and disables upscaling.</string>
+    <string name="summary_vulkan_render">Use Vulkan for compatible frame-generation overlays or to try the front buffer. It disables upscaling and can add latency.</string>
     <string name="vulkan_render_fallback">Vulkan rendering is not used. %1$s</string>
     <string name="vulkan_reason_pyrowave">PyroWave video does not use it.</string>
     <string name="vulkan_reason_api">It needs Android 10 or later.</string>
@@ -616,7 +636,7 @@
     <string name="controller_studio_touchpad">Touchpad</string>
     <string name="controller_studio_deadzone_readout">%1$d%% · Trig %2$d%%</string>
     <string name="controller_studio_a11y_summary">Controller Studio: %1$s button layout, stick dead zone %2$d%%, trigger dead zone %3$d%%</string>
-    <string name="hevc_low_latency_auto_disabled_notice">HEVC low-latency flags turned off automatically for this decoder to prevent freezes.</string>
+    <string name="hevc_low_latency_auto_disabled_notice">HEVC low-latency flags turned off automatically for this decoder to prevent freezes. Override in Settings → Advanced.</string>
     <string name="hub_sync_sheet_title">Synced profiles &amp; PC overrides</string>
     <string name="hub_sync_sheet_summary">Profiles, controller layouts, and PC overrides synced with this PC</string>
     <string name="hub_sync_revision">Synced with PC (revision %1$d)</string>
@@ -659,4 +679,131 @@
     <string name="summary_checkbox_local_mouse_cursor">Draw the mouse or touchpad cursor locally at screen refresh rate for zero lag. Games that hide the cursor still get raw movement.</string>
     <string name="title_checkbox_report_device_battery">Report device battery</string>
     <string name="summary_checkbox_report_device_battery">Report this device\'s battery status for built-in handheld controls, USB-C grips, and touch controls so Windows and Steam display it.</string>
+    <string name="title_audio_output_device">Audio output device</string>
+    <string name="summary_audio_output_device">Choose which output plays stream audio. Automatic follows Android while avoiding USB controller audio when TV/HDMI or speakers are available.</string>
+    <string name="audio_output_auto">Automatic</string>
+    <string name="audio_output_hdmi">TV / HDMI</string>
+    <string name="audio_output_speaker">Device speaker</string>
+    <string name="audio_output_bluetooth">Bluetooth</string>
+    <string name="audio_output_usb">USB audio</string>
+    <string name="title_stylus_button_primary">Stylus primary button</string>
+    <string name="summary_stylus_button_primary">Action for the stylus primary barrel button. Default sends the pen button or right-click.</string>
+    <string name="title_stylus_button_secondary">Stylus secondary button</string>
+    <string name="summary_stylus_button_secondary">Action for the stylus secondary barrel button. Default sends the secondary pen button or middle-click.</string>
+    <string name="title_stylus_button_tertiary">Stylus tertiary button</string>
+    <string name="summary_stylus_button_tertiary">Action for the stylus tertiary button (Android 14+). Default sends Mouse Back.</string>
+    <string name="title_stylus_button_tail">Stylus tail button</string>
+    <string name="summary_stylus_button_tail">Action for the stylus tail button (Android 14+). Default acts as eraser or right-click.</string>
+    <string name="tag_unused_no_stylus">No stylus connected</string>
+    <string name="stylus_action_default">Default</string>
+    <string name="stylus_action_mouse_right">Right click</string>
+    <string name="stylus_action_mouse_middle">Middle click</string>
+    <string name="stylus_action_mouse_x1">Mouse Back</string>
+    <string name="stylus_action_mouse_x2">Mouse Forward</string>
+    <string name="stylus_action_key_ctrl_z">Undo (Ctrl+Z)</string>
+    <string name="stylus_action_key_ctrl_y">Redo (Ctrl+Y)</string>
+    <string name="stylus_action_key_shift">Hold Shift</string>
+    <string name="stylus_action_key_ctrl">Hold Ctrl</string>
+    <string name="stylus_action_key_alt">Hold Alt</string>
+    <string name="stylus_action_key_space">Hold Space</string>
+    <string name="stylus_action_key_escape">Esc</string>
+    <string name="stylus_action_control_center">Open Control Center</string>
+    <string name="diagnostics_copied_synced">Diagnostics copied and sent to PC clipboard</string>
+    <string name="overlay_copied_synced">Performance statistics copied and sent to PC clipboard</string>
+    <string name="backup_sync_title">Backup and sync</string>
+    <string name="backup_sync_summary">Save or restore encrypted settings, profiles, and touch layouts</string>
+    <string name="backup_sync_intro">Backups are encrypted with AES-256-GCM using your password. Pairing keys are excluded unless you opt in.</string>
+    <string name="backup_export_button">Export encrypted backup</string>
+    <string name="backup_restore_button">Restore from backup file</string>
+    <string name="backup_folder_section_title">Cloud or local folder sync</string>
+    <string name="backup_choose_folder_button">Choose backup folder</string>
+    <string name="backup_auto_sync_toggle">Auto-sync backup to folder</string>
+    <string name="backup_sync_now_button">Back up to folder now</string>
+    <string name="backup_restore_folder_button">Restore from folder</string>
+    <string name="backup_clear_folder_button">Disconnect folder</string>
+    <string name="backup_folder_not_set">No folder selected. Pick any local or cloud-drive folder via Android storage.</string>
+    <string name="backup_folder_revoked">Folder access was revoked. Choose the backup folder again.</string>
+    <string name="backup_folder_ready">Backup folder connected and ready.</string>
+    <string name="backup_folder_saved">Backup folder saved</string>
+    <string name="backup_folder_last_synced">Last backed up: %1$s</string>
+    <string name="backup_export_dialog_title">Protect backup with password</string>
+    <string name="backup_export_success">Encrypted backup saved</string>
+    <string name="backup_folder_sync_success">Backed up to folder</string>
+    <string name="backup_export_failed">Backup failed: %1$s</string>
+    <string name="backup_wrong_password">Wrong password or corrupted backup file.</string>
+    <string name="backup_restore_failed">Restore failed: %1$s</string>
+    <string name="backup_export_failed_generic">The backup could not be saved. Check the destination and free space, then try again.</string>
+    <string name="backup_sync_failed_generic">The backup could not be saved to the folder. Check the folder is still available, then try again.</string>
+    <string name="backup_restore_failed_generic">The backup could not be restored. Check the backup file and password, then try again.</string>
+    <string name="backup_keystore_unavailable">Android Keystore is unavailable on this device, so the password cannot be saved for auto-sync. Turn auto-sync off, or export a backup to a file instead.</string>
+    <string name="backup_folder_file_missing">No backup file was found in the selected folder. Export a backup there first, then try again.</string>
+    <string name="backup_folder_create_failed">A backup file could not be created in the selected folder. Choose the folder again, then try again.</string>
+    <string name="backup_file_open_failed">The backup file could not be opened. Choose the file or folder again, then try again.</string>
+    <string name="backup_file_too_large">The backup file is too large to restore.</string>
+    <string name="backup_preview_title">Review backup changes</string>
+    <string name="backup_preview_section_line">%1$s: %2$d items (+%3$d added, ~%4$d changed, -%5$d removed)</string>
+    <string name="backup_section_preferences">Preferences</string>
+    <string name="backup_section_profiles">PC and game profiles</string>
+    <string name="backup_section_touch_layouts">Touch layouts</string>
+    <string name="backup_preview_pairing_warning">Warning: this backup also contains private TLS pairing keys. Only restore them on the original device.</string>
+    <string name="backup_restore_include_keys_opt_in">Also restore private pairing keys</string>
+    <string name="backup_apply_restore_button">Restore</string>
+    <string name="backup_restore_success">Restored %1$d entries</string>
+    <string name="backup_password_hint">Backup password</string>
+    <string name="backup_password_confirm_hint">Confirm password</string>
+    <string name="backup_include_keys_checkbox">Include private TLS pairing keys (advanced)</string>
+    <string name="backup_include_keys_warning">Never share a backup that includes pairing keys. Keep it only for restoring this device.</string>
+    <string name="backup_password_empty">Enter a password to continue.</string>
+    <string name="backup_password_mismatch">Passwords do not match.</string>
+    <string name="backup_unlock_title">Enter backup password</string>
+    <string name="widget_pc_label">Nightjar PC</string>
+    <string name="widget_pc_description">Pin a paired PC with one-tap Wake, Library, and Quick Launch actions</string>
+    <string name="widget_tap_to_configure">Tap to choose a paired PC</string>
+    <string name="widget_action_quick_launch">Launch</string>
+    <string name="widget_action_library">Library</string>
+    <string name="widget_action_wake">Wake</string>
+    <string name="widget_subtitle_quick_app">Quick launch: %1$s</string>
+    <string name="widget_subtitle_ready">One-tap wake and launch</string>
+    <string name="widget_wake_sent">Wake packet sent to %1$s</string>
+    <string name="widget_config_title">Configure PC widget</string>
+    <string name="widget_config_empty">Pair a PC in Nightjar first before adding this widget.</string>
+    <string name="pc_list_not_seen_hint">Not seen on this network? Check both devices are on the same network, or add the PC by address.</string>
+    <string name="widget_config_prompt">Choose a paired PC to pin on your home screen:</string>
+    <string name="widget_quick_app_none">Resume running game or open library</string>
+    <string name="widget_config_pick_app_title">Choose Quick Launch action</string>
+    <string name="webui_back">Back</string>
+    <string name="webui_refresh">Refresh</string>
+    <string name="webui_open_in_browser">Open in browser</string>
+    <string name="webui_unavailable">Host web console address is unavailable.</string>
+    <string name="webui_ssl_blocked_title">Certificate mismatch blocked</string>
+    <string name="webui_ssl_mismatch_blocked">The host presented a TLS certificate that does not match the paired fingerprint. Connection blocked for security.</string>
+    <string name="webui_ssl_no_pinned_cert">No paired host certificate is available to verify this connection. Pair the PC again or open it in your browser.</string>
+    <string name="webui_load_failed_title">Could not load the host console</string>
+    <string name="webui_load_failed_body">Check that the PC is on, its streaming app is running, and this device is on the same network. Then try again.</string>
+    <string name="webui_auth_title">Sign in to %1$s</string>
+    <string name="webui_auth_user_hint">Username</string>
+    <string name="webui_auth_pass_hint">Password</string>
+    <string name="title_disable_hevc_low_latency">HEVC low-latency flags</string>
+    <string name="summary_disable_hevc_low_latency">Controls low-latency flags for HEVC decoders. Auto skips known problematic decoders; choose Off if HEVC stutters or freezes.</string>
+    <string name="hevc_low_latency_auto">Auto</string>
+    <string name="hevc_low_latency_on">On</string>
+    <string name="hevc_low_latency_off">Off</string>
+    <string name="stream_battery_hint_title">Battery optimisation is on</string>
+    <string name="stream_battery_hint">Android may stop Nightjar to save battery, which can end a long stream in the background. Exempting Nightjar from battery optimisation helps on most devices. Some makers also require the app to be allowed to start automatically in this device\'s battery settings; Android cannot set that for you.</string>
+    <string name="stream_battery_hint_open">Open battery settings</string>
+    <string name="mic_only_notifications_hint">Microphone only is running, but its notifications are off, so its status and Stop button will not show.</string>
+    <string name="title_decoder_cpu_warmup">Decoder CPU warm-up</string>
+    <string name="summary_decoder_cpu_warmup">Try Light if decoding slows down when the CPU idles. Higher levels use more battery and generate more heat, so warm-up pauses when the device gets hot or Battery Saver is on.</string>
+    <string name="decoder_cpu_warmup_off">Off</string>
+    <string name="decoder_cpu_warmup_light">Light</string>
+    <string name="decoder_cpu_warmup_balanced">Balanced</string>
+    <string name="decoder_cpu_warmup_strong">Strong</string>
+    <string name="decoder_cpu_warmup_sustained">Sustained (high battery use)</string>
+    <string name="title_vulkan_front_buffer">Vulkan front buffer</string>
+    <string name="summary_vulkan_front_buffer">In Lowest latency, PyroWave or Render through Vulkan can draw straight into the displayed image. Turn this off if you see tearing or use a frame-generation overlay.</string>
+    <string name="vulkan_front_buffer_unavailable">Front buffer unavailable for this stream. Using standard Vulkan presentation.</string>
+    <string name="title_phase_lock">Display phase lock</string>
+    <string name="summary_phase_lock">Reports display refresh timing to a compatible PC so frames arrive right before scanout, lowering latency and stutter with no extra delay. Leave on unless display refresh timing is unstable.</string>
+    <string name="title_wifi_keepawake">Keep Wi-Fi awake</string>
+    <string name="summary_wifi_keepawake">Prevents Wi-Fi power saving from batching video frames into stutters by filling quiet gaps with tiny packets. Slightly increases Wi-Fi battery use; requires PC support.</string>
 </resources>

@@ -10,7 +10,7 @@ use ring::aead;
 
 const DESCRIBE: &str = "a=x-ss-general.featureFlags:3\r\na=x-ss-general.encryptionSupported:15\r\n\
     a=x-ss-general.encryptionRequested:9\r\na=x-rl-control:0x5530,0x5536\r\nsprop-parameter-sets=AAAAAU\r\n\
-    a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014523\r\na=x-nv-video[0].refPicInvalidation:1\r\n\
+    a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014235\r\na=x-nv-video[0].refPicInvalidation:1\r\n\
     m=audio 48012 RTP/AVP 96\r\na=rtpmap:96 opus/48000/1\r\n";
 
 fn params(session_url: Option<&str>) -> HandshakeParams {

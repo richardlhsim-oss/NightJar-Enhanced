@@ -20,7 +20,7 @@
     "host_display_modes": "unsupported:virtual_display_driver",
     "display_scale": "unsupported:update_host",
     "fractional_refresh": "supported",
-    "host_vrr": "supported",
+    "host_vrr": "unsupported",
     "runtime_bitrate": "supported",
     "pyrowave": "supported",
     "pyrowave_records": "supported",
@@ -59,9 +59,10 @@
     "coop": "unsupported",
     "neural_frame_generation": "unsupported",
     "mic_only": "unsupported",
-    "continue_here": {"only": "rust", "availability": "unsupported", "comment": "Android reads the native list itself: NativeCapabilities.offersContinueHere"},
+    "continue_here": "unsupported",
     "pc_restart": "unsupported",
     "pc_shutdown": "unsupported",
+    "pc_hibernate": "unsupported",
     "host_update": "unsupported",
     "pairing_approve": "unsupported",
     "quick_suspend": "unsupported",
@@ -70,6 +71,16 @@
     "stream_doctor_v2": "unsupported",
     "launch_curtain": "unsupported",
     "hub_sync": "unsupported",
-    "party_audio": "unsupported"
+    "party_audio": "unsupported",
+    "gf16_fec": "unsupported",
+    "hi_res_pcm": "unsupported",
+    "audio_redundancy": "unsupported",
+    "pake_pairing": "unsupported",
+    "chacha_cipher": "unsupported",
+    "aead_audio": "unsupported",
+    "acked_ltr": "unsupported",
+    "hdr_calibration": "unsupported",
+    "gamepad_override": "unsupported",
+    "wifi_keep_awake": "unsupported"
   }
 }

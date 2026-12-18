@@ -29,12 +29,16 @@ import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.color.MaterialColors;
 import com.limelight.R;
 import com.limelight.binding.input.ControllerTestModel;
+import com.limelight.binding.input.ControllerButtonMap;
 import com.limelight.binding.input.driver.AbstractController;
 import com.limelight.binding.input.driver.UsbDriverListener;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.ui.NightjarActivity;
+import com.limelight.ui.ControllerStudioCardView;
+import com.limelight.ui.ControllerDeadZoneTuning;
+import com.limelight.ui.StepSlider;
 import com.limelight.ui.TopAppBar;
 import com.limelight.utils.UiHelper;
 
@@ -43,6 +47,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shows what a controller sends and tries what it can receive: rumble, lights, motion and touch.
@@ -59,7 +64,15 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
     private static final long HOLD_TO_LEAVE_MS = 1000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable leave = this::finish;
+    private boolean testing, confirmDown;
+    private ControllerStudioCardView studio;
+    private ControllerDeadZoneTuning tuning;
+    private TextView hint, testButton;
+    private View remapButton;
+    private final Runnable leave = () -> {
+        if (testing) setTesting(false);
+        else if (!tuning.cancel()) finish();
+    };
 
     private TextView deviceView, pressedView, stickValuesView, axesView, motionView, touchpadView;
     private final List<Chip> chips = new ArrayList<>();
@@ -72,12 +85,26 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
     private ControllerTestModel.Layout layout = new ControllerTestModel.Layout();
     private final Set<Integer> axes = new TreeSet<>();
     private final StringBuilder axesText = new StringBuilder();
-    private int keyButtons, hatButtons, usbButtons, lastHat;
+    private int usbButtons, lastHat;
     private float leftX, leftY, rightX, rightY, leftTrigger, rightTrigger;
     private float[] gyro, accel;
+    private final float[] gyroValues = new float[3], accelValues = new float[3];
     private String touch;
     private boolean resumed;
     private final List<AbstractController> usbControllers = new ArrayList<>();
+
+    // Coalesced latest-value buffer for 250-1000 Hz USB state and IMU callbacks so the main
+    // Looper never receives per-packet lambda or float[] allocations.
+    private volatile int activeUsbControllerId = Integer.MIN_VALUE;
+    private final Object usbReportLock = new Object();
+    private boolean pendingStateDirty, pendingGyroDirty, pendingAccelDirty;
+    private int pendingStateControllerId, pendingButtonFlags;
+    private float pendingLeftX, pendingLeftY, pendingRightX, pendingRightY, pendingLeftTrigger, pendingRightTrigger;
+    private int pendingGyroControllerId, pendingAccelControllerId;
+    private float pendingGyroX, pendingGyroY, pendingGyroZ;
+    private float pendingAccelX, pendingAccelY, pendingAccelZ;
+    private final AtomicBoolean usbUiFlushScheduled = new AtomicBoolean();
+    private final Runnable flushUsbReports = this::flushUsbReportsOnMainThread;
 
     private InputManager inputManager;
     private boolean usbBound;
@@ -85,6 +112,9 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
     private final ServiceConnection usbConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            if (!(service instanceof UsbDriverService.UsbDriverBinder)) {
+                return;
+            }
             usbBinder = (UsbDriverService.UsbDriverBinder) service;
             usbBinder.setListener(ControllerTestActivity.this);
             usbBinder.start();
@@ -96,28 +126,16 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         }
     };
 
-    private long backHoldStartMs;
+    // Gamepad B / Back already requires a 1-second hold in dispatchKeyEvent; system Back (3-button nav,
+    // Android <14, or predictive-back gestures) exits immediately unless leaving test mode or dead-zone tuning.
     private final androidx.activity.OnBackPressedCallback holdBackCallback =
             new androidx.activity.OnBackPressedCallback(true) {
                 @Override
-                public void handleOnBackStarted(androidx.activity.BackEventCompat backEvent) {
-                    backHoldStartMs = android.os.SystemClock.uptimeMillis();
-                    handler.removeCallbacks(leave);
-                    handler.postDelayed(leave, HOLD_TO_LEAVE_MS);
-                }
-
-                @Override
-                public void handleOnBackCancelled() {
-                    backHoldStartMs = 0L;
-                    handler.removeCallbacks(leave);
-                }
-
-                @Override
                 public void handleOnBackPressed() {
-                    long heldMs = backHoldStartMs == 0L ? 0L : android.os.SystemClock.uptimeMillis() - backHoldStartMs;
-                    backHoldStartMs = 0L;
                     handler.removeCallbacks(leave);
-                    if (heldMs >= HOLD_TO_LEAVE_MS) {
+                    if (testing) {
+                        setTesting(false);
+                    } else if (!tuning.cancel()) {
                         finish();
                     }
                 }
@@ -132,6 +150,16 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         View body = getLayoutInflater().inflate(R.layout.controller_test, page, false);
         TopAppBar.addScrollingBody(page, body);
         deviceView = body.findViewById(R.id.controller_test_device);
+        studio = body.findViewById(R.id.controller_live_card);
+        tuning = new ControllerDeadZoneTuning(body);
+        hint = body.findViewById(R.id.controller_live_hint);
+        testButton = body.findViewById(R.id.controller_live_toggle);
+        testButton.setOnClickListener(v -> setTesting(!testing));
+        remapButton = body.findViewById(R.id.controller_live_remap);
+        remapButton.setOnClickListener(v -> startActivity(new Intent(this, ControllerMappingActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                .putExtra(ControllerMappingActivity.EXTRA_KEY, deviceKey())
+                .putExtra(ControllerMappingActivity.EXTRA_NAME, deviceView.getText().toString())));
         pressedView = body.findViewById(R.id.controller_test_pressed);
         stickValuesView = body.findViewById(R.id.controller_test_stick_values);
         axesView = body.findViewById(R.id.controller_test_axes);
@@ -145,7 +173,7 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         sticks = body.findViewById(R.id.controller_test_sticks);
         for (int flag : ControllerTestModel.BUTTONS) {
             Chip chip = new Chip(this);
-            chip.setText(buttonName(flag));
+            chip.setText(ControllerStudioCardView.buttonName(this, flag));
             chip.setCheckable(true);
             chip.setCheckedIconVisible(false);
             chip.setClickable(false);
@@ -155,10 +183,12 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
             chips.add(chip);
             buttonChips.addView(chip);
         }
+        studio.setOnButtonsChanged(this::renderButtons);
         outputs = new ControllerTestOutputs(this, handler, this, () -> device, () -> usbController,
                 rumbleActions, lightActions, rumbleNote, lightsNote);
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(this);
         outputs.configure(config);
+        outputs.start();
         usbBound = bindService(new Intent(this, UsbDriverService.class), usbConnection, Context.BIND_AUTO_CREATE);
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, handler);
@@ -172,28 +202,28 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
     protected void onResume() {
         super.onResume();
         resumed = true;
-        if (device != null) {
-            buttonMap = com.limelight.binding.input.ControllerButtonMap.load(this,
-                    com.limelight.binding.input.ControllerButtonMap.deviceKey(
-                            device.getVendorId(), device.getProductId(), device.getName()));
-        }
+        studio.syncFromPreferences(android.preference.PreferenceManager.getDefaultSharedPreferences(this));
+        showControllerMappings();
         // Pausing turned a USB pad's motion reports off.
         outputs.armUsbMotion(usbController);
         outputs.registerSensors();
+        outputs.resumeCompanionRumble();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
-        backHoldStartMs = 0L;
+        tuning.cancel();
+        setTesting(false);
         handler.removeCallbacks(leave);
-        outputs.release();
+        outputs.pause();
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         inputManager.unregisterInputDeviceListener(this);
+        outputs.destroy();
         if (usbBinder != null) {
             usbBinder.setListener(null);
             usbBinder.stop();
@@ -204,6 +234,7 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
             usbBound = false;
         }
         handler.removeCallbacksAndMessages(null);
+        usbUiFlushScheduled.set(false);
         super.onDestroy();
     }
 
@@ -219,22 +250,31 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
     }
 
     private void resetReadings() {
-        keyButtons = hatButtons = usbButtons = lastHat = 0;
+        resetReadings(true);
+    }
+
+    private void resetReadings(boolean closeCompanion) {
+        studio.clearInput();
+        handler.removeCallbacks(leave);
+        confirmDown = false;
+        usbButtons = lastHat = 0;
         leftX = leftY = rightX = rightY = leftTrigger = rightTrigger = 0;
         gyro = accel = null;
         touch = null;
         axes.clear();
-        outputs.reset();
+        if (closeCompanion) {
+            outputs.reset();
+        } else {
+            outputs.resetKeepingCompanion();
+        }
     }
 
     private void select(InputDevice dev) {
-        outputs.release();
-        resetReadings();
+        outputs.releaseForNext(dev);
+        resetReadings(false);
         usbController = null;
+        activeUsbControllerId = Integer.MIN_VALUE;
         device = dev;
-        buttonMap = com.limelight.binding.input.ControllerButtonMap.load(this,
-                com.limelight.binding.input.ControllerButtonMap.deviceKey(
-                        dev.getVendorId(), dev.getProductId(), dev.getName()));
         for (InputDevice.MotionRange range : dev.getMotionRanges()) {
             if ((range.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
                 axes.add(range.getAxis());
@@ -249,8 +289,6 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         outputs.buildActions();
         render();
     }
-
-    private com.limelight.binding.input.ControllerButtonMap buttonMap;
 
     private static boolean isController(InputDevice dev, int source, int keyCode, int scanCode) {
         if (dev == null || dev.isVirtual()) return false;
@@ -279,21 +317,23 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (testing && (event.getKeyCode() == KeyEvent.KEYCODE_BACK || event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE)) {
+            if (event.getAction() == KeyEvent.ACTION_UP) setTesting(false);
+            return true;
+        }
         InputDevice dev = event.getDevice();
-        if (!isController(dev, event.getSource(), event.getKeyCode(), event.getScanCode())
-                || (event.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) {
+        if (!isController(dev, event.getSource(), event.getKeyCode(), event.getScanCode())) {
             return super.dispatchKeyEvent(event);
+        }
+        if ((event.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) {
+            return testing || super.dispatchKeyEvent(event);
         }
         if (usbController == null && (device == null || dev.getId() != device.getId())) {
             select(dev);
         }
+        if (usbController == null) studio.observe(event);
         int keyCode = event.getKeyCode();
         boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        int flag = ControllerTestModel.buttonFlag(keyCode, event.getScanCode(), buttonMap);
-        if (flag != 0 && event.getAction() != KeyEvent.ACTION_MULTIPLE) {
-            keyButtons = down ? keyButtons | flag : keyButtons & ~flag;
-            renderButtons();
-        }
         if (keyCode == KeyEvent.KEYCODE_BUTTON_B || keyCode == KeyEvent.KEYCODE_BACK) {
             if (down && event.getRepeatCount() == 0) {
                 handler.postDelayed(leave, HOLD_TO_LEAVE_MS);
@@ -303,11 +343,19 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
             }
             return true;
         }
+        if (testing) return true;
         if (isDpadKey(keyCode)) {
             return super.dispatchKeyEvent(event);
         }
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_A && !down) {
-            View focused = getCurrentFocus();
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+            if (down) {
+                if (event.getRepeatCount() == 0) confirmDown = true;
+                return true;
+            }
+            if (!confirmDown) return true;
+            confirmDown = false;
+            if (event.isCanceled()) return true;
+            View focused = getWindow().getDecorView().findFocus();
             if (focused != null && focused.isClickable()) {
                 focused.performClick();
             }
@@ -323,6 +371,7 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
             if (usbController == null && (device == null || dev.getId() != device.getId())) {
                 select(dev);
             }
+            if (usbController == null) studio.observe(event);
             readAxes(event);
             return true;
         }
@@ -338,15 +387,14 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         leftY = event.getAxisValue(MotionEvent.AXIS_Y);
         rightX = layout.rightStickX == -1 ? 0 : event.getAxisValue(layout.rightStickX);
         rightY = layout.rightStickY == -1 ? 0 : event.getAxisValue(layout.rightStickY);
-        leftTrigger = layout.leftTrigger == -1 ? 0 : layout.trigger(event.getAxisValue(layout.leftTrigger));
-        rightTrigger = layout.rightTrigger == -1 ? 0 : layout.trigger(event.getAxisValue(layout.rightTrigger));
+        leftTrigger = layout.leftTriggerValue(event);
+        rightTrigger = layout.rightTriggerValue(event);
         int hat = ControllerTestModel.hatFlags(event.getAxisValue(MotionEvent.AXIS_HAT_X),
                 event.getAxisValue(MotionEvent.AXIS_HAT_Y));
         if (hat != lastHat) {
-            moveFocusForHat(hat & ~lastHat);
+            if (!testing) moveFocusForHat(hat & ~lastHat);
             lastHat = hat;
         }
-        hatButtons = hat;
         axesText.setLength(0);
         int column = 0;
         for (int axis : axes) {
@@ -356,7 +404,6 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
             column++;
         }
         renderSticks();
-        renderButtons();
     }
 
     // A hat-only D-pad sends no keys, so it moves through the page here as a D-pad would.
@@ -367,10 +414,15 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         else if ((newlyPressed & ControllerPacket.LEFT_FLAG) != 0) direction = View.FOCUS_LEFT;
         else if ((newlyPressed & ControllerPacket.RIGHT_FLAG) != 0) direction = View.FOCUS_RIGHT;
         else return;
-        View focused = getCurrentFocus();
+        View focused = getWindow().getDecorView().findFocus();
         if (focused == null) {
             getWindow().getDecorView().requestFocus(direction);
             return;
+        }
+        // Let the slider handle its direction, RTL and bounds just as for DPAD keys.
+        if (focused instanceof StepSlider && (direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT)) {
+            int key = direction == View.FOCUS_LEFT ? KeyEvent.KEYCODE_DPAD_LEFT : KeyEvent.KEYCODE_DPAD_RIGHT;
+            if (focused.onKeyDown(key, new KeyEvent(KeyEvent.ACTION_DOWN, key))) return;
         }
         View next = focused.focusSearch(direction);
         if (next != null) {
@@ -403,11 +455,18 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
-            gyro = event.values.clone();
+        int type = event.sensor.getType();
+        if ((type == Sensor.TYPE_GYROSCOPE || type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED) && event.values.length >= 3) {
+            gyroValues[0] = event.values[0];
+            gyroValues[1] = event.values[1];
+            gyroValues[2] = event.values[2];
+            gyro = gyroValues;
         }
-        else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
-            accel = event.values.clone();
+        else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER && event.values.length >= 3) {
+            accelValues[0] = event.values[0];
+            accelValues[1] = event.values[1];
+            accelValues[2] = event.values[2];
+            accel = accelValues;
         }
         renderMotion();
     }
@@ -450,6 +509,7 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         resetReadings();
         device = null;
         usbController = controller;
+        activeUsbControllerId = controller.getControllerId();
         outputs.selectUsbController(controller);
         if (resumed) {
             outputs.registerSensors();
@@ -458,46 +518,182 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         render();
     }
 
+    private void scheduleUsbUiFlush() {
+        if (usbUiFlushScheduled.compareAndSet(false, true)) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                flushUsbReports.run();
+            } else {
+                handler.post(flushUsbReports);
+            }
+        }
+    }
+
+    private void flushUsbReportsOnMainThread() {
+        usbUiFlushScheduled.set(false);
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        boolean applyState;
+        int stateControllerId = 0, buttons = 0;
+        float lx = 0f, ly = 0f, rx = 0f, ry = 0f, lt = 0f, rt = 0f;
+        boolean applyGyro, applyAccel;
+        int gyroControllerId = 0, accelControllerId = 0;
+        float gx = 0f, gy = 0f, gz = 0f, ax = 0f, ay = 0f, az = 0f;
+        synchronized (usbReportLock) {
+            applyState = pendingStateDirty;
+            if (applyState) {
+                pendingStateDirty = false;
+                stateControllerId = pendingStateControllerId;
+                buttons = pendingButtonFlags;
+                lx = pendingLeftX;
+                ly = pendingLeftY;
+                rx = pendingRightX;
+                ry = pendingRightY;
+                lt = pendingLeftTrigger;
+                rt = pendingRightTrigger;
+            }
+            applyGyro = pendingGyroDirty;
+            if (applyGyro) {
+                pendingGyroDirty = false;
+                gyroControllerId = pendingGyroControllerId;
+                gx = pendingGyroX;
+                gy = pendingGyroY;
+                gz = pendingGyroZ;
+            }
+            applyAccel = pendingAccelDirty;
+            if (applyAccel) {
+                pendingAccelDirty = false;
+                accelControllerId = pendingAccelControllerId;
+                ax = pendingAccelX;
+                ay = pendingAccelY;
+                az = pendingAccelZ;
+            }
+        }
+        if (applyState) {
+            if (usbController == null || usbController.getControllerId() != stateControllerId) {
+                boolean activeInput = buttons != 0 || lt > 0.25f || rt > 0.25f
+                        || Math.abs(lx) > 0.25f || Math.abs(ly) > 0.25f
+                        || Math.abs(rx) > 0.25f || Math.abs(ry) > 0.25f;
+                AbstractController other = activeInput ? findUsbController(stateControllerId) : null;
+                if (other != null) {
+                    activateUsbController(other);
+                }
+            }
+            if (usbController != null && usbController.getControllerId() == stateControllerId) {
+                if (testing && ((buttons ^ usbButtons) & ControllerPacket.B_FLAG) != 0) {
+                    handler.removeCallbacks(leave);
+                    if ((buttons & ControllerPacket.B_FLAG) != 0) handler.postDelayed(leave, HOLD_TO_LEAVE_MS);
+                }
+                usbButtons = buttons;
+                if (resumed) studio.showUsb(buttons, lx, ly, rx, ry, lt, rt);
+                leftX = lx;
+                leftY = ly;
+                rightX = rx;
+                rightY = ry;
+                leftTrigger = lt;
+                rightTrigger = rt;
+                renderSticks();
+            }
+        }
+        boolean motionChanged = false;
+        if (applyGyro && usbController != null && usbController.getControllerId() == gyroControllerId) {
+            gyroValues[0] = gx;
+            gyroValues[1] = gy;
+            gyroValues[2] = gz;
+            gyro = gyroValues;
+            motionChanged = true;
+        }
+        if (applyAccel && usbController != null && usbController.getControllerId() == accelControllerId) {
+            accelValues[0] = ax;
+            accelValues[1] = ay;
+            accelValues[2] = az;
+            accel = accelValues;
+            motionChanged = true;
+        }
+        if (motionChanged) {
+            renderMotion();
+        }
+    }
+
+    private void onMainThread(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (!isFinishing() && !isDestroyed()) {
+                action.run();
+            }
+            return;
+        }
+        handler.post(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                action.run();
+            }
+        });
+    }
+
     @Override
     public void reportControllerState(int controllerId, int buttonFlags, float leftStickX, float leftStickY,
                                       float rightStickX, float rightStickY, float leftTrigger, float rightTrigger) {
-        if (usbController == null || usbController.getControllerId() != controllerId) {
-            boolean activeInput = buttonFlags != 0 || leftTrigger > 0.25f || rightTrigger > 0.25f
-                    || Math.abs(leftStickX) > 0.25f || Math.abs(leftStickY) > 0.25f
-                    || Math.abs(rightStickX) > 0.25f || Math.abs(rightStickY) > 0.25f;
-            AbstractController other = activeInput ? findUsbController(controllerId) : null;
-            if (other == null) return;
-            activateUsbController(other);
+        boolean activeInput = buttonFlags != 0 || leftTrigger > 0.25f || rightTrigger > 0.25f
+                || Math.abs(leftStickX) > 0.25f || Math.abs(leftStickY) > 0.25f
+                || Math.abs(rightStickX) > 0.25f || Math.abs(rightStickY) > 0.25f;
+        int activeId = activeUsbControllerId;
+        if (activeId != Integer.MIN_VALUE && controllerId != activeId && !activeInput) {
+            return;
         }
-        usbButtons = buttonFlags;
-        leftX = leftStickX;
-        leftY = leftStickY;
-        rightX = rightStickX;
-        rightY = rightStickY;
-        this.leftTrigger = leftTrigger;
-        this.rightTrigger = rightTrigger;
-        renderSticks();
-        renderButtons();
+        synchronized (usbReportLock) {
+            if (pendingStateDirty && pendingStateControllerId != controllerId && !activeInput) {
+                return;
+            }
+            pendingStateDirty = true;
+            pendingStateControllerId = controllerId;
+            pendingButtonFlags = buttonFlags;
+            pendingLeftX = leftStickX;
+            pendingLeftY = leftStickY;
+            pendingRightX = rightStickX;
+            pendingRightY = rightStickY;
+            pendingLeftTrigger = leftTrigger;
+            pendingRightTrigger = rightTrigger;
+        }
+        scheduleUsbUiFlush();
     }
 
     @Override
     public void reportControllerTouch(int controllerId, byte eventType, int pointerId, float x, float y, float pressure) {
-        if (usbController == null || usbController.getControllerId() != controllerId) return;
-        if (eventType == MoonBridge.LI_TOUCH_EVENT_UP || eventType == MoonBridge.LI_TOUCH_EVENT_CANCEL) {
-            touch = null;
-            renderTouch();
-        }
-        else {
-            showTouch(x, y);
-        }
+        onMainThread(() -> {
+            if (usbController == null || usbController.getControllerId() != controllerId) return;
+            if (eventType == MoonBridge.LI_TOUCH_EVENT_UP || eventType == MoonBridge.LI_TOUCH_EVENT_CANCEL) {
+                touch = null;
+                renderTouch();
+            }
+            else {
+                showTouch(x, y);
+            }
+        });
     }
 
     @Override
     public void reportControllerMotion(int controllerId, byte motionType, float x, float y, float z) {
-        if (usbController == null || usbController.getControllerId() != controllerId) return;
-        if (motionType == MoonBridge.LI_MOTION_TYPE_GYRO) gyro = new float[] {x, y, z};
-        else if (motionType == MoonBridge.LI_MOTION_TYPE_ACCEL) accel = new float[] {x, y, z};
-        renderMotion();
+        int activeId = activeUsbControllerId;
+        if (activeId != Integer.MIN_VALUE && controllerId != activeId) {
+            return;
+        }
+        synchronized (usbReportLock) {
+            if (motionType == MoonBridge.LI_MOTION_TYPE_GYRO) {
+                pendingGyroDirty = true;
+                pendingGyroControllerId = controllerId;
+                pendingGyroX = x;
+                pendingGyroY = y;
+                pendingGyroZ = z;
+            } else if (motionType == MoonBridge.LI_MOTION_TYPE_ACCEL) {
+                pendingAccelDirty = true;
+                pendingAccelControllerId = controllerId;
+                pendingAccelX = x;
+                pendingAccelY = y;
+                pendingAccelZ = z;
+            } else {
+                return;
+            }
+        }
+        scheduleUsbUiFlush();
     }
 
     @Override
@@ -505,31 +701,78 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
 
     @Override
     public void deviceAdded(AbstractController controller) {
-        if (!usbControllers.contains(controller)) {
-            usbControllers.add(controller);
-        }
-        if (usbController == null) {
-            activateUsbController(controller);
-        }
+        onMainThread(() -> {
+            if (!usbControllers.contains(controller)) {
+                usbControllers.add(controller);
+            }
+            if (usbController == null) {
+                activateUsbController(controller);
+            }
+        });
     }
 
     @Override
     public void deviceRemoved(AbstractController controller) {
-        usbControllers.remove(controller);
-        if (usbController != controller) return;
-        outputs.cancelRumbleTimeout();
-        resetReadings();
-        usbController = null;
-        if (!usbControllers.isEmpty()) {
-            activateUsbController(usbControllers.get(0));
-            return;
+        onMainThread(() -> {
+            usbControllers.remove(controller);
+            int removedId = controller.getControllerId();
+            synchronized (usbReportLock) {
+                if (pendingStateDirty && pendingStateControllerId == removedId) {
+                    pendingStateDirty = false;
+                }
+                if (pendingGyroDirty && pendingGyroControllerId == removedId) {
+                    pendingGyroDirty = false;
+                }
+                if (pendingAccelDirty && pendingAccelControllerId == removedId) {
+                    pendingAccelDirty = false;
+                }
+            }
+            if (usbController != controller) return;
+            outputs.cancelRumbleTimeout();
+            resetReadings();
+            usbController = null;
+            activeUsbControllerId = Integer.MIN_VALUE;
+            if (!usbControllers.isEmpty()) {
+                activateUsbController(usbControllers.get(0));
+                return;
+            }
+            outputs.buildActions();
+            render();
+            selectSingleConnectedController();
+        });
+    }
+
+    private String deviceKey() {
+        if (usbController != null) {
+            return ControllerButtonMap.deviceKey(usbController.getVendorId(), usbController.getProductId(), null);
         }
-        outputs.buildActions();
-        render();
-        selectSingleConnectedController();
+        return device == null ? null : ControllerButtonMap.deviceKey(
+                device.getVendorId(), device.getProductId(), device.getName());
+    }
+
+    private void showControllerMappings() {
+        if (usbController == null) studio.showMappings(deviceKey());
+        else studio.showUsbMappings(usbController.getVendorId(), usbController.getProductId());
+    }
+
+    private void setTesting(boolean active) {
+        testing = active;
+        handler.removeCallbacks(leave);
+        confirmDown = false;
+        usbButtons = lastHat = 0;
+        leftX = leftY = rightX = rightY = leftTrigger = rightTrigger = 0;
+        axesText.setLength(0);
+        studio.clearInput();
+        renderSticks();
+        testButton.setText(active ? R.string.controller_live_end : R.string.controller_live_start);
+        hint.setText(active ? R.string.controller_live_capture : R.string.controller_test_hint);
+        remapButton.setEnabled(!active && deviceKey() != null);
+        if (active) studio.requestRectangleOnScreen(new android.graphics.Rect(0, 0, studio.getWidth(), studio.getHeight()));
     }
 
     private void render() {
+        showControllerMappings();
+        remapButton.setEnabled(!testing && deviceKey() != null);
         if (usbController != null) {
             deviceView.setText(getString(R.string.controller_test_usb_device,
                     String.format(Locale.ROOT, "%04x:%04x", usbController.getVendorId(), usbController.getProductId())));
@@ -542,14 +785,12 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         else {
             deviceView.setText(R.string.controller_test_waiting);
         }
-        renderButtons();
         renderSticks();
         renderMotion();
         renderTouch();
     }
 
-    private void renderButtons() {
-        int pressed = keyButtons | hatButtons | usbButtons | ControllerTestModel.triggerFlags(leftTrigger, rightTrigger);
+    private void renderButtons(int pressed) {
         StringBuilder names = new StringBuilder();
         for (Chip chip : chips) {
             int flag = (Integer) chip.getTag();
@@ -594,34 +835,6 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         touchpadView.setText(device == null && usbController == null ? getString(R.string.controller_test_waiting_short) :
                 !outputs.hasTouchpad() ? getString(R.string.controller_test_not_available) :
                 touch != null ? touch : getString(R.string.controller_test_touch_none));
-    }
-
-    private String buttonName(int flag) {
-        switch (flag) {
-            case ControllerPacket.A_FLAG: return "A";
-            case ControllerPacket.B_FLAG: return "B";
-            case ControllerPacket.X_FLAG: return "X";
-            case ControllerPacket.Y_FLAG: return "Y";
-            case ControllerPacket.LB_FLAG: return "LB";
-            case ControllerPacket.RB_FLAG: return "RB";
-            case ControllerTestModel.LT_FLAG: return "LT";
-            case ControllerTestModel.RT_FLAG: return "RT";
-            case ControllerPacket.LS_CLK_FLAG: return "LS";
-            case ControllerPacket.RS_CLK_FLAG: return "RS";
-            case ControllerPacket.BACK_FLAG: return getString(R.string.controller_button_select);
-            case ControllerPacket.PLAY_FLAG: return getString(R.string.controller_button_start);
-            case ControllerPacket.SPECIAL_BUTTON_FLAG: return getString(R.string.controller_button_guide);
-            case ControllerPacket.UP_FLAG: return "↑";
-            case ControllerPacket.DOWN_FLAG: return "↓";
-            case ControllerPacket.LEFT_FLAG: return "←";
-            case ControllerPacket.RIGHT_FLAG: return "→";
-            case ControllerPacket.TOUCHPAD_FLAG: return getString(R.string.controller_test_touchpad);
-            case ControllerPacket.MISC_FLAG: return getString(R.string.controller_test_misc);
-            case ControllerPacket.PADDLE1_FLAG: return "P1";
-            case ControllerPacket.PADDLE2_FLAG: return "P2";
-            case ControllerPacket.PADDLE3_FLAG: return "P3";
-            default: return "P4";
-        }
     }
 
     /** Both sticks as a dot in a circle, each with its trigger as a bar underneath. */

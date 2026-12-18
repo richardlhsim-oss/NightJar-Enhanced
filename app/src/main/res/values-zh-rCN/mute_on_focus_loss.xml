@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">后台时静音</string>
+    <string name="summary_checkbox_mute_on_focus_loss">其他应用或窗口位于前台时将串流静音；切回后声音立即恢复。如果你在串流运行时去做别的事，请开启。</string>
+</resources>

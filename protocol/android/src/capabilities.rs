@@ -61,6 +61,7 @@ fn feature_key(feature: Feature) -> &'static str {
         Feature::Sleep => "sleep",
         Feature::PcRestart => "pc_restart",
         Feature::PcShutdown => "pc_shutdown",
+        Feature::PcHibernate => "pc_hibernate",
         Feature::HostUpdate => "host_update",
         Feature::PairingApprove => "pairing_approve",
         Feature::AwayWakeRelay => "away_wake_relay",
@@ -92,6 +93,16 @@ fn feature_key(feature: Feature) -> &'static str {
         Feature::LaunchCurtain => "launch_curtain",
         Feature::HubSync => "hub_sync",
         Feature::PartyAudio => "party_audio",
+        Feature::Gf16Fec => "gf16_fec",
+        Feature::HiResPcm => "hi_res_pcm",
+        Feature::AudioRedundancy => "audio_redundancy",
+        Feature::PakePairing => "pake_pairing",
+        Feature::ChaChaCipher => "chacha_cipher",
+        Feature::AeadAudio => "aead_audio",
+        Feature::AckedLtr => "acked_ltr",
+        Feature::HdrCalibration => "hdr_calibration",
+        Feature::GamepadOverride => "gamepad_override",
+        Feature::WifiKeepAwake => "wifi_keep_awake",
     }
 }
 
@@ -139,6 +150,9 @@ pub(crate) fn snapshot(caps: &HostCapabilities) -> Value {
         "native_features": caps.native_features(),
         "offers_rtx_hdr": caps.offers_enhancement(RTX_HDR),
         "offers_rtx_video": caps.offers_enhancement(RTX_VIDEO),
+        "one_byte_server_commands": caps.one_byte_server_commands(),
+        "supports_client_wireless_hint": caps.supports_client_wireless_hint(),
+        "may_probe_foundation_abr": caps.may_probe_foundation_abr(),
         "enhancements": caps.enhancement_parameters(None, None),
         "features": Value::Object(features),
     })
@@ -237,7 +251,8 @@ mod tests {
     fn from_xml_and_json_round_trip_new_fields() {
         let xml = r#"<root status_code="200"><appversion>7.1.431.-1</appversion><PairStatus>1</PairStatus>
             <RustHostVersion>3.0.0</RustHostVersion><Permission>4294967295</Permission>
-            <NativeApiVersion>1</NativeApiVersion>
+            <NativeApiVersion>1</NativeApiVersion><GamepadOverrideVersion>1</GamepadOverrideVersion>
+            <WifiKeepAwakeVersion>1</WifiKeepAwakeVersion>
         </root>"#;
         let out: Value = serde_json::from_str(&call(Some(
             &json!({"op": "from_xml", "xml": xml}).to_string(),
@@ -268,6 +283,8 @@ mod tests {
         assert_eq!(ok["features"]["pc_shutdown"]["state"], "supported");
         assert_eq!(ok["features"]["host_update"]["state"], "supported");
         assert_eq!(ok["features"]["pairing_approve"]["state"], "supported");
+        assert_eq!(ok["features"]["gamepad_override"]["state"], "supported");
+        assert_eq!(ok["features"]["wifi_keep_awake"]["state"], "supported");
 
         let round_json = ok["json"].as_str().unwrap();
         let round: Value = serde_json::from_str(&call(Some(
@@ -275,6 +292,14 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(round["ok"]["features"]["pc_restart"]["state"], "supported");
+        assert_eq!(
+            round["ok"]["features"]["gamepad_override"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["wifi_keep_awake"]["state"],
+            "supported"
+        );
     }
 
     #[test]

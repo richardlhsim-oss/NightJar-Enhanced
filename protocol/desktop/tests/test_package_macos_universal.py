@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Cross-platform unit tests for package-macos-universal.py and verify_macos_bundle.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+TESTS_DIR = Path(__file__).resolve().parent
+DESKTOP_DIR = TESTS_DIR.parent
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_load_module("macos_dmg", DESKTOP_DIR / "macos_dmg.py")
+pkg_univ = _load_module("package_macos_universal", DESKTOP_DIR / "package-macos-universal.py")
+verify_mod = _load_module("verify_macos_bundle", TESTS_DIR / "verify_macos_bundle.py")
+
+MACHO_64_LE = bytes.fromhex("cffaedfe") + b"\x00" * 12
+
+
+def _make_bundle(
+    root: Path,
+    arch: str,
+    *,
+    version: str = "7.4.0",
+    min_os: str = "13.0",
+    with_kosmickrisp: bool = False,
+) -> Path:
+    app = root / f"Nightjar-{arch}.app"
+    contents = app / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "Frameworks").mkdir(parents=True)
+    (contents / "Resources" / "Licenses" / "FFmpeg").mkdir(parents=True)
+    (contents / "_CodeSignature").mkdir(parents=True)
+    (contents / "_CodeSignature" / "CodeResources").write_text("old-sig", encoding="utf-8")
+
+    binary = contents / "MacOS" / "nightjar"
+    binary.write_bytes(MACHO_64_LE + arch.encode())
+    binary.chmod(0o755)
+
+    helper = contents / "MacOS" / "nightjar-usb-helper"
+    helper.write_bytes(MACHO_64_LE + b"helper-" + arch.encode())
+    helper.chmod(0o755)
+
+    sdl = contents / "Frameworks" / "libSDL3.0.dylib"
+    sdl.write_bytes(MACHO_64_LE + b"sdl-" + arch.encode())
+    sdl.chmod(0o755)
+
+    (contents / "Resources" / "Nightjar.icns").write_bytes(b"icns\x00\x00\x00\x08")
+    (contents / "Resources" / "Licenses" / "FFmpeg" / "0001.patch").write_text("patch", encoding="utf-8")
+
+    if with_kosmickrisp:
+        for name in ("libvulkan.1.dylib", "libvulkan_kosmickrisp.dylib", "libpyrowave-shared.dylib"):
+            lib = contents / "Frameworks" / name
+            lib.write_bytes(MACHO_64_LE + name.encode())
+            lib.chmod(0o755)
+        icd_dir = contents / "Resources" / "vulkan" / "icd.d"
+        icd_dir.mkdir(parents=True)
+        (icd_dir / "kosmickrisp_icd.json").write_text('{"ICD":{"library_path":"../../../Frameworks/libvulkan_kosmickrisp.dylib"}}\n', encoding="utf-8")
+        for lic in (
+            "Mesa/MIT",
+            "Mesa/KosmicKrisp-copyright.txt",
+            "SPIRV-Tools/LICENSE",
+            "SPIRV-Headers/LICENSE",
+            "Vulkan-Loader/LICENSE.txt",
+            "PyroWave-SDK-LICENSE",
+        ):
+            target = contents / "Resources" / "Licenses" / lic
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("license", encoding="utf-8")
+
+    info = {
+        "CFBundleExecutable": "nightjar",
+        "CFBundleIdentifier": "io.github.ramazankara.nightjar.macos",
+        "CFBundleShortVersionString": version,
+        "LSMinimumSystemVersion": min_os,
+        "DTXcode": "1600" if arch == "arm64" else "1540",
+    }
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    return app
+
+
+class PackageMacosUniversalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_arm64_only_allowlist_permits_kosmickrisp_and_rejects_shared_libs(self):
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Frameworks/libvulkan.1.dylib")))
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Frameworks/libvulkan_kosmickrisp.dylib")))
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Frameworks/libpyrowave-shared.dylib")))
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Resources/vulkan/icd.d/kosmickrisp_icd.json")))
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Resources/Licenses/Mesa/MIT")))
+        self.assertTrue(pkg_univ.is_arm64_only_allowed(Path("Contents/Resources/Licenses/PyroWave-SDK-MIT")))
+        self.assertFalse(pkg_univ.is_arm64_only_allowed(Path("Contents/Frameworks/libSDL3.0.dylib")))
+        self.assertFalse(pkg_univ.is_arm64_only_allowed(Path("Contents/MacOS/nightjar")))
+        self.assertFalse(pkg_univ.is_arm64_only_allowed(Path("Contents/Resources/unexpected.txt")))
+
+    def test_merge_bundles_combines_shared_macho_and_preserves_arm64_kosmickrisp(self):
+        arm = _make_bundle(self.root, "arm64", min_os="13.0", with_kosmickrisp=True)
+        intel = _make_bundle(self.root, "x86_64", min_os="13.2", with_kosmickrisp=False)
+        out_app = self.root / "out" / "Nightjar.app"
+        commands: list[list[str]] = []
+
+        def fake_output(cmd: list[str]) -> str:
+            if cmd[:2] == ["lipo", "-archs"]:
+                target = Path(cmd[2])
+                if "Nightjar-x86_64.app" in target.parts:
+                    return "x86_64"
+                return "arm64"
+            raise AssertionError(f"unexpected cmd_output: {cmd}")
+
+        def fake_run(cmd: list[str]) -> None:
+            commands.append(cmd)
+            if cmd[:2] == ["lipo", "-create"]:
+                out_idx = cmd.index("-output") + 1
+                Path(cmd[out_idx]).write_bytes(MACHO_64_LE + b"universal")
+
+        summary = pkg_univ.merge_bundles(
+            arm,
+            intel,
+            out_app,
+            sign_identity="-",
+            run_cmd=fake_run,
+            cmd_output=fake_output,
+        )
+
+        self.assertEqual(summary["version"], "7.4.0")
+        self.assertEqual(
+            sorted(summary["universal_macho"]),
+            ["Contents/Frameworks/libSDL3.0.dylib", "Contents/MacOS/nightjar", "Contents/MacOS/nightjar-usb-helper"],
+        )
+        self.assertEqual(
+            sorted(summary["arm64_only_macho"]),
+            [
+                "Contents/Frameworks/libpyrowave-shared.dylib",
+                "Contents/Frameworks/libvulkan.1.dylib",
+                "Contents/Frameworks/libvulkan_kosmickrisp.dylib",
+            ],
+        )
+        self.assertFalse((out_app / "Contents/_CodeSignature").exists())
+        self.assertTrue((out_app / "Contents/Resources/vulkan/icd.d/kosmickrisp_icd.json").is_file())
+        merged_info = plistlib.loads((out_app / "Contents/Info.plist").read_bytes())
+        self.assertEqual(merged_info["LSMinimumSystemVersion"], "13.2")
+
+        # Verify nested dylibs are signed before the bundle and strict verification runs last.
+        sign_cmds = [c for c in commands if c[0] == "codesign" and "--force" in c]
+        self.assertTrue(any(c[-1].endswith("libSDL3.0.dylib") for c in sign_cmds))
+        self.assertTrue(any(c[-1].endswith("libvulkan_kosmickrisp.dylib") for c in sign_cmds))
+        # The USB helper is signed under its own name, the last thing before the bundle.
+        self.assertEqual(Path(sign_cmds[-2][-1]).parts[-3:], ("Contents", "MacOS", "nightjar-usb-helper"))
+        self.assertEqual(sign_cmds[-2][-3:-1], ["--identifier", "io.github.ramazankara.nightjar.usb-helper"])
+        self.assertTrue(sign_cmds[-1][-1].endswith("Nightjar.app"))
+        self.assertEqual(commands[-1][:4], ["codesign", "--verify", "--deep", "--strict"])
+
+    def test_merge_bundles_rejects_unexpected_arm64_or_intel_only_files_and_plist_mismatch(self):
+        arm = _make_bundle(self.root / "case1", "arm64")
+        intel = _make_bundle(self.root / "case1", "x86_64")
+        (arm / "Contents/Resources/stray.bin").write_bytes(b"oops")
+        with self.assertRaisesRegex(ValueError, "Unexpected arm64-only"):
+            pkg_univ.merge_bundles(arm, intel, self.root / "case1/Universal.app")
+
+        arm2 = _make_bundle(self.root / "case2", "arm64")
+        intel2 = _make_bundle(self.root / "case2", "x86_64")
+        (intel2 / "Contents/Resources/intel-only.txt").write_text("x", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Unexpected x86_64-only"):
+            pkg_univ.merge_bundles(arm2, intel2, self.root / "case2/Universal.app")
+
+        arm3 = _make_bundle(self.root / "case3", "arm64", version="7.4.0")
+        intel3 = _make_bundle(self.root / "case3", "x86_64", version="7.3.0")
+        with self.assertRaisesRegex(ValueError, "mismatched Info.plist keys"):
+            pkg_univ.merge_bundles(
+                arm3,
+                intel3,
+                self.root / "case3/Universal.app",
+                run_cmd=lambda cmd: (
+                    Path(cmd[cmd.index("-output") + 1]).write_bytes(MACHO_64_LE)
+                    if cmd[:2] == ["lipo", "-create"]
+                    else None
+                ),
+                cmd_output=lambda cmd: "x86_64" if "x86_64" in cmd[2] else "arm64",
+            )
+
+    def test_create_dmg_stages_app_applications_symlink_and_runs_hdiutil(self):
+        app = _make_bundle(self.root, "arm64")
+        renamed = self.root / "Nightjar.app"
+        app.rename(renamed)
+        dmg_out = self.root / "dist" / "Nightjar-7.4.0-macos-universal.dmg"
+        recorded: list[list[str]] = []
+        staged_snapshot: dict[str, object] = {}
+
+        symlinks: list[tuple[str, Path]] = []
+
+        def fake_symlink(target: str, link_path: Path) -> None:
+            symlinks.append((target, link_path))
+
+        def fake_run(cmd: list[str]) -> None:
+            recorded.append(cmd)
+            if cmd[0] == "ditto":
+                shutil.copytree(cmd[1], cmd[2])
+            elif cmd[:2] == ["hdiutil", "create"]:
+                src_dir = Path(cmd[cmd.index("-srcfolder") + 1])
+                staged_snapshot["has_app"] = (src_dir / "Nightjar.app").is_dir()
+                staged_snapshot["has_apps_symlink"] = any(
+                    target == "/Applications" and link == src_dir / "Applications"
+                    for target, link in symlinks
+                )
+                staged_snapshot["has_volicon"] = (src_dir / ".VolumeIcon.icns").is_file()
+                Path(cmd[-1]).write_bytes(b"fake-udzo-dmg")
+
+        result = pkg_univ.create_dmg(
+            renamed,
+            dmg_out,
+            run_cmd=fake_run,
+            symlink_fn=fake_symlink,
+            setfile_bin=None,
+        )
+        self.assertEqual(result, dmg_out)
+        self.assertTrue(dmg_out.is_file())
+        self.assertEqual(staged_snapshot, {"has_app": True, "has_apps_symlink": True, "has_volicon": True})
+        self.assertEqual(recorded[0][0], "ditto")
+        self.assertEqual(recorded[1][:2], ["hdiutil", "create"])
+        self.assertIn("UDZO", recorded[1])
+        self.assertEqual(recorded[2][:2], ["hdiutil", "verify"])
+
+    def test_verify_bundle_expected_slices_for_universal_and_single_arch(self):
+        self.assertEqual(
+            verify_mod.expected_slices("nightjar", "universal", executable=True),
+            {"arm64", "x86_64"},
+        )
+        self.assertEqual(
+            verify_mod.expected_slices("libSDL3.0.dylib", "universal", executable=False),
+            {"arm64", "x86_64"},
+        )
+        self.assertEqual(
+            verify_mod.expected_slices("libvulkan_kosmickrisp.dylib", "universal", executable=False),
+            {"arm64"},
+        )
+        self.assertEqual(
+            verify_mod.expected_slices("libvulkan.1.dylib", "universal", executable=False),
+            {"arm64"},
+        )
+        self.assertEqual(
+            verify_mod.expected_slices("libpyrowave-shared.dylib", "universal", executable=False),
+            {"arm64"},
+        )
+        self.assertEqual(
+            verify_mod.expected_slices("libSDL3.0.dylib", "x86_64", executable=False),
+            {"x86_64"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

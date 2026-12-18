@@ -23,6 +23,7 @@ fn rubylight() -> HostCapabilities {
             0x5530, 0x5531, 0x5532, 0x5534, 0x5535, 0x5536, 0x5537, 0x5538, 0x553D, 0x5540,
         ],
         client_roaming: false,
+        direct_input: false,
         cursor_shape_large: false,
         cursor_state: false,
     }
@@ -482,4 +483,110 @@ fn speaker_pcm_plays_only_when_asked_for_and_for_the_bound_owner() {
     assert_eq!(played.len(), 2);
     assert_eq!((played[0].controller, played[0].frames()), (1, 2));
     assert_eq!(played[1].sequence, played[0].sequence + 1);
+}
+
+#[test]
+fn capture_clock_0x5510_is_gated_on_capture_timing_and_mutually_exclusive_with_fec_summaries() {
+    use rubylight_protocol::capture_latency::{
+        CAPTURE_CLOCK_REPLY_MESSAGE_TYPE, CaptureClockReply, CaptureClockRequest,
+    };
+
+    let t0 = Instant::now();
+    // Unnegotiated: refused.
+    let mut off = session(SessionOptions::default());
+    off.start(t0);
+    assert_eq!(
+        off.send(ClientMessage::CaptureClockRequest(CaptureClockRequest {
+            client_us: 1000
+        })),
+        Err(SendError::Unsupported)
+    );
+
+    // Negotiated capture_timing + fec_summaries: refused because 0x5510 is shared with FecSummary.
+    let mut both = session(SessionOptions {
+        capture_timing: true,
+        fec_summaries: true,
+        ..SessionOptions::default()
+    });
+    both.start(t0);
+    assert_eq!(
+        both.send(ClientMessage::CaptureClockRequest(CaptureClockRequest {
+            client_us: 1000
+        })),
+        Err(SendError::Unsupported)
+    );
+
+    // Negotiated capture_timing without fec_summaries: sends 0x5510 and decodes 0x5511.
+    let mut on = session(SessionOptions {
+        capture_timing: true,
+        ..SessionOptions::default()
+    });
+    on.start(t0);
+    assert!(on
+        .send(ClientMessage::CaptureClockRequest(CaptureClockRequest {
+            client_us: 42_000
+        }))
+        .is_ok());
+    let expected = CaptureClockReply {
+        client_us: 42_000,
+        host_receive_us: 500_000,
+        host_send_us: 500_020,
+    };
+    let reply = expected.encode();
+    on.handle_datagram(t0, &from_host(1, CAPTURE_CLOCK_REPLY_MESSAGE_TYPE, &reply))
+        .unwrap();
+    assert_eq!(
+        on.take_events(),
+        [ControlEvent::CaptureClock {
+            reply: expected,
+            received: t0,
+        }]
+    );
+}
+
+#[test]
+fn out_of_order_ltr_frame_complete_queues_ack_without_regressing_last_good_frame() {
+    let mut s = session(SessionOptions {
+        reference_frame_invalidation: true,
+        ..Default::default()
+    });
+    let t0 = Instant::now();
+    s.start(t0);
+    s.poll(t0);
+    host_reads(&mut s);
+
+    s.frame_complete(10, false);
+    assert_eq!(s.last_good_frame(), 10);
+    s.frame_complete(11, false);
+    assert_eq!(s.last_good_frame(), 11);
+
+    // Delayed decode_loop LTR completion for frame 10 arrives after frame 11 was reassembled:
+    // must still queue 0x0350 Acknowledge(10) while keeping last_good_frame at 11.
+    s.frame_complete(10, true);
+    assert_eq!(s.last_good_frame(), 11);
+    s.poll(t0);
+    let sent = host_reads(&mut s);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].0, sent[0].2), (channel::URGENT, 0x0350));
+    assert_eq!(&sent[0].3[..4], &10u32.to_le_bytes());
+
+    // Wraparound across u32::MAX -> 0 advances cleanly and ignores older wrap frame acks.
+    let mut s_wrap = session(SessionOptions {
+        reference_frame_invalidation: true,
+        ..Default::default()
+    });
+    s_wrap.start(t0);
+    s_wrap.poll(t0);
+    host_reads(&mut s_wrap);
+    s_wrap.frame_complete(u32::MAX, false);
+    assert_eq!(s_wrap.last_good_frame(), u32::MAX);
+    s_wrap.frame_complete(0, false);
+    assert_eq!(s_wrap.last_good_frame(), 0);
+    s_wrap.frame_complete(u32::MAX, true);
+    assert_eq!(s_wrap.last_good_frame(), 0);
+    s_wrap.poll(t0);
+    let wrapped = host_reads(&mut s_wrap);
+    assert_eq!(wrapped.len(), 1);
+    assert_eq!((wrapped[0].0, wrapped[0].2), (channel::URGENT, 0x0350));
+    assert_eq!(&wrapped[0].3[..4], &u32::MAX.to_le_bytes());
 }

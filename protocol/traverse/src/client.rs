@@ -3,7 +3,7 @@
 
 use crate::{
     crypto::Key,
-    node::{any_ipv4, unix_now, Node, LOOKUP_DEADLINE, STUN_WAIT},
+    node::{any_dual_stack, unix_now, Node, LOOKUP_DEADLINE, STUN_WAIT},
     punch,
     record::{self, Keys, Nat, Ports, Record, Role},
     stun,
@@ -124,7 +124,8 @@ struct Path {
 /// This device's record on its way into the DHT, and how long punching may go on.
 struct Publication {
     stored: mpsc::Receiver<usize>,
-    /// How many DHT nodes took the record, once the put returned.
+    /// How many DHT nodes took the record's copies (bucketed and legacy), once the puts
+    /// returned; zero only when neither copy was stored anywhere.
     confirmed: Option<usize>,
     /// The record's time, also its DHT sequence number.
     time: u64,
@@ -149,26 +150,31 @@ impl Publication {
     }
 }
 
-/// Looks the PC's record up on a thread of its own, in this window and the previous one. The
-/// answer is None when there is none, or when the thread could not start.
+/// Looks the PC's record up on a thread of its own, concurrently across bucketed and legacy keys
+/// in this window and the previous one. Cancels remaining lookups once a current-window record
+/// answers. The answer is None when there is none, or when the thread could not start.
 fn look_up(node: &Node, keys: &Keys) -> mpsc::Receiver<Option<Record>> {
     let (sender, receiver) = mpsc::channel();
     let (node, keys) = (node.clone(), keys.clone());
     let _ = thread::Builder::new()
         .name("internet play lookup".into())
         .spawn(move || {
-            let window = record::window(unix_now());
-            let mut found = None;
-            for window in [window, window.saturating_sub(1)] {
-                if node.is_stopped() {
-                    break;
-                }
-                let (item, _) = node.get(&keys.public(Role::Host), &keys.salt(Role::Host, window));
-                found = item.and_then(|item| Record::from_item(&keys, Role::Host, window, &item));
-                if found.is_some() {
-                    break;
-                }
-            }
+            let queries = keys.lookup_queries(Role::Host, unix_now(), false);
+            let targets: Vec<(&[u8; 32], &[u8])> = queries
+                .iter()
+                .map(|(_, public, salt)| (public, salt.as_slice()))
+                .collect();
+            let current_window = queries[0].0;
+            let found = node
+                .get_concurrent(
+                    &targets,
+                    None,
+                    |index, item| Record::from_item(&keys, Role::Host, queries[index].0, &item),
+                    |index, _| queries[index].0 == current_window,
+                )
+                .into_iter()
+                .flatten()
+                .next();
             let _ = sender.send(found);
         });
     receiver
@@ -276,7 +282,7 @@ impl ClientTunnel {
     }
 
     fn connect(&self, config: ClientConfig) -> Result<(), String> {
-        let node = Node::bind(any_ipv4(), config.bootstrap.clone())
+        let node = Node::bind(any_dual_stack(), config.bootstrap.clone())
             .map_err(|error| format!("no UDP socket for the internet path: {error}"))?;
         *self.shared.node.lock().unwrap() = Some(node.clone());
         let keys = Keys::new(config.secret);
@@ -559,8 +565,15 @@ impl ClientTunnel {
         let _ = thread::Builder::new()
             .name("internet play publish".into())
             .spawn(move || {
-                let item = record.item(&keys, record::window(record.time), crate::crypto::random());
-                let _ = sender.send(node.put(&item));
+                let [bucketed, legacy] =
+                    record.items(&keys, record::window(record.time), crate::crypto::random());
+                // Dual-publish compat: a host that has not upgraded looks up only the legacy
+                // static name, so the same record goes out under it concurrently too. Neither put
+                // stands in the other's way; the count sent back totals both, so it is zero only
+                // when neither copy was stored anywhere.
+                let (bucketed_stored, legacy_stored) = node.put_both(&bucketed, &legacy);
+                let stored = bucketed_stored + legacy_stored;
+                let _ = sender.send(stored);
             });
         Publication {
             stored,

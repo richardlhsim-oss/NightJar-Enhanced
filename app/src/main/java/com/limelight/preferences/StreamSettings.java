@@ -22,6 +22,7 @@ import androidx.appcompat.widget.SearchView;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.backup.ClientBackupManager;
 import com.limelight.binding.video.GpuDriverStore;
 import com.limelight.ui.NightjarActivity;
 import com.limelight.ui.ShellBar;
@@ -71,6 +72,10 @@ public class StreamSettings extends NightjarActivity {
     static final String HOST_DISPLAY_KEY = "host_display_location";
     /** A saved PC's PyroWave frame pace, opened from Debug › Diagnostics. */
     static final String PACE_CALIBRATION_KEY = "pace_calibration";
+    /** Opens the interactive 3-step HDR display calibration screen. */
+    static final String HDR_CALIBRATION_KEY = "hdr_calibration";
+    /** Opens the per-display client-side 3D color LUT manager. */
+    static final String COLOR_LUT_KEY = "color_lut";
     /** The Automatic bitrate switch: stores nothing itself, it shows and sets whether the bitrate is the user's. */
     static final String AUTOMATIC_BITRATE_KEY = "automatic_bitrate";
     // Top-level screen keys (preferences_root.xml) and the preference categories each one shows. The last one
@@ -147,6 +152,8 @@ public class StreamSettings extends NightjarActivity {
     /** A saved PC advertises NVIDIA RTX HDR or RTX Video enhancement. */
     boolean anyRtxHdrPc;
     boolean anyRtxVideoPc;
+    /** A saved PC advertises per-game emulated controller overrides (GamepadOverrideVersion). */
+    boolean anyGamepadOverridePc;
     MaterialToolbar toolbar;
     String searchQuery = "";
     SearchView searchView;
@@ -497,6 +504,14 @@ public class StreamSettings extends NightjarActivity {
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        if (!isChangingConfigurations()) {
+            ClientBackupManager.scheduleAutoSyncIfEnabled(this);
+        }
+    }
+
+    @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (recreatingForForm()) return;
@@ -527,8 +542,24 @@ public class StreamSettings extends NightjarActivity {
         nav.navigateBack();
     }
 
+    private com.limelight.ui.ControllerStudioCardView visibleStudio() {
+        android.app.Fragment page = getFragmentManager().findFragmentById(R.id.stream_settings);
+        return page instanceof StreamSettingsFragment ? ((StreamSettingsFragment) page).visibleStudio() : null;
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        if (event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
+            com.limelight.ui.ControllerStudioCardView card = visibleStudio();
+            if (card != null) card.observe(event);
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        com.limelight.ui.ControllerStudioCardView card = visibleStudio();
+        if (card != null) card.observe(event);
         if (nav.handlePaneKeyBeforeSuper(event)) return true;
         if (super.dispatchKeyEvent(event)) return true;
         return nav.handlePaneKeyAfterSuper(event);

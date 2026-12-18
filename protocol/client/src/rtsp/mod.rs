@@ -188,6 +188,8 @@ pub struct RtspOutcome {
     pub host_control_messages: Vec<u16>,
     /// The host takes client roaming probes (`a=x-rl-roaming`).
     pub host_roaming: bool,
+    /// The host takes direct-UDP continuous input (`a=x-rl-direct-input`).
+    pub host_direct_input: bool,
     /// The stream takes pen barrel roll (`a=x-ss-general.penBarrelRoll:1`); send it only
     /// with `Feature::PenBarrelRoll` too.
     pub host_pen_barrel_roll: bool,
@@ -204,6 +206,9 @@ pub struct RtspOutcome {
     /// The AC3 or E-AC3 frames of `audio_codec` come unchunked, one whole frame per datagram,
     /// as hosts of the `x-ss-audio` dialect send them; false for Rubylight's chunked frames.
     pub audio_unchunked: bool,
+    /// Host-confirmed Dolby quality (`x-nv-audio.surround.AudioQuality` header on ANNOUNCE reply,
+    /// Vibeshine PR #430): `Some(true)` = HQ, `Some(false)` = standard, `None` when omitted.
+    pub audio_quality_confirmed: Option<bool>,
     pub pyrowave_records_enabled: bool,
     pub audio_port: u16,
     pub video_port: u16,
@@ -228,6 +233,22 @@ pub struct RtspOutcome {
     /// ANNOUNCE carried `x-ml-video.fecPercentage`, and the control stream sends 0x5510
     /// summaries. Never with PyroWave, nor for a host that takes Rubylight's 0x5539 reports.
     pub fec_summaries: bool,
+    /// Negotiated capture-timing extension (`x-ss-video.captureTiming:1` offered and
+    /// `x-ml-video.captureTiming:1` sent): video frame headers include an 8-byte LE
+    /// capture-start timestamp (us).
+    pub capture_timing: bool,
+    /// Negotiated GF(2^16) Leopard-RS video FEC (`x-rl-video[0].fecGf16:1`).
+    pub fec_gf16: bool,
+    /// Negotiated Wi-Fi radio keep-awake interval in ms (`x-rl-video[0].wifiKeepAwake`), 0 when off.
+    pub wifi_keepawake_ms: u16,
+    /// Negotiated Hi-Res PCM format (`x-rl-audio.pcmFormat`), or `None` for legacy 48 kHz s16le.
+    pub audio_pcm_format: Option<rubylight_protocol::audio_ext::PcmFormat>,
+    /// Negotiated loss-gated repeated-packet audio redundancy (`x-rl-audio.redundancy:1`).
+    pub audio_redundancy: bool,
+    /// Negotiated session cipher bit (`x-rl-cipher.choice`: 0/1 = AES-128-GCM, 2 = ChaCha20-Poly1305).
+    pub cipher_choice: u8,
+    /// Negotiated authenticated AEAD encryption for audio and microphone packets (`x-rl-audio.aead:1`).
+    pub audio_aead: bool,
 }
 
 impl RtspOutcome {

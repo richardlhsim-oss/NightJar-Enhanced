@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hdr_calibration_title">Калибровка HDR-дисплея</string>
+    <string name="hdr_calibration_summary">Измерить уровень чёрного, пиковую яркость и яркость всего экрана для Rubylight HDR</string>
+    <string name="hdr_calibration_not_calibrated">Не откалибровано</string>
+    <string name="hdr_calibration_step_badge">Шаг %1$d из 3</string>
+    <string name="hdr_calibration_step_min_title">Минимальная яркость (уровень чёрного)</string>
+    <string name="hdr_calibration_step_min_hint">Уменьшайте, пока внутренний квадрат едва не растворится в чёрной области.</string>
+    <string name="hdr_calibration_step_peak_title">Пиковая яркость (окно 10%)</string>
+    <string name="hdr_calibration_step_peak_hint">Повышайте, пока внутренний квадрат едва не растворится в яркой области.</string>
+    <string name="hdr_calibration_step_fall_title">Длительная яркость всего экрана</string>
+    <string name="hdr_calibration_step_fall_hint">Повышайте, пока внутренний квадрат едва не растворится в белом поле во весь экран.</string>
+    <string name="hdr_calibration_sdr_preview">Режим SDR-предпросмотра — включите HDR на этом дисплее для точной калибровки.</string>
+    <string name="hdr_calibration_nits_fine">%1$.3f нит</string>
+    <string name="hdr_calibration_nits_int">%1$d нит</string>
+    <string name="hdr_calibration_pq_code">PQ %1$d / 1023</string>
+    <string name="hdr_calibration_previous">Назад</string>
+    <string name="hdr_calibration_cancel">Отмена</string>
+    <string name="hdr_calibration_next">Далее</string>
+    <string name="hdr_calibration_save">Сохранить калибровку</string>
+    <string name="hdr_calibration_reset_step">Сбросить шаг</string>
+    <string name="hdr_calibration_clear_saved">Удалить сохранённую</string>
+    <string name="hdr_calibration_controls_hint">Влево/Вправо: точно · Удержание, L1/R1 или −−/++: грубо · OK/A: далее · Назад/B: назад</string>
+    <string name="hdr_calibration_saved_toast">Калибровка HDR сохранена: %1$s</string>
+    <string name="hdr_calibration_cleared_toast">Сохранённая калибровка HDR удалена</string>
+    <string name="hdr_calibration_coarse_down_cd">Сильно уменьшить</string>
+    <string name="hdr_calibration_fine_down_cd">Уменьшить</string>
+    <string name="hdr_calibration_fine_up_cd">Увеличить</string>
+    <string name="hdr_calibration_coarse_up_cd">Сильно увеличить</string>
+    <string name="hdr_calibration_enter_values">Ввести значения</string>
+    <string name="hdr_calibration_enter_values_title">Ввести значения яркости</string>
+    <string name="hdr_calibration_enter_min_label">Уровень чёрного (0,000–0,500 нит)</string>
+    <string name="hdr_calibration_enter_peak_label">Пиковая яркость (200–4000 нит)</string>
+    <string name="hdr_calibration_enter_fall_label">Постоянная яркость всего экрана (100–2000 нит)</string>
+    <string name="hdr_calibration_enter_apply">Применить</string>
+    <string name="hdr_calibration_enter_invalid">Введите корректные значения яркости в нитах.</string>
+</resources>

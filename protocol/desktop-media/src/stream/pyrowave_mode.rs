@@ -82,12 +82,37 @@ pub fn macos_major() -> u32 {
     text.split('.').next().and_then(|major| major.parse().ok()).unwrap_or(0)
 }
 
+/// Whether the effective CPU is Apple silicon: under Rosetta (`sysctl.proc_translated == 1`)
+/// the compiled arch says x86_64 while the machine is arm64 (`hw.machine`), so the translated
+/// case takes the machine arch; a native x86_64 binary keeps its arch (`translated == false`).
+/// Only called from the macOS-gated `this_mac_arm64`; kept for tests on other platforms.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn effective_arm64(translated: bool, machine_arm64: bool, compiled_arm64: bool) -> bool {
+    if translated { machine_arm64 } else { compiled_arm64 }
+}
+
+/// This process's effective arm64-ness (see [`effective_arm64`]): Rosetta's translation flag
+/// from `sysctl.proc_translated`, the machine arch from `hw.machine`.
+#[cfg(target_os = "macos")]
+pub fn this_mac_arm64() -> bool {
+    let mut translated = 0i32;
+    let mut size = std::mem::size_of_val(&translated);
+    // SAFETY: sysctlbyname writes one i32 into `translated` and its length into `size`.
+    let t = unsafe { libc::sysctlbyname(c"sysctl.proc_translated".as_ptr(), (&mut translated as *mut i32).cast(), &mut size, std::ptr::null_mut(), 0) };
+    let mut machine = [0u8; 32];
+    let mut msize = machine.len();
+    // SAFETY: sysctlbyname writes at most `msize` bytes into `machine` and the length into `msize`.
+    let m = unsafe { libc::sysctlbyname(c"hw.machine".as_ptr(), machine.as_mut_ptr().cast(), &mut msize, std::ptr::null_mut(), 0) };
+    let machine_arm64 = m == 0 && std::str::from_utf8(&machine[..msize.min(machine.len())]).unwrap_or("").trim_end_matches('\0').contains("arm64");
+    effective_arm64(t == 0 && translated == 1, machine_arm64, cfg!(target_arch = "aarch64"))
+}
+
 /// `mac_choice` for this Mac and `setting`, the probe being `gpu_probe` on the renderer's `device`:
 /// a plane shader that does not build is then the processor's reason, shown as the stream's start
 /// notice, where a probe without the device found out only once the stream asked for a picture.
 #[cfg(target_os = "macos")]
 pub fn this_mac(setting: PyroWaveDecoder, ten_bit: bool, device: *mut std::ffi::c_void) -> MacChoice {
-    mac_choice(setting, cfg!(target_arch = "aarch64"), macos_major(), || gpu_probe(device, ten_bit))
+    mac_choice(setting, this_mac_arm64(), macos_major(), || gpu_probe(device, ten_bit))
 }
 
 /// `nightjar --check-pyrowave <report file>`: what a package check needs to know without a window
@@ -99,7 +124,7 @@ pub fn package_check(report: &std::path::Path) -> i32 {
     let dir = super::pyrowave_sdk::dll_path().and_then(|dll| dll.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
     #[cfg(target_os = "macos")]
     {
-        let arm64 = cfg!(target_arch = "aarch64");
+        let arm64 = this_mac_arm64();
         let major = macos_major();
         eprintln!("nightjar: macOS {major}, {}", if arm64 { "Apple silicon" } else { "Intel" });
     }
@@ -117,10 +142,12 @@ fn package_check_at(dir: &std::path::Path, report: &std::path::Path) -> i32 {
             #[cfg(target_os = "linux")]
             let result = super::pyrowave_sdk::probe(false);
             #[cfg(target_os = "macos")]
-            let result = match mac_choice(PyroWaveDecoder::Gpu, cfg!(target_arch = "aarch64"), macos_major(), || super::pyrowave_sdk::probe(false)) {
+            let result = match mac_choice(PyroWaveDecoder::Gpu, this_mac_arm64(), macos_major(), || super::pyrowave_sdk::probe(false)) {
                 MacChoice::Gpu => Ok(()),
                 MacChoice::Cpu(reason) => Err(format!("the processor decodes: {}", reason.unwrap_or_default())),
             };
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            let result: Result<(), String> = Err("PyroWave GPU SDK is unavailable on iOS".into());
             result
         }
         Err(_) => Err("skipped: the library did not load".to_owned()),
@@ -188,6 +215,12 @@ pub fn gpu_probe(device: *mut std::ffi::c_void, ten_bit: bool) -> Result<(), Str
     unsafe { super::planes_gpu::PlanesPass::compiles(device.cast(), ten_bit) }
 }
 
+/// On iOS, PyroWave runs on the Rust CPU decoder + Metal GPU wavelet pass (no Vulkan SDK).
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+pub fn gpu_probe(_device: *mut std::ffi::c_void, _ten_bit: bool) -> Result<(), String> {
+    Err("PyroWave GPU decoding is unavailable on iOS; CPU decode with Metal GPU wavelets is used.".into())
+}
+
 type ProbeEntry = ((bool, bool), Option<Result<(), String>>);
 
 /// The settings probes' results by `(ten_bit, deferred_gpu)`, None while one runs, and the
@@ -246,6 +279,14 @@ pub fn settings_probe_reset() {
     reset_in(settings_probe_state());
 }
 
+/// Bounded variant of [`settings_probe_reset`] for app shutdown: waits until `deadline` for any
+/// running PyroWave settings probe to finish borrowing the renderer's GPU device. Returns `true`
+/// once every running probe has been joined (and clears cached results), or `false` if a probe is
+/// still running past `deadline`, re-parking its handle so shutdown preserves the renderer/device.
+pub fn settings_probe_finish_until(deadline: std::time::Instant) -> bool {
+    finish_until_in(settings_probe_state(), deadline)
+}
+
 fn probe_in(
     state: &'static ProbeState,
     device: *mut std::ffi::c_void,
@@ -259,14 +300,15 @@ fn probe_in(
     // SAFETY: D3D11 devices are free-threaded and `hold` (`DeviceRef`) keeps the COM reference
     // alive for the probe thread's entire run.
     unsafe impl Send for Raw {}
+    // Linux (Vulkan) and macOS/iOS (Metal) share SDL_GPUDevice for the off-thread shader probe.
     #[cfg(unix)]
     // SAFETY: The pointer is the renderer's SDL_GPUDevice, which outlives the probe thread (a new
     // renderer joins it first, `settings_probe_reset`), and the probe thread only borrows it to
     // create (and release) a shader module through `SDL_CreateGPUShader`. That relies on SDL's rule
     // that GPU device-level calls other than the ones on a command buffer may be made from any
-    // thread, and on the Vulkan backend guarding its own bookkeeping for them (shader creation
-    // touches no state the render thread's command buffers use). Nothing else of the device is
-    // used from the probe thread.
+    // thread: Vulkan guards its own device bookkeeping, and Metal's `MTLDevice` shader/library
+    // creation is thread-safe (shader creation touches no state the render thread's command
+    // buffers use). Nothing else of the device is used from the probe thread.
     unsafe impl Send for Raw {}
     let mut probes = state.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, done)) = probes.results.iter().find(|(k, _)| *k == key) {
@@ -307,6 +349,34 @@ fn reset_in(state: &'static ProbeState) {
     state.lock().unwrap_or_else(|e| e.into_inner()).results.clear();
 }
 
+fn finish_until_in(state: &'static ProbeState, deadline: std::time::Instant) -> bool {
+    // Wait unlocked: a probe that ends takes the lock to leave its result.
+    let running = std::mem::take(&mut state.lock().unwrap_or_else(|e| e.into_inner()).running);
+    let mut still_running = Vec::new();
+    for thread in running {
+        while !thread.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if thread.is_finished() {
+            if thread.join().is_err() {
+                eprintln!("nightjar: the PyroWave settings probe panicked");
+            }
+        } else {
+            still_running.push(thread);
+        }
+    }
+    let mut probes = state.lock().unwrap_or_else(|e| e.into_inner());
+    let all_stopped = still_running.is_empty() && probes.running.is_empty();
+    probes.running.extend(still_running);
+    if all_stopped {
+        probes.results.clear();
+    }
+    all_stopped
+}
+
 /// Whether `settings_probe` has been asked for `ten_bit` yet (tests: settings views that do not
 /// need the probe must not start it).
 #[cfg(test)]
@@ -345,6 +415,29 @@ mod tests {
         }
         assert_eq!(probe_in(&STATE, gpu, crate::media::DeviceRef::default(), (false, false), slow), Some(Ok(())), "kept until the renderer changes");
         reset_in(&STATE);
+    }
+
+    #[test]
+    fn finish_until_preserves_running_probe_past_deadline_and_joins_when_done() {
+        static STATE: ProbeState = std::sync::Mutex::new(Probes { results: Vec::new(), running: Vec::new() });
+        static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn gated(_device: *mut std::ffi::c_void, _: bool) -> Result<(), String> {
+            while !RELEASE.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(())
+        }
+        assert_eq!(
+            probe_in(&STATE, std::ptr::null_mut(), crate::media::DeviceRef::default(), (false, false), gated),
+            None
+        );
+        // Immediate deadline expires while the probe is still running and keeps the handle parked.
+        assert!(!finish_until_in(&STATE, std::time::Instant::now()));
+        assert_eq!(STATE.lock().unwrap().running.len(), 1);
+        RELEASE.store(true, std::sync::atomic::Ordering::Release);
+        assert!(finish_until_in(&STATE, std::time::Instant::now() + std::time::Duration::from_secs(2)));
+        assert!(STATE.lock().unwrap().running.is_empty());
+        assert!(STATE.lock().unwrap().results.is_empty());
     }
 
     #[test]
@@ -502,6 +595,14 @@ mod tests {
         assert!(old.contains("macOS 26") && old.contains("macOS 15"), "{old}");
         assert_eq!(mac_choice(Gpu, true, 26, || Err("the bundled Vulkan driver finds no GPU it supports".into())),
             MacChoice::Cpu(Some("the bundled Vulkan driver finds no GPU it supports".into())), "the probe's reason is kept");
+    }
+
+    #[test]
+    fn rosetta_takes_the_machines_arch_and_native_keeps_the_compiled_one() {
+        assert!(effective_arm64(true, true, false), "x86_64 binary translated on Apple silicon is arm64");
+        assert!(!effective_arm64(true, false, true), "translated on an Intel machine stays non-arm64");
+        assert!(!effective_arm64(false, true, false), "native x86_64 keeps x86_64 even on an arm64 machine");
+        assert!(effective_arm64(false, false, true), "native arm64 keeps arm64");
     }
 
     #[test]

@@ -3,6 +3,41 @@
 use super::*;
 
 #[test]
+fn update_banner_shows_the_available_and_installed_versions() {
+    use crate::update_banner::{show, UpdateBannerState};
+
+    crate::theme::own_palette();
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let state = UpdateBannerState {
+        version: "99.88.77".into(),
+        url: String::new(),
+        progress: None,
+        failure_text: None,
+        can_install: true,
+        held: false,
+    };
+    let mut placed = Vec::new();
+    // Let the corner area measure itself before checking its final position.
+    for frame in 0..4 {
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720.0, 480.0))),
+            time: Some(frame as f64 * 0.1),
+            ..Default::default()
+        }, |ui| { show(ui.ctx(), &state); });
+        output.textures_delta.clear();
+        placed.clear();
+        for clipped in &output.shapes {
+            collect_placed(&clipped.shape, clipped.clip_rect, &mut placed);
+        }
+    }
+    for version in [state.version.as_str(), crate::VERSION] {
+        assert!(placed.iter().any(|(text, rect, clip)| text.contains(version) && clip.contains_rect(*rect)),
+            "missing or clipped version {version} in {placed:?}");
+    }
+}
+
+#[test]
 fn input_only_through_a_small_stream_needs_the_setting_and_leaves_a_running_game_alone() {
     use nightjar_policy::http::{App, AppControl};
     use nightjar_policy::launch::InputOnlyBlocker;
@@ -66,6 +101,7 @@ fn every_option_is_reachable_with_the_keyboard() {
         // Sleep PC listed for a device the PC does not allow cannot take focus.
         let reachable = options.iter().filter(|o| match o {
             HostOption::Sleep => host.sleep_option() == Some(Ok(())),
+            HostOption::HibernatePc => host.pc_power_option(PcPower::Hibernate) == Some(Ok(())),
             HostOption::RestartPc => host.pc_power_option(PcPower::Restart) == Some(Ok(())),
             HostOption::ShutDownPc => host.pc_power_option(PcPower::ShutDown) == Some(Ok(())),
             HostOption::PairAnother => host.pair_another_option() == Some(Ok(())),
@@ -88,6 +124,10 @@ fn every_option_is_reachable_with_the_keyboard() {
                 HostOption::Wake => said(|c| matches!(c, Command::Wake(_))),
                 HostOption::Sleep => {
                     said(|c| matches!(c, Command::SleepOffer { .. })) && matches!(f.l.dialog, Dialog::ConfirmSleep { offer: None, .. })
+                }
+                HostOption::HibernatePc => {
+                    said(|c| matches!(c, Command::PcPowerOffer { action: PcPower::Hibernate, .. }))
+                        && matches!(f.l.dialog, Dialog::ConfirmPcPower { action: PcPower::Hibernate, offer: None, .. })
                 }
                 HostOption::RestartPc => {
                     said(|c| matches!(c, Command::PcPowerOffer { action: PcPower::Restart, .. }))

@@ -178,6 +178,11 @@ pub struct StreamConfig {
     /// The `audio_ext::CODEC_*` bits besides Opus (PCM, AC3, E-AC3) the audio output can play
     /// for `audio`'s channels, when the user turned passthrough on; 0 streams Opus.
     pub audio_passthrough: u8,
+    /// Optional explicit Dolby AC-3 / E-AC-3 quality override (`Some(true)` = HQ, `Some(false)` =
+    /// standard) sent in `x-nv-audio.surround.AudioQuality` when Dolby is negotiated (Vibeshine
+    /// PR #430). `None` selects HQ when `bitrate_kbps >= HIGH_AUDIO_BITRATE_THRESHOLD` and the
+    /// audio decoder is not flagged slow.
+    pub dolby_audio_quality: Option<bool>,
     /// Ask for PCM controller haptics (Nightjar's USB DualSense setting).
     pub haptics_pcm: bool,
     /// Ask for Nonary's controller speaker PCM (0x5602) where `control::ps_speaker::offer`
@@ -200,6 +205,20 @@ pub struct StreamConfig {
     /// The video FEC to ask a Foundation Sunshine host for in the ANNOUNCE
     /// ([`SdpParams::video_fec_percentage`]); Rubylight hosts take it at launch instead.
     pub video_fec: FecChoice,
+    /// Opt into GF(2^16) Leopard-RS video FEC when the host offers it (and PyroWave record
+    /// framing is not active).
+    pub fec_gf16: bool,
+    /// Requested Hi-Res PCM format (`x-rl-audio.pcmFormat`) when PCM passthrough is selected;
+    /// `None` keeps legacy 48 kHz s16le.
+    pub audio_pcm_format: Option<rubylight_protocol::audio_ext::PcmFormat>,
+    /// Accept loss-gated repeated audio packets (`x-rl-audio.redundancy:1`) when the host offers it.
+    pub audio_redundancy: bool,
+    /// Preference for ChaCha20-Poly1305 (`None` = auto based on target HW AES support).
+    pub prefer_chacha20: Option<bool>,
+    /// Opt into authenticated AEAD encryption for audio and microphone packets when offered.
+    pub audio_aead: bool,
+    /// Opt into host Wi-Fi radio keep-awake gap-fill datagrams when offered on wireless links.
+    pub wifi_keepawake: bool,
 }
 
 impl Default for StreamConfig {
@@ -229,6 +248,7 @@ impl Default for StreamConfig {
             video_capabilities: 0,
             audio_capabilities: 0,
             audio_passthrough: 0,
+            dolby_audio_quality: None,
             haptics_pcm: false,
             ps_speaker_pcm: false,
             microphone: false,
@@ -237,6 +257,12 @@ impl Default for StreamConfig {
             hdr_format: 0,
             dolby_vision_full_range: false,
             video_fec: FecChoice::Host,
+            fec_gf16: false,
+            audio_pcm_format: None,
+            audio_redundancy: true,
+            prefer_chacha20: None,
+            audio_aead: true,
+            wifi_keepawake: false,
         }
     }
 }
@@ -295,10 +321,20 @@ pub struct SdpParams<'a> {
     /// for, including the 32-byte encryption header. 0 sends stock packets, whatever
     /// [`StreamConfig::packet_size`] says.
     pub max_video_packet: u16,
+    /// Opt into negotiated capture-start timestamps (`x-ml-video.captureTiming:1`).
+    pub capture_timing: bool,
     /// The DESCRIBE answer's `a=x-rl-control` ids, which decide speaker PCM with the next.
     pub host_control_messages: &'a [u16],
     /// The DESCRIBE answer's `x-ss-general.featureFlags`.
     pub host_feature_flags: u32,
+    /// The DESCRIBE answer offered `a=x-rl-video.fecGf16:1`.
+    pub fec_gf16_offered: bool,
+    /// The DESCRIBE answer offered `a=x-rl-video.wifiKeepAwake:1`.
+    pub wifi_keepawake_offered: bool,
+    /// The DESCRIBE answer offered `a=x-rl-audio.pcmFormats:<hz>,<bits>` (and redundancy).
+    pub hires_pcm_offered: Option<rubylight_protocol::audio_ext::PcmFormat>,
+    /// The DESCRIBE answer offered `a=x-rl-cipher:<mask>`.
+    pub cipher_mask_offered: u8,
 }
 
 /// `asked` when it is exactly one bit of `offered`.
@@ -377,6 +413,18 @@ pub struct Sdp {
     pub ps_speaker_pcm: bool,
     /// The description selected single-PKCS#7 microphone framing (`x-rl-mic.framing:1`).
     pub mic_single_pkcs7: bool,
+    /// The description selected GF(2^16) Leopard-RS video FEC (`x-rl-video[0].fecGf16:1`).
+    pub fec_gf16: bool,
+    /// The description requested Wi-Fi radio keep-awake (`x-rl-video[0].wifiKeepAwake`), in ms.
+    pub wifi_keepawake_ms: u16,
+    /// The description selected Hi-Res PCM (`x-rl-audio.pcmFormat`).
+    pub audio_pcm_format: Option<rubylight_protocol::audio_ext::PcmFormat>,
+    /// The description opted into loss-gated audio redundancy (`x-rl-audio.redundancy:1`).
+    pub audio_redundancy: bool,
+    /// The description selected a session cipher (`x-rl-cipher.choice`: 0/1 AES-GCM, 2 ChaCha20).
+    pub cipher_choice: u8,
+    /// The description opted into AEAD audio and microphone encryption (`x-rl-audio.aead:1`).
+    pub audio_aead: bool,
 }
 
 /// The URL form of an address: IPv6 in brackets.
@@ -393,6 +441,22 @@ impl Attributes {
     fn add(&mut self, name: &str, value: impl std::fmt::Display) {
         self.0.push_str(&format!("a={name}:{value} \r\n"));
     }
+}
+
+/// Whether a PyroWave stream's per-frame byte budget approaches Moonlight's GF(2^8) 4-block
+/// record-framing ceiling (3000 shards per frame with critical FEC). High-refresh streams
+/// (e.g. 4K at 120-240 Hz up to ~3.5-7 Gbps) fit comfortably in GF(2^8) record framing, keeping
+/// critical-only FEC, early chunk streaming, and partial-frame recovery; lower-FPS or higher-rate
+/// frames that exceed 90% of the GF(2^8) ceiling switch automatically to GF(2^16).
+pub(crate) fn pyrowave_needs_gf16(bitrate_kbps: i32, fps: i32, packet_size: i32) -> bool {
+    if bitrate_kbps <= 0 {
+        return false;
+    }
+    let fps = u64::from(fps.max(1) as u32);
+    let payload_per_packet = u64::from((packet_size.max(17) - 16) as u32);
+    let gf8_safe_frame_bytes = payload_per_packet * 3000 * 90 / 100;
+    let frame_bytes = u64::from(bitrate_kbps as u32) * 125 / fps;
+    frame_bytes > gf8_safe_frame_bytes
 }
 
 pub fn generate(p: &SdpParams<'_>) -> Sdp {
@@ -472,6 +536,9 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     if let Some(percentage) = p.video_fec_percentage {
         a.add(fec_report::FEC_PERCENTAGE_ATTRIBUTE, percentage);
         a.add(fec_report::FEC_SUMMARY_VERSION_ATTRIBUTE, "1");
+    }
+    if sunshine && p.capture_timing {
+        a.add(rubylight_protocol::capture_latency::ANNOUNCE_ATTRIBUTE, "1");
     }
     a.add("x-nv-video[0].rateControlMode", "4");
     a.add("x-nv-video[0].timeoutLengthMs", "7000");
@@ -591,11 +658,81 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     if dolby_vision_full_range {
         a.add(rubylight_protocol::hdr::FULL_RANGE_ANNOUNCE_ATTRIBUTE, 1);
     }
-    if let Some(codec) = one_offered_bit(p.audio_codec, p.audio_codecs_offered) {
+    let rl_audio_codec = one_offered_bit(p.audio_codec, p.audio_codecs_offered);
+    if let Some(codec) = rl_audio_codec {
         a.add(rubylight_protocol::audio_ext::CODEC_ANNOUNCE_ATTRIBUTE, codec);
     }
     if let Some(token) = p.audio_codec_accept {
         a.add(crate::rtsp::dolby_ss::ACCEPT_ATTRIBUTE, token);
+    }
+    let dolby_selected = rl_audio_codec.is_some_and(|bit| {
+        bit & (rubylight_protocol::audio_ext::CODEC_AC3 | rubylight_protocol::audio_ext::CODEC_EAC3)
+            != 0
+    }) || p.audio_codec_accept.is_some();
+    // 7.4 parity extensions: strictly capability-gated on DESCRIBE offers so stock/older hosts
+    // never see them.
+    let wants_gf16 = c.fec_gf16
+        || (format & VIDEO_FORMAT_MASK_PYROWAVE != 0
+            && pyrowave_needs_gf16(c.bitrate_kbps, c.fps, packet_size));
+    let fec_gf16 = p.fec_gf16_offered && wants_gf16;
+    if fec_gf16 {
+        a.add(rubylight_protocol::fec_gf16::ANNOUNCE_ATTRIBUTE, 1);
+    }
+    let wifi_keepawake_ms = if sunshine && p.wifi_keepawake_offered && c.wifi_keepawake {
+        let interval = rubylight_protocol::wifi_keepawake::DEFAULT_INTERVAL_MS;
+        a.add(rubylight_protocol::wifi_keepawake::ANNOUNCE_ATTRIBUTE, interval);
+        interval
+    } else {
+        0
+    };
+    let audio_pcm_format = c
+        .audio_pcm_format
+        .filter(|fmt| {
+            p.audio_codec == rubylight_protocol::audio_ext::CODEC_PCM
+                && p.hires_pcm_offered
+                    .is_some_and(|max| max.covers(fmt) && fmt.fits(channels as u8))
+        });
+    if let Some(fmt) = audio_pcm_format {
+        a.add(
+            rubylight_protocol::audio_ext::PCM_FORMAT_ANNOUNCE_ATTRIBUTE,
+            fmt.to_attr(),
+        );
+    }
+    let audio_redundancy = p.hires_pcm_offered.is_some() && c.audio_redundancy;
+    if audio_redundancy {
+        a.add(rubylight_protocol::audio_ext::REDUNDANCY_ANNOUNCE_ATTRIBUTE, 1);
+    }
+    let prefer_chacha = c
+        .prefer_chacha20
+        .unwrap_or_else(rubylight_wire::aead_media::current_target_prefers_chacha20);
+    let cipher_choice = if prefer_chacha
+        && p.cipher_mask_offered & rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305 != 0
+        && (enabled & (SS_ENC_CONTROL_V2 | SS_ENC_VIDEO) != 0)
+    {
+        a.add(
+            rubylight_protocol::session_cipher::CHOICE_ANNOUNCE_ATTRIBUTE,
+            rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305,
+        );
+        rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305
+    } else {
+        0
+    };
+    // Chunked AC3/E-AC3 shares one RTP timestamp across a frame's chunks, which disagrees with
+    // Moonlight's 4+2 RS-FEC constant-step header reconstruction; keep it on legacy CBC so
+    // FEC-recovered chunks stay valid.
+    let chunked_dolby = matches!(
+        p.audio_codec,
+        rubylight_protocol::audio_ext::CODEC_AC3 | rubylight_protocol::audio_ext::CODEC_EAC3
+    ) && p.audio_codec_accept.is_none();
+    let audio_aead = c.audio_aead
+        && !chunked_dolby
+        && p.cipher_mask_offered & rubylight_protocol::session_cipher::MASK_AEAD_AUDIO_MIC != 0
+        && (audio_encryption || (p.mic_port != 0 && enabled & SS_ENC_MICROPHONE != 0));
+    if audio_aead {
+        a.add(
+            rubylight_protocol::session_cipher::AUDIO_AEAD_ANNOUNCE_ATTRIBUTE,
+            1,
+        );
     }
     a.add(
         "x-nv-video[0].dynamicRangeMode",
@@ -624,6 +761,12 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
         && channels > 2
         && p.high_quality_surround_supported
         && !slow_opus;
+    let wire_audio_quality = if dolby_selected {
+        c.dolby_audio_quality
+            .unwrap_or(c.bitrate_kbps >= HIGH_AUDIO_BITRATE_THRESHOLD && !slow_opus)
+    } else {
+        high_quality
+    };
     let duration = if high_quality {
         5
     } else if slow_opus
@@ -634,7 +777,7 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
     } else {
         5
     };
-    a.add("x-nv-audio.surround.AudioQuality", u8::from(high_quality));
+    a.add("x-nv-audio.surround.AudioQuality", u8::from(wire_audio_quality));
     a.add("x-nv-aqos.packetDuration", duration);
     // The host's RPUs describe limited-range video unless full range was asked for above. Host
     // 6.4.1 sends a full-range stream without RPUs, which takes an NVIDIA Shield down
@@ -670,6 +813,12 @@ pub fn generate(p: &SdpParams<'_>) -> Sdp {
         dolby_vision_full_range,
         ps_speaker_pcm,
         mic_single_pkcs7,
+        fec_gf16,
+        wifi_keepawake_ms,
+        audio_pcm_format,
+        audio_redundancy,
+        cipher_choice,
+        audio_aead,
     }
 }
 

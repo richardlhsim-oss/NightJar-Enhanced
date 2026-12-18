@@ -117,21 +117,28 @@ pub fn request_wake(
     })
 }
 
-fn look_up(node: &Node, keys: &Keys, cancel: &AtomicBool) -> Option<Record> {
-    let window = record::window(unix_now());
-    [window, window.saturating_sub(1)]
-        .into_iter()
-        .find_map(|window| {
-            if cancel.load(Ordering::Acquire) {
-                return None;
-            }
-            let (item, _) = node.get(
-                &keys.public(Role::WakeRelay),
-                &keys.salt(Role::WakeRelay, window),
-            );
-            item.and_then(|item| Record::from_item(keys, Role::WakeRelay, window, &item))
-        })
-        .filter(|record| unix_now().saturating_sub(record.time) <= RECORD_STALE)
+pub(super) fn look_up(node: &Node, keys: &Keys, cancel: &AtomicBool) -> Option<Record> {
+    if cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let queries = keys.lookup_queries(Role::WakeRelay, unix_now(), false);
+    let targets: Vec<(&[u8; 32], &[u8])> = queries
+        .iter()
+        .map(|(_, public, salt)| (public, salt.as_slice()))
+        .collect();
+    let current_window = queries[0].0;
+    node.get_concurrent(
+        &targets,
+        Some(cancel),
+        |index, item| {
+            Record::from_item(keys, Role::WakeRelay, queries[index].0, &item)
+                .filter(|record| unix_now().saturating_sub(record.time) <= RECORD_STALE)
+        },
+        |index, _| queries[index].0 == current_window,
+    )
+    .into_iter()
+    .flatten()
+    .next()
 }
 
 fn run(
@@ -182,7 +189,7 @@ fn run(
         return Err(Failure::Cancelled);
     }
     if !public.is_empty() && !config.bootstrap.is_empty() {
-        let item = Record {
+        let record = Record {
             role: Role::WakeRequester,
             time: unix_now(),
             session,
@@ -190,12 +197,17 @@ fn run(
             nat,
             endpoints: public,
             ports: None,
-        }
-        .item(&keys, record::window(unix_now()), crate::crypto::random());
+        };
+        let [bucketed, legacy] =
+            record.items(&keys, record::window(record.time), crate::crypto::random());
         let publishing = node.clone();
+        // Dual-publish compat: a relay that has not upgraded looks up only the legacy static
+        // name, so the same record goes out under it too, whichever copy lands first.
         let _ = thread::Builder::new()
             .name("wake request publish".into())
-            .spawn(move || publishing.put(&item));
+            .spawn(move || {
+                let _ = publishing.put_both(&bucketed, &legacy);
+            });
     }
     progress(Progress::Punching);
     let path = keys.path(&relay.session, &session);

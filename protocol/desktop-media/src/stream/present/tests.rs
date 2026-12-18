@@ -71,6 +71,7 @@ pub(crate) fn decoded(ready_us: u64) -> Decoded {
         input_us: 0,
         ready_us,
         host_latency: 0,
+        capture_start_host_us: 0,
         early: 0,
         first_block_us: 0,
         visible: None,

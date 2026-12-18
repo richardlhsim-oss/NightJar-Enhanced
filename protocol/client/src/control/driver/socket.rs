@@ -7,7 +7,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use rubylight_protocol::roaming::is_roaming;
-use rusty_enet::{PacketReceived, MTU_MAX};
+use rusty_enet::{MTU_MAX, PacketReceived};
 
 use super::Warn;
 use crate::priority;
@@ -37,6 +37,7 @@ fn set_control_buffers(socket: &UdpSocket) {
 pub(super) fn datagram_lost(error: &io::Error) -> bool {
     #[cfg(windows)]
     const LOST: &[i32] = &[10040, 10050, 10051, 10052, 10055, 10064, 10065];
+    // POSIX/Unix (Linux, Android, macOS, iOS): errno codes indicating a dropped UDP datagram.
     #[cfg(unix)]
     const LOST: &[i32] = &[
         libc::EPERM,
@@ -48,6 +49,7 @@ pub(super) fn datagram_lost(error: &io::Error) -> bool {
         libc::EHOSTDOWN,
         libc::EHOSTUNREACH,
     ];
+    // Non-Windows, non-Unix platforms rely solely on std::io::ErrorKind matching below.
     #[cfg(not(any(windows, unix)))]
     const LOST: &[i32] = &[];
     matches!(
@@ -95,6 +97,10 @@ pub(super) struct ControlSocket {
     /// Windows' marking: the qWAVE flow each socket joins at its first send. Declared BEFORE
     /// `socket` so `ControlFlow::drop` removes the flow while the Winsock handle is still open.
     pub(super) flow: Option<priority::ControlFlow>,
+    /// OS-native interruptible sub-ms readiness waiter (`WSAEventSelect` + high-res waitable
+    /// timer on Windows, `kqueue` on Apple, `ppoll`/`poll` on other Unix). Declared BEFORE
+    /// `socket` so its handles close before the socket drops.
+    pub(super) waiter: ReadinessWaiter,
     pub(super) socket: UdpSocket,
     /// Connected peer IP for this session (set after ENet handshake completes); datagrams >= 2
     /// bytes from other IPs are ignored.
@@ -122,6 +128,7 @@ pub(super) struct ControlSocket {
 
 impl Drop for ControlSocket {
     fn drop(&mut self) {
+        self.waiter.detach(&self.socket);
         if let Some(flow) = &mut self.flow {
             flow.remove();
         }
@@ -196,43 +203,400 @@ pub(super) fn poll_millis(timeout: Duration) -> i32 {
     i32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX)
 }
 
-/// Waits until `socket` is readable or `timeout` passes.
+pub(super) use waiter::ReadinessWaiter;
+
 #[cfg(windows)]
-fn poll_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
+mod waiter {
+    use std::ffi::c_void;
+    use std::io;
+    use std::net::UdpSocket;
     use std::os::windows::io::AsRawSocket;
+    use std::ptr::{null, null_mut};
+    use std::time::Duration;
+
+    const POLLRDNORM: i16 = 0x0100;
+    const FD_READ: i32 = 1 << 0;
+    const FD_MAX_EVENTS: usize = 10;
+    const SOCKET_ERROR: i32 = -1;
+    const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+    const TIMER_ALL_ACCESS: u32 = 0x001F_0003;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
         events: i16,
         revents: i16,
     }
+
+    #[repr(C)]
+    struct WsaNetworkEvents {
+        l_network_events: i32,
+        i_error_code: [i32; FD_MAX_EVENTS],
+    }
+
     #[link(name = "ws2_32")]
     unsafe extern "system" {
         fn WSAPoll(fds: *mut WsaPollFd, count: u32, timeout: i32) -> i32;
+        fn WSACreateEvent() -> *mut c_void;
+        fn WSACloseEvent(event: *mut c_void) -> i32;
+        fn WSAEventSelect(s: usize, event: *mut c_void, network_events: i32) -> i32;
+        fn WSAEnumNetworkEvents(
+            s: usize,
+            event: *mut c_void,
+            network_events: *mut WsaNetworkEvents,
+        ) -> i32;
     }
-    const POLLRDNORM: i16 = 0x0100;
-    let mut fd = WsaPollFd {
-        fd: socket.as_raw_socket() as usize,
-        events: POLLRDNORM,
-        revents: 0,
-    };
-    // SAFETY: one valid WSAPOLLFD for a socket that outlives the call.
-    if unsafe { WSAPoll(&mut fd, 1, poll_millis(timeout)) } < 0 {
-        return Err(io::Error::last_os_error());
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateWaitableTimerExW(
+            timer_attributes: *const c_void,
+            timer_name: *const u16,
+            flags: u32,
+            desired_access: u32,
+        ) -> *mut c_void;
+        fn SetWaitableTimer(
+            timer: *mut c_void,
+            due_time: *const i64,
+            period: i32,
+            completion_routine: *const c_void,
+            arg: *const c_void,
+            resume: i32,
+        ) -> i32;
+        fn WaitForMultipleObjects(
+            count: u32,
+            handles: *const *mut c_void,
+            wait_all: i32,
+            milliseconds: u32,
+        ) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
-    Ok(())
+
+    struct WinHandles {
+        event: *mut c_void,
+        timer: *mut c_void,
+    }
+
+    // SAFETY: Winsock event and Win32 waitable timer handles are kernel objects that are safe
+    // to move across threads when `ControlClient` moves to its dedicated control thread.
+    unsafe impl Send for WinHandles {}
+
+    impl Drop for WinHandles {
+        fn drop(&mut self) {
+            // SAFETY: both handles are uniquely owned by `WinHandles` and closed once here.
+            unsafe {
+                CloseHandle(self.timer);
+                WSACloseEvent(self.event);
+            }
+        }
+    }
+
+    fn create_handles(socket: &UdpSocket) -> Option<WinHandles> {
+        // SAFETY: allocates a manual-reset Winsock event; closed on error or in Drop.
+        let event = unsafe { WSACreateEvent() };
+        if event.is_null() {
+            return None;
+        }
+        // SAFETY: null attributes/name create an unnamed waitable timer; closed on error or Drop.
+        let mut timer = unsafe {
+            CreateWaitableTimerExW(
+                null(),
+                null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+        if timer.is_null() {
+            // Older Windows 10 builds (< 1803) without high-resolution waitable timers.
+            timer = unsafe { CreateWaitableTimerExW(null(), null(), 0, TIMER_ALL_ACCESS) };
+        }
+        if timer.is_null() {
+            // SAFETY: `event` was created above and is not shared.
+            unsafe { WSACloseEvent(event) };
+            return None;
+        }
+        // SAFETY: `socket` is open and `event` is valid; binds FD_READ notifications.
+        if unsafe { WSAEventSelect(socket.as_raw_socket() as usize, event, FD_READ) }
+            == SOCKET_ERROR
+        {
+            // SAFETY: both handles were created above and are not shared.
+            unsafe {
+                CloseHandle(timer);
+                WSACloseEvent(event);
+            }
+            return None;
+        }
+        Some(WinHandles { event, timer })
+    }
+
+    fn wsapoll(socket: &UdpSocket, timeout_ms: i32) -> io::Result<i32> {
+        let mut fd = WsaPollFd {
+            fd: socket.as_raw_socket() as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        // SAFETY: one valid WSAPOLLFD for a socket that outlives the call.
+        let ready = unsafe { WSAPoll(&mut fd, 1, timeout_ms) };
+        if ready < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(ready)
+    }
+
+    pub struct ReadinessWaiter {
+        inner: Option<WinHandles>,
+    }
+
+    impl ReadinessWaiter {
+        pub fn new(socket: &UdpSocket) -> Self {
+            Self {
+                inner: create_handles(socket),
+            }
+        }
+
+        pub fn rebind(&mut self, old: &UdpSocket, new: &UdpSocket) {
+            if let Some(handles) = &self.inner {
+                // SAFETY: detaches old socket before associating the new one.
+                unsafe {
+                    WSAEventSelect(old.as_raw_socket() as usize, null_mut(), 0);
+                }
+                // SAFETY: `new` is open and `handles.event` is valid.
+                if unsafe { WSAEventSelect(new.as_raw_socket() as usize, handles.event, FD_READ) }
+                    == SOCKET_ERROR
+                {
+                    self.inner = None;
+                }
+            } else {
+                self.inner = create_handles(new);
+            }
+        }
+
+        pub fn detach(&self, socket: &UdpSocket) {
+            if self.inner.is_some() {
+                // SAFETY: `socket` is still open during ControlSocket::drop.
+                unsafe {
+                    WSAEventSelect(socket.as_raw_socket() as usize, null_mut(), 0);
+                }
+            }
+        }
+
+        pub fn wait(&self, socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
+            if let Some(handles) = &self.inner
+                && self.wait_high_res(handles, socket, timeout).is_ok()
+            {
+                return Ok(());
+            }
+            wsapoll(socket, super::poll_millis(timeout)).map(|_| ())
+        }
+
+        fn wait_high_res(
+            &self,
+            handles: &WinHandles,
+            socket: &UdpSocket,
+            timeout: Duration,
+        ) -> io::Result<()> {
+            let mut events = WsaNetworkEvents {
+                l_network_events: 0,
+                i_error_code: [0; FD_MAX_EVENTS],
+            };
+            // Clear any latched FD_READ event before checking current socket readability.
+            // SAFETY: `socket` and `handles.event` are live; `events` is valid writable memory.
+            if unsafe {
+                WSAEnumNetworkEvents(socket.as_raw_socket() as usize, handles.event, &mut events)
+            } == SOCKET_ERROR
+            {
+                return Err(io::Error::last_os_error());
+            }
+            // Return immediately if a host or waker datagram is already queued in the buffer.
+            if wsapoll(socket, 0)? > 0 {
+                return Ok(());
+            }
+            // Relative wait in 100-ns ticks (negative = relative), at least 100 ns.
+            let ticks = -(timeout
+                .as_nanos()
+                .div_ceil(100)
+                .max(1)
+                .min(i64::MAX as u128) as i64);
+            // SAFETY: `handles.timer` is live and `ticks` outlives the call.
+            if unsafe { SetWaitableTimer(handles.timer, &ticks, 0, null(), null(), 0) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let wait_handles = [handles.event, handles.timer];
+            // SAFETY: both handles in `wait_handles` stay live for the duration of the wait.
+            let res = unsafe { WaitForMultipleObjects(2, wait_handles.as_ptr(), 0, INFINITE) };
+            if res == WAIT_FAILED {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+mod waiter {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::os::unix::io::AsRawFd;
+    use std::time::Duration;
+
+    pub struct ReadinessWaiter {
+        kq: Option<libc::c_int>,
+    }
+
+    fn create_kqueue(socket: &UdpSocket) -> Option<libc::c_int> {
+        // SAFETY: `kqueue()` takes no arguments and returns a new fd or -1.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return None;
+        }
+        // SAFETY: `kq` is a live fd owned by us; avoid leaking it into child processes.
+        let _ = unsafe { libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) };
+        let change = libc::kevent {
+            ident: socket.as_raw_fd() as libc::uintptr_t,
+            filter: libc::EVFILT_READ,
+            flags: libc::EV_ADD | libc::EV_ENABLE,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: `kq` and `socket` are live; `change` points to one valid `kevent`.
+        if unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+            // SAFETY: `kq` was created above and is not shared.
+            unsafe { libc::close(kq) };
+            return None;
+        }
+        Some(kq)
+    }
+
+    impl Drop for ReadinessWaiter {
+        fn drop(&mut self) {
+            if let Some(kq) = self.kq.take() {
+                // SAFETY: `kq` is uniquely owned by `ReadinessWaiter` and closed once here.
+                unsafe { libc::close(kq) };
+            }
+        }
+    }
+
+    impl ReadinessWaiter {
+        pub fn new(socket: &UdpSocket) -> Self {
+            Self {
+                kq: create_kqueue(socket),
+            }
+        }
+
+        pub fn rebind(&mut self, old: &UdpSocket, new: &UdpSocket) {
+            if let Some(kq) = self.kq {
+                let del = libc::kevent {
+                    ident: old.as_raw_fd() as libc::uintptr_t,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_DELETE,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                let add = libc::kevent {
+                    ident: new.as_raw_fd() as libc::uintptr_t,
+                    filter: libc::EVFILT_READ,
+                    flags: libc::EV_ADD | libc::EV_ENABLE,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                };
+                // SAFETY: `kq`, `old`, and `new` are live fds.
+                unsafe {
+                    let _ = libc::kevent(kq, &del, 1, std::ptr::null_mut(), 0, std::ptr::null());
+                    if libc::kevent(kq, &add, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
+                        libc::close(kq);
+                        self.kq = None;
+                    }
+                }
+            } else {
+                self.kq = create_kqueue(new);
+            }
+        }
+
+        pub fn detach(&self, _socket: &UdpSocket) {}
+
+        pub fn wait(&self, socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
+            if let Some(kq) = self.kq {
+                let ts = libc::timespec {
+                    tv_sec: timeout.as_secs().min(libc::time_t::MAX as u64) as libc::time_t,
+                    tv_nsec: timeout.subsec_nanos() as libc::c_long,
+                };
+                // SAFETY: zeroed `libc::kevent` is valid output storage for `kevent`.
+                let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+                // SAFETY: `kq` is a live kqueue fd; `event` and `ts` outlive the call.
+                let ready = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, &ts) };
+                if ready >= 0 {
+                    return Ok(());
+                }
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+            super::poll_readable_unix(socket, timeout)
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_vendor = "apple")))]
+mod waiter {
+    use std::io;
+    use std::net::UdpSocket;
+    use std::time::Duration;
+
+    pub struct ReadinessWaiter;
+
+    impl ReadinessWaiter {
+        pub fn new(_socket: &UdpSocket) -> Self {
+            Self
+        }
+
+        pub fn rebind(&mut self, _old: &UdpSocket, _new: &UdpSocket) {}
+
+        pub fn detach(&self, _socket: &UdpSocket) {}
+
+        pub fn wait(&self, socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
+            // POSIX/Unix (Linux, Android, BSD): ppoll/poll waits for socket readability.
+            #[cfg(unix)]
+            {
+                super::poll_readable_unix(socket, timeout)
+            }
+            // Non-Unix platforms without an explicit waiter implementation return Unsupported.
+            #[cfg(not(unix))]
+            {
+                let _ = (socket, timeout);
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+    }
 }
 
 /// Waits until `socket` is readable or `timeout` passes.
-// POSIX/Unix (Linux, Android, macOS): poll(2) waits for socket readability.
+// POSIX/Unix (Linux, Android, macOS, iOS): ppoll/poll waits for socket readability.
 #[cfg(unix)]
-fn poll_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
+fn poll_readable_unix(socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
     use std::os::unix::io::AsRawFd;
     let mut fd = libc::pollfd {
         fd: socket.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if !timeout.is_zero() && timeout < Duration::from_millis(1) {
+        let ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+        };
+        // SAFETY: one valid pollfd and timespec for a socket that outlives the call.
+        if unsafe { libc::ppoll(&mut fd, 1, &ts, std::ptr::null()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(());
+    }
     // SAFETY: one valid pollfd for a socket that outlives the call.
     if unsafe { libc::poll(&mut fd, 1, poll_millis(timeout)) } < 0 {
         return Err(io::Error::last_os_error());
@@ -240,15 +604,10 @@ fn poll_readable(socket: &UdpSocket, timeout: Duration) -> io::Result<()> {
     Ok(())
 }
 
-// Non-Windows, non-POSIX platforms fall back to blocking peek_from.
-#[cfg(not(any(windows, unix)))]
-fn poll_readable(_: &UdpSocket, _: Duration) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 /// Receives a UDP datagram on Unix, turning kernel-truncated datagrams (`MSG_TRUNC`) into
 /// `EMSGSIZE` so [`ControlSocket::receive`] drops oversized packets cleanly like Winsock's
 /// `WSAEMSGSIZE` instead of handing truncated payloads to ENet.
+// POSIX/Unix (Linux, Android, macOS, iOS): recvmsg exposes MSG_TRUNC for oversized datagrams.
 #[cfg(unix)]
 fn recv_datagram(
     socket: &UdpSocket,
@@ -328,7 +687,7 @@ impl ControlSocket {
         if self.reinject.is_some() || timeout.is_zero() {
             return;
         }
-        match poll_readable(&self.socket, timeout) {
+        match self.waiter.wait(&self.socket, timeout) {
             Err(e) if e.kind() != io::ErrorKind::Interrupted => self.wait_blocking(timeout),
             _ => {}
         }
@@ -356,11 +715,13 @@ impl ControlSocket {
         if self.marked {
             let ipv6 = socket.local_addr().is_ok_and(|a| a.is_ipv6());
             if let Err(e) = priority::mark_control_socket(&socket, ipv6, true) {
-                self.warn
-                    .say(&format!("Could not mark the moved control socket for QoS: {e}"));
+                self.warn.say(&format!(
+                    "Could not mark the moved control socket for QoS: {e}"
+                ));
             }
         }
         set_control_buffers(&socket);
+        self.waiter.rebind(&self.socket, &socket);
         self.socket = socket;
     }
 }
@@ -430,8 +791,10 @@ impl rusty_enet::Socket for ControlSocket {
         }
         let mut skipped = 0usize;
         loop {
+            // POSIX/Unix (Linux, Android, macOS, iOS): use recvmsg so MSG_TRUNC maps to EMSGSIZE.
             #[cfg(unix)]
             let received = recv_datagram(&self.socket, buffer);
+            // Non-Unix platforms (Windows): Winsock surfaces oversized datagrams via WSAEMSGSIZE directly.
             #[cfg(not(unix))]
             let received = rusty_enet::Socket::receive(&mut self.socket, buffer);
             let (address, length) = match received {

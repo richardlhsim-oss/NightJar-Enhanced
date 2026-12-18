@@ -192,12 +192,14 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
     /**
      * Back from a real alphabetic keyboard, as opposed to a controller, a TV remote, the navigation
      * bar or gesture, or the synthetic Back some devices send for a right click.
+     * Composite keyboard+touchpad folios (e.g. Samsung Book Cover Keyboard) can report
+     * {@code SOURCE_KEYBOARD | SOURCE_MOUSE/TOUCHPAD}; requiring {@code SOURCE_KEYBOARD} already
+     * excludes plain mouse right-click Back events without rejecting composite folios (nightjar#291).
      */
     public static boolean isKeyboardBack(int keyCode, boolean synthetic, boolean virtualDevice,
                                          boolean alphabeticKeyboard, boolean gameController, int source) {
         return keyCode == KeyEvent.KEYCODE_BACK && !synthetic && !virtualDevice && alphabeticKeyboard &&
-                !gameController && (source & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
-                (source & InputDevice.SOURCE_CLASS_POINTER) == 0;
+                !gameController && (source & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD;
     }
 
     /** Whether Alt from the event's meta state reaches the host; Right Alt does not when it acts as Command. */

@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hdr_cal_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <com.limelight.ui.HdrCalibrationSurfaceView
+        android:id="@+id/hdr_cal_surface"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <com.limelight.ui.HdrCalibrationPatternView
+        android:id="@+id/hdr_cal_pattern"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:id="@+id/hdr_cal_hud"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_margin="@dimen/space_m"
+        android:background="@drawable/bg_hdr_calibration_hud"
+        android:orientation="vertical"
+        android:padding="@dimen/space_m">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/hdr_cal_step_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.Nightjar.Caption"
+                android:textColor="?attr/colorPrimary" />
+
+            <TextView
+                android:id="@+id/hdr_cal_display_badge"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_s"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="end"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.Nightjar.Caption"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/hdr_cal_step_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_xs"
+            android:textAppearance="@style/TextAppearance.Nightjar.Title"
+            android:textColor="?attr/colorOnSurface" />
+
+        <TextView
+            android:id="@+id/hdr_cal_sdr_notice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_xs"
+            android:text="@string/hdr_calibration_sdr_preview"
+            android:textAppearance="@style/TextAppearance.Nightjar.Caption"
+            android:textColor="#FFF5B041"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/hdr_cal_step_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_xs"
+            android:textAppearance="@style/TextAppearance.Nightjar.Supporting"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_s"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/hdr_cal_value_readout"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textAppearance="@style/TextAppearance.Nightjar.Title"
+                android:textColor="?attr/colorOnSurface" />
+
+            <TextView
+                android:id="@+id/hdr_cal_pq_readout"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_m"
+                android:textAppearance="@style/TextAppearance.Nightjar.Mono"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:id="@+id/hdr_cal_summary_readout"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_s"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:gravity="end"
+                android:maxLines="1"
+                android:textAppearance="@style/TextAppearance.Nightjar.Mono"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_s"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_coarse_down"
+                style="@style/Widget.Nightjar.Button.Tonal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/hdr_calibration_coarse_down_cd"
+                android:minWidth="44dp"
+                android:minHeight="@dimen/touch_target"
+                android:paddingStart="@dimen/space_s"
+                android:paddingEnd="@dimen/space_s"
+                android:text="@string/hdr_calibration_step_coarse_down" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_fine_down"
+                style="@style/Widget.Nightjar.Button.Tonal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_xs"
+                android:contentDescription="@string/hdr_calibration_fine_down_cd"
+                android:minWidth="44dp"
+                android:minHeight="@dimen/touch_target"
+                android:paddingStart="@dimen/space_s"
+                android:paddingEnd="@dimen/space_s"
+                android:text="@string/hdr_calibration_step_fine_down" />
+
+            <SeekBar
+                android:id="@+id/hdr_cal_slider"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_s"
+                android:layout_marginEnd="@dimen/space_s"
+                android:layout_weight="1"
+                android:focusable="true"
+                android:minHeight="@dimen/touch_target" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_fine_up"
+                style="@style/Widget.Nightjar.Button.Tonal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/hdr_calibration_fine_up_cd"
+                android:minWidth="44dp"
+                android:minHeight="@dimen/touch_target"
+                android:paddingStart="@dimen/space_s"
+                android:paddingEnd="@dimen/space_s"
+                android:text="@string/hdr_calibration_step_fine_up" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_coarse_up"
+                style="@style/Widget.Nightjar.Button.Tonal"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_xs"
+                android:contentDescription="@string/hdr_calibration_coarse_up_cd"
+                android:minWidth="44dp"
+                android:minHeight="@dimen/touch_target"
+                android:paddingStart="@dimen/space_s"
+                android:paddingEnd="@dimen/space_s"
+                android:text="@string/hdr_calibration_step_coarse_up" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_s"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_back"
+                style="@style/Widget.Nightjar.Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target"
+                android:text="@string/hdr_calibration_cancel" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_reset"
+                style="@style/Widget.Nightjar.Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_xs"
+                android:minHeight="@dimen/touch_target"
+                android:text="@string/hdr_calibration_reset_step" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_enter_values"
+                style="@style/Widget.Nightjar.Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_xs"
+                android:minHeight="@dimen/touch_target"
+                android:text="@string/hdr_calibration_enter_values" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_clear"
+                style="@style/Widget.Nightjar.Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="@dimen/space_xs"
+                android:minHeight="@dimen/touch_target"
+                android:text="@string/hdr_calibration_clear_saved"
+                android:visibility="gone" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hdr_cal_next"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/touch_target"
+                android:text="@string/hdr_calibration_next" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/hdr_cal_controls_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_xs"
+            android:text="@string/hdr_calibration_controls_hint"
+            android:textAppearance="@style/TextAppearance.Nightjar.Caption"
+            android:textColor="?attr/colorOnSurfaceVariant" />
+    </LinearLayout>
+</FrameLayout>

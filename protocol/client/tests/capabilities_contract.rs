@@ -114,6 +114,7 @@ fn feature_name(feature: Feature) -> &'static str {
         Feature::InternetPlay => "internet_play",
         Feature::PcRestart => "pc_restart",
         Feature::PcShutdown => "pc_shutdown",
+        Feature::PcHibernate => "pc_hibernate",
         Feature::HostUpdate => "host_update",
         Feature::PairingApprove => "pairing_approve",
         Feature::QuickSuspend => "quick_suspend",
@@ -123,6 +124,16 @@ fn feature_name(feature: Feature) -> &'static str {
         Feature::LaunchCurtain => "launch_curtain",
         Feature::HubSync => "hub_sync",
         Feature::PartyAudio => "party_audio",
+        Feature::Gf16Fec => "gf16_fec",
+        Feature::HiResPcm => "hi_res_pcm",
+        Feature::AudioRedundancy => "audio_redundancy",
+        Feature::PakePairing => "pake_pairing",
+        Feature::ChaChaCipher => "chacha_cipher",
+        Feature::AeadAudio => "aead_audio",
+        Feature::AckedLtr => "acked_ltr",
+        Feature::HdrCalibration => "hdr_calibration",
+        Feature::GamepadOverride => "gamepad_override",
+        Feature::WifiKeepAwake => "wifi_keep_awake",
     }
 }
 

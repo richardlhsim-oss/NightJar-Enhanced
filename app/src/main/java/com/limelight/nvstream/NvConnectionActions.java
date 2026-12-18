@@ -144,6 +144,10 @@ final class NvConnectionActions {
         foundationAbrHttp(conn).configureFoundationAbr(FoundationAbr.disableRequest());
     }
 
+    static org.json.JSONObject sendFoundationAbrFeedback(NvConnection conn, org.json.JSONObject feedback) throws IOException {
+        return foundationAbrHttp(conn).sendFoundationAbrFeedback(feedback);
+    }
+
     static String getClipboard(NvConnection conn) throws IOException, XmlPullParserException {
         if (!conn.refreshHostDetails().canReadClipboard()) {
             throw new IOException("Host clipboard read permission denied");
@@ -416,6 +420,36 @@ final class NvConnectionActions {
         if (!conn.isMonkey) {
             conn.http.sendClipboardImage(png);
         }
+    }
+
+    static NvHTTP.ClipboardBlobRef uploadClipboardBlob(NvConnection conn, String mime, File file)
+            throws IOException, XmlPullParserException {
+        if (!conn.nativeImageClipboard) {
+            throw noImageClipboard();
+        }
+        if (conn.context.streamConfig.getApp().getRole() == NvApp.Role.REMOTE_MONITOR
+                || !conn.refreshHostDetails().canWriteClipboard()) {
+            throw new IOException("Host clipboard write permission denied");
+        }
+        if (conn.isMonkey) {
+            throw new IOException("Unavailable in monkey mode");
+        }
+        return conn.http.uploadClipboardBlob(mime, file);
+    }
+
+    static String downloadClipboardBlob(NvConnection conn, String id, File dest)
+            throws IOException, XmlPullParserException {
+        if (!conn.nativeImageClipboard) {
+            throw noImageClipboard();
+        }
+        if (conn.context.streamConfig.getApp().getRole() == NvApp.Role.REMOTE_MONITOR
+                || !conn.refreshHostDetails().canReadClipboard()) {
+            throw new IOException("Host clipboard read permission denied");
+        }
+        if (conn.isMonkey) {
+            throw new IOException("Unavailable in monkey mode");
+        }
+        return conn.http.downloadClipboardBlob(id, dest);
     }
 
     static boolean sendServerCommand(NvConnection conn, int index, String name)

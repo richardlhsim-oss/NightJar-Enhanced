@@ -36,6 +36,8 @@ pub struct HostCapabilities {
     pub control_messages: Vec<u16>,
     /// The host takes roaming probes (`a=x-rl-roaming`); without it the client sends none.
     pub client_roaming: bool,
+    /// The host takes direct-UDP continuous input (`a=x-rl-direct-input`).
+    pub direct_input: bool,
     /// The host advertised `CursorShapeVersion` 2: it accepts a cursor request edge above 96
     /// and may send version 2 images carrying the original extent of a shrunk cursor.
     pub cursor_shape_large: bool,
@@ -93,6 +95,7 @@ mod tests {
             feature_flags: feature::PEN_TOUCH_EVENTS,
             control_messages: vec![0x5531],
             client_roaming: false,
+            direct_input: false,
             cursor_shape_large: false,
             cursor_state: false,
         };

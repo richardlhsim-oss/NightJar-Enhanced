@@ -8,9 +8,10 @@
 //! for the messages it takes over from them as they are.
 
 use crate::{
-    clipboard_sync, control, controller_identity, cursor_shape, fec_report, frame_warp,
-    keyboard_layout, launch_curtain, party_audio, pen, phase_lock, pipeline_rates, ps_speaker_pcm,
-    quick_suspend, rate_change, steam_controller, stream_dvr, text_input, transport_feedback, usb,
+    capture_latency, clipboard_sync, control, controller_identity, cursor_shape, fec_report,
+    frame_warp, keyboard_layout, launch_curtain, party_audio, pen, phase_lock, pipeline_rates,
+    ps_speaker_pcm, quick_suspend, rate_change, steam_controller, stream_dvr, text_input,
+    transport_feedback, usb,
 };
 use core::ops::RangeInclusive;
 
@@ -29,6 +30,7 @@ pub const CONTROL_IDS: &[(u16, &str)] = &[
     (0x0302, "IDR request"),
     (0x0305, "start A"),
     (0x0307, "start B"),
+    (0x0350, "LTR frame ack"),
     (0x3000, "Apollo host extension"),
     (0x5500, "trigger rumble"),
     (0x5501, "motion event request"),
@@ -43,7 +45,11 @@ pub const CONTROL_IDS: &[(u16, &str)] = &[
     ),
     (
         fec_report::FEC_SUMMARY_MESSAGE_TYPE,
-        "FEC summary (Moonlight V+, Foundation Sunshine)",
+        "FEC summary (12 B, Moonlight V+ / Foundation) or capture clock request (8 B, Vibepollo)",
+    ),
+    (
+        capture_latency::CAPTURE_CLOCK_REPLY_MESSAGE_TYPE,
+        "capture clock reply (24 B, Vibepollo / Nonary Moonlight)",
     ),
     (
         steam_controller::STEAM_HAPTIC_MESSAGE_TYPE,

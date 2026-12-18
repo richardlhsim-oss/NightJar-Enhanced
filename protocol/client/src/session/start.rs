@@ -5,7 +5,6 @@
 //! and Nightjar's `android_connection.c`.
 
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,6 +25,10 @@ use crate::rtsp::{self, Handshake, HandshakeParams, RtspError};
 use crate::sdp::{self, StreamConfig, StreamLocation};
 use crate::video::{VideoConfig, VideoReceiver};
 
+/// Receive buffer asked for on the audio UDP socket (`256 KiB` covers hundreds of milliseconds of
+/// uncompressed PCM or multi-second Opus bursts against OS scheduling jitter).
+const AUDIO_RECV_BUFFER: usize = 256 * 1024;
+
 /// The local/remote decision and the packet size cap for `Auto`.
 pub(super) fn decide_location(location: Location, remote: IpAddr, stream: &mut StreamConfig) {
     stream.location = match location {
@@ -33,7 +36,10 @@ pub(super) fn decide_location(location: Location, remote: IpAddr, stream: &mut S
         Location::Remote => StreamLocation::Remote,
         Location::Auto => {
             let nat64 = net::is_nat64(remote);
-            if !nat64 && net::is_private(remote) {
+            // Private, or an IPv6 global address on this device's own link
+            // (a dual-stack LAN): both are local, neither gets the remote
+            // packet cap. A NAT64 address is remote whatever shares its /64.
+            if !nat64 && (net::is_private(remote) || net::is_on_link(remote)) {
                 StreamLocation::Local
             } else {
                 stream.packet_size = if remote.is_ipv4() || nat64 {
@@ -66,6 +72,15 @@ pub(super) fn microphone_wanted(
     }
 }
 
+/// Sends an immediate audio ping once RTSP PLAY has succeeded so hosts that activate the
+/// session on PLAY register the audio UDP peer right away instead of waiting out the 500 ms
+/// ping interval when the pre-PLAY ping (sent for GFE 3.22) was dropped.
+pub(super) fn ping_audio_after_play(audio_pinger: Option<&net::Pinger>) {
+    if let Some(pinger) = audio_pinger {
+        pinger.handle().ping_now();
+    }
+}
+
 /// The microphone's socket; a failure costs only the microphone, and the listener hears why.
 pub(super) fn open_microphone_socket(
     local: SocketAddr,
@@ -94,6 +109,7 @@ pub(super) fn start(
         stage,
         code,
         message,
+        video_abandoned: false,
     };
     let check_interrupt = |stage: Stage| {
         if interrupt.is_interrupted() {
@@ -194,9 +210,13 @@ pub(super) fn start(
         {
             // notifyAudioPortNegotiationComplete: ping before PLAY.
             let audio_target = net::with_port(remote, port);
-            let socket = net::bind_udp(local, 0, Qos::Audio, config.network_priority, |m| {
-                listener.warn(m)
-            })
+            let socket = net::bind_udp(
+                local,
+                AUDIO_RECV_BUFFER,
+                Qos::Audio,
+                config.network_priority,
+                |m| listener.warn(m),
+            )
             .and_then(|socket| {
                 socket.connect(audio_target)?;
                 Ok(socket)
@@ -219,6 +239,7 @@ pub(super) fn start(
         listener.warn(&format!("Packed 4:4:4: {reason}; streaming 8-bit SDR"));
     }
     listener.host_control_messages(&outcome.host_control_messages);
+    listener.capture_timing(outcome.capture_timing);
     listener.host_packed444_modes(outcome.host_packed444_modes);
     listener.announced_hdr_format(if outcome.dolby_vision_full_range {
         outcome.hdr_format | rubylight_protocol::hdr::DV_81_FULL_RANGE
@@ -227,6 +248,7 @@ pub(super) fn start(
     });
     listener.stage_complete(Stage::RtspHandshake);
     check_interrupt(Stage::RtspHandshake)?;
+    ping_audio_after_play(parts.audio_pinger.as_ref());
 
     listener.stage_starting(Stage::ControlStreamInit);
     let caps = HostCapabilities {
@@ -235,6 +257,7 @@ pub(super) fn start(
         encryption_enabled: outcome.encryption_enabled,
         control_messages: outcome.host_control_messages.clone(),
         client_roaming: outcome.host_roaming,
+        direct_input: outcome.host_direct_input,
         cursor_shape_large: config.cursor_shape_large,
         cursor_state: config.cursor_state,
     };
@@ -278,7 +301,31 @@ pub(super) fn start(
         colorspace: stream.color_space as u8,
         encryption_key: video_encrypted.then_some(stream.remote_input_aes_key),
         early_chunks: video_decoder.wants_early_chunks(),
+        capture_timing: outcome.capture_timing,
     });
+    if outcome.fec_gf16 {
+        receiver.enable_gf16();
+        parts
+            .shared
+            .log("GF(2^16) Leopard-RS video FEC is on for this stream");
+    }
+    let key_id = u32::from_be_bytes(stream.remote_input_aes_iv[..4].try_into().expect("4 bytes"));
+    let chacha_session_key = (outcome.cipher_choice
+        == rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305)
+        .then(|| {
+            *rubylight_wire::aead_media::derive_chacha20_session_key(
+                &stream.remote_input_aes_key,
+                key_id,
+            )
+        });
+    if video_encrypted
+        && let Some(key) = chacha_session_key
+    {
+        receiver.enable_chacha20(key);
+        parts
+            .shared
+            .log("ChaCha20-Poly1305 video encryption is on for this stream");
+    }
     // The host runs congestion control on per-packet arrivals (0x5547).
     if caps.supports_control_message(
         rubylight_protocol::transport_feedback::TRANSPORT_FEEDBACK_MESSAGE_TYPE,
@@ -308,6 +355,8 @@ pub(super) fn start(
     let options = SessionOptions {
         reference_frame_invalidation: outcome.reference_frame_invalidation_enabled(),
         fec_summaries: outcome.fec_summaries,
+        capture_timing: outcome.capture_timing,
+        chacha20_key: chacha_session_key,
     };
     let (client, control) =
         driver::connect(driver_config, caps, &stream.remote_input_aes_key, options).map_err(
@@ -470,12 +519,24 @@ pub(super) fn start(
             0 => rubylight_protocol::audio_ext::CODEC_OPUS,
             codec => codec,
         };
-        let duration = crate::audio::passthrough::packet_ms(
+        let pcm_format = (codec == rubylight_protocol::audio_ext::CODEC_PCM)
+            .then_some(outcome.audio_pcm_format)
+            .flatten();
+        let packet_us = crate::audio::passthrough::packet_us(
             codec,
             stream.audio.channel_count,
             u32::from(outcome.audio_packet_duration_ms),
+            pcm_format,
         );
-        parts.audio_shared.packet_ms.store(duration, Ordering::Relaxed);
+        let duration = if pcm_format.is_some() {
+            ((packet_us + 500) / 1000).max(1)
+        } else {
+            crate::audio::passthrough::packet_ms(
+                codec,
+                stream.audio.channel_count,
+                u32::from(outcome.audio_packet_duration_ms),
+            )
+        };
         let opus = match (
             outcome.high_quality_surround_enabled,
             outcome.opus.high_quality,
@@ -483,18 +544,37 @@ pub(super) fn start(
             (true, Some(high)) => high,
             _ => outcome.opus.normal,
         };
+        let hires_frames = pcm_format
+            .and_then(|fmt| fmt.frames_per_packet(stream.audio.channel_count as u8))
+            .map(|n| n as u32);
+        parts.audio_shared.set_timing(
+            duration,
+            packet_us,
+            pcm_format
+                .zip(hires_frames)
+                .map(|(fmt, frames)| (fmt.rate_hz, frames)),
+        );
+        let samples_per_frame = hires_frames.unwrap_or(48 * duration);
         let setup = AudioSetup {
             configuration: stream.audio,
             opus,
             codec,
             packet_duration_ms: duration,
-            samples_per_frame: 48 * duration,
+            samples_per_frame,
+            pcm_format,
         };
         let audio_fail = |code: i32, message: String| fail(Stage::AudioStreamStart, code, message);
         if let Err(code) = renderer.init(&setup) {
             return Err(audio_fail(code, "the audio renderer init failed".into()));
         }
         renderer.start();
+        let media_suite = if outcome.cipher_choice
+            == rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305
+        {
+            rubylight_wire::aead_media::MediaSuite::ChaCha20Poly1305
+        } else {
+            rubylight_wire::aead_media::MediaSuite::Aes128Gcm
+        };
         let mut receiver = AudioReceiver::new(AudioConfig {
             packet_duration_ms: duration,
             encryption: outcome.audio_encryption_enabled.then_some(AudioEncryption {
@@ -502,6 +582,20 @@ pub(super) fn start(
                 iv: stream.remote_input_aes_iv,
             }),
         });
+        if pcm_format.is_some() {
+            receiver.set_timestamp_step(samples_per_frame);
+            receiver.set_packet_duration_us(packet_us);
+        }
+        let chunked_dolby = matches!(
+            codec,
+            rubylight_protocol::audio_ext::CODEC_AC3 | rubylight_protocol::audio_ext::CODEC_EAC3
+        ) && !outcome.audio_unchunked;
+        if outcome.audio_aead && !chunked_dolby && outcome.audio_encryption_enabled {
+            receiver.enable_aead(media_suite, stream.remote_input_aes_key, key_id);
+            parts
+                .shared
+                .log("Authenticated AEAD audio encryption is on for this stream");
+        }
         if matches!(
             codec,
             rubylight_protocol::audio_ext::CODEC_AC3 | rubylight_protocol::audio_ext::CODEC_EAC3
@@ -545,15 +639,28 @@ pub(super) fn start(
         Err(why) => listener.log(why),
         Ok(true) => {
             if let Some(socket) = open_microphone_socket(local, config.network_priority, listener) {
+                let mic_suite = if outcome.cipher_choice
+                    == rubylight_protocol::session_cipher::MASK_CHACHA20_POLY1305
+                {
+                    rubylight_wire::aead_media::MediaSuite::ChaCha20Poly1305
+                } else {
+                    rubylight_wire::aead_media::MediaSuite::Aes128Gcm
+                };
                 *parts.microphone.lock().unwrap_or_else(|p| p.into_inner()) = Some(Microphone {
                     socket,
                     target: net::with_port(remote, outcome.mic_port),
                     cipher: aes::Aes128::new(&stream.remote_input_aes_key.into()),
-                    key_id: u32::from_be_bytes(
-                        stream.remote_input_aes_iv[..4].try_into().expect("4 bytes"),
-                    ),
+                    key_id,
                     sequence: 0,
                     single_pkcs7: outcome.mic_single_pkcs7,
+                    aead: outcome.audio_aead.then(|| {
+                        Box::new(rubylight_wire::aead_media::MicAeadSealer::new(
+                            mic_suite,
+                            &stream.remote_input_aes_key,
+                            key_id,
+                        ))
+                    }),
+                    aead_buf: Vec::new(),
                     started: Instant::now(),
                     packet: [0u8; microphone::MAX_PACKET_BYTES],
                 });
@@ -576,7 +683,7 @@ pub(super) fn start(
             },
             roam::MediaPath {
                 qos: Qos::Audio,
-                buffer: 0,
+                buffer: AUDIO_RECV_BUFFER,
                 target: net::with_port(remote, outcome.audio_port),
                 ping: parts.audio_pinger.as_ref().map(net::Pinger::handle),
                 receive: parts.audio.is_some().then(|| parts.audio_next_socket.clone()),

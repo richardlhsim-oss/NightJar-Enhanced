@@ -2,10 +2,13 @@
 //! renaming, network-change reset, and unit tests for [`super::manager::HostManager`].
 
 use std::io;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
-use nightjar_policy::hosts::{EndpointSlot, HostReachState, probe_plan_with_extras, punches_now};
+use nightjar_policy::hosts::{
+    CandidateSlot, EndpointSlot, HostReachState, filter_probe_plan_for_vpn, has_non_wan_candidate,
+    is_wan_candidate, probe_plan_with_extras, punches_now,
+};
 
 use crate::http::{ServerInfo, certificate_sha256_der, pem_decode_certificate};
 use crate::internet;
@@ -35,7 +38,7 @@ pub(super) struct PollCommitOutcome {
 }
 
 impl HostManager {
-    fn get_tuple(&self, uuid: &str) -> Option<Arc<Mutex<ManagedTuple>>> {
+    pub(super) fn get_tuple(&self, uuid: &str) -> Option<Arc<Mutex<ManagedTuple>>> {
         self.inner
             .tuples
             .lock()
@@ -168,7 +171,10 @@ impl HostManager {
             candidate.shared.internet_play = None;
         }
         let mut needs_vpn_stun = false;
-        if candidate.remote_endpoint.is_none()
+        // Legacy STUN (direct here, or the VPN re-ask it flags) only while Play over the
+        // internet is on, as in the poll path.
+        if crate::internet::enabled()
+            && candidate.remote_endpoint.is_none()
             && win.info.external_ip.is_none()
             && is_site_local_host(&win.candidate.address)
         {
@@ -181,16 +187,39 @@ impl HostManager {
         candidate.sync_shared_from_slots();
         let uuid = win.info.unique_id.clone();
         let mut taken_tunnel = None;
+        let mut superseded = None;
         let snap = {
-            let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _rem_guard = self
+                .inner
+                .removal_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // A discovery can identify a pinned PC by another adapter. That response
+            // says nothing about reachability at the address the user selected.
+            if let Some(saved) = self.get_snapshot(&uuid)
+                && saved.pinned_endpoint.as_ref().is_some_and(|pin| {
+                    pin.address != win.candidate.address || pin.port != win.candidate.port
+                })
+            {
+                return saved;
+            }
             let mut snap = self.upsert_tuple(candidate);
             if let Some(arc) = self.get_tuple(&uuid) {
                 let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
                 if t.removal_tombstone {
                     return snap;
                 }
+                // Invalidate a poll of the old address before publishing the new
+                // snapshot. Cancel its sockets after dropping the tuple locks.
+                superseded = t.active_cancel.take();
                 t.poll_state.record_poll_success(self.now_ms());
-                apply_server_info(&mut t.snapshot, &win.info, win.candidate.port, &win.candidate);
+                apply_server_info(
+                    &mut t.snapshot,
+                    &win.info,
+                    win.candidate.port,
+                    &win.candidate,
+                    self.inner.vpn_active.load(Ordering::Acquire),
+                );
                 t.snapshot.state = HostReachState::Online;
                 t.snapshot.another_certificate = false;
                 t.snapshot.unreachable = None;
@@ -221,6 +250,9 @@ impl HostManager {
             }
             snap
         };
+        if let Some(poll) = superseded {
+            poll.cancel();
+        }
         internet::stop_taken(taken_tunnel);
         self.emit(&snap);
         snap
@@ -240,7 +272,11 @@ impl HostManager {
         {
             return Ok(false);
         }
-        let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _rem_guard = self
+            .inner
+            .removal_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(saved) = self.inner.store.get_by_uuid(&uuid)
             && let Some(saved_der) = saved.server_certificate_der()
             && incoming_der.as_deref() != Some(saved_der.as_slice())
@@ -260,7 +296,12 @@ impl HostManager {
         let cert_der = self
             .get_snapshot(uuid)
             .and_then(|s| s.entry.server_certificate_der())
-            .or_else(|| self.inner.store.get_by_uuid(uuid).and_then(|e| e.server_certificate_der()));
+            .or_else(|| {
+                self.inner
+                    .store
+                    .get_by_uuid(uuid)
+                    .and_then(|e| e.server_certificate_der())
+            });
         let existing_sha = cert_der.map(|der| certificate_sha256_der(&der));
         nightjar_policy::hosts::invite_claims_known_pc(existing_sha, link_fp_sha256)
     }
@@ -276,9 +317,7 @@ impl HostManager {
                 let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
                 t.removal_tombstone = true;
                 t.poll_state.removed = true;
-                let (lock, cvar) = &*t.stop_signal;
-                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-                cvar.notify_all();
+                t.poll_signal.stop();
                 (t.poll_thread.take(), t.active_cancel.take())
             };
             if let Some(c) = cancel {
@@ -286,13 +325,21 @@ impl HostManager {
             }
             self.inner.pool.clear();
             if let Some(h) = handle {
-                let mut stopping = self.inner.stopping_threads.lock().unwrap_or_else(|e| e.into_inner());
+                let mut stopping = self
+                    .inner
+                    .stopping_threads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 stopping.retain(|existing| !existing.is_finished());
                 stopping.push(h);
             }
         }
         let taken_tunnel = {
-            let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _rem_guard = self
+                .inner
+                .removal_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let _ = self.inner.store.delete_by_uuid(uuid)?;
             let _ = self.inner.meta.forget(uuid)?;
             internet::take(uuid)
@@ -307,7 +354,11 @@ impl HostManager {
         f: impl FnOnce(&mut ManagedTuple) -> io::Result<()>,
     ) -> io::Result<()> {
         let snap = {
-            let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _rem_guard = self
+                .inner
+                .removal_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(arc) = self.get_tuple(uuid) {
                 let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
                 if t.removal_tombstone {
@@ -341,7 +392,11 @@ impl HostManager {
 
     pub fn forget_certificate(&self, uuid: &str) -> io::Result<()> {
         let (snap, taken_tunnel) = {
-            let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _rem_guard = self
+                .inner
+                .removal_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let snap = if let Some(arc) = self.get_tuple(uuid) {
                 let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
                 if t.removal_tombstone {
@@ -409,7 +464,11 @@ impl HostManager {
 
     /// Imports or clears stored `internet_play` JSON for `uuid` (e.g. legacy Android migration).
     pub fn import_internet_play(&self, uuid: &str, reply_json: Option<&str>) -> io::Result<()> {
-        let _rem_guard = self.inner.removal_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _rem_guard = self
+            .inner
+            .removal_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(arc) = self.get_tuple(uuid) {
             let mut t = arc.lock().unwrap_or_else(|e| e.into_inner());
             if t.removal_tombstone {
@@ -480,7 +539,12 @@ impl HostManager {
             .collect();
         // Cancel all in-flight polls upfront so per-host `network_lock` waits do not stall.
         for arc in &arcs {
-            if let Some(c) = arc.lock().unwrap_or_else(|e| e.into_inner()).active_cancel.take() {
+            if let Some(c) = arc
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .active_cancel
+                .take()
+            {
                 c.cancel();
             }
         }
@@ -538,14 +602,23 @@ impl HostManager {
         let cert_der = candidate.server_certificate_der();
         let slots = candidate.slots();
         let active_port = active_endpoint.as_ref().map(|e| e.port);
-        let probes = probe_plan_with_extras(
-            &slots,
-            &candidate.shared.other_addresses,
-            candidate.shared.http_port,
-            initial_state == HostReachState::Online,
-            active_port,
-            candidate.shared.https_port,
+        let active_online_address = (initial_state == HostReachState::Online)
+            .then(|| active_endpoint.as_ref().map(|e| e.address.as_str()))
+            .flatten();
+        let vpn_active = self.inner.vpn_active.load(Ordering::Acquire);
+        let probes = filter_probe_plan_for_vpn(
+            probe_plan_with_extras(
+                &slots,
+                &candidate.shared.other_addresses,
+                candidate.shared.http_port,
+                initial_state == HostReachState::Online,
+                active_port,
+                candidate.shared.https_port,
+            ),
+            vpn_active,
+            active_online_address,
         );
+        let has_non_wan = has_non_wan_candidate(&probes);
         let expected_uuid = (!uuid.is_empty()).then_some(uuid.as_str());
         let likely_online = initial_state == HostReachState::Online;
         let direct = parallel_poll_direct_cancellable(
@@ -562,6 +635,8 @@ impl HostManager {
 
         if winner.is_none()
             && slots.pinned.is_none()
+            && crate::internet::enabled()
+            && (!has_non_wan || (!vpn_active && !self.inner.vpn_active.load(Ordering::Acquire)))
             && let Some(reply_json) = candidate.shared.internet_play.as_deref()
         {
             let active_is_tunnel = active_endpoint
@@ -613,7 +688,13 @@ impl HostManager {
             server_info: None,
         };
         if let Some(win) = winner {
-            apply_server_info(&mut snap, &win.info, win.candidate.port, &win.candidate);
+            apply_server_info(
+                &mut snap,
+                &win.info,
+                win.candidate.port,
+                &win.candidate,
+                vpn_active || self.inner.vpn_active.load(Ordering::Acquire),
+            );
             snap.state = HostReachState::Online;
             snap.paired = win.info.paired && !win.should_clear_cert;
             if win.should_clear_cert {
@@ -649,13 +730,15 @@ pub(super) fn apply_server_info(
     info: &ServerInfo,
     answered_port: u16,
     candidate: &nightjar_policy::hosts::ProbeCandidate,
+    vpn_active: bool,
 ) {
+    if snap.entry.shared.unique_id.is_empty() {
+        snap.entry.shared.unique_id.clone_from(&info.unique_id);
+    }
     if !info.hostname.is_empty() && info.hostname != "UNKNOWN" {
         snap.entry.shared.name = info.hostname.clone();
     }
-    if let Some(ref mac) = info.mac_address {
-        snap.entry.shared.mac = Some(mac.clone());
-    }
+    nightjar_policy::wol::remember_mac(&mut snap.entry.shared.mac, info.mac_address.as_deref());
     if info.https_port != 0 {
         snap.entry.shared.https_port = info.https_port;
     }
@@ -666,11 +749,19 @@ pub(super) fn apply_server_info(
         address: candidate.address.clone(),
         port: answered_port,
     });
-    if let Some(ref local_ip) = info.local_ip
+    // LocalIP can name a different adapter. A successful LAN probe is better
+    // evidence, and a reply via another path must not lose the old LAN address.
+    if candidate.slot != CandidateSlot::Local
+        && let Some(ref local_ip) = info.local_ip
         && !local_ip.is_empty()
         && !local_ip.starts_with("127.")
+        && !(vpn_active && is_wan_candidate(candidate) && snap.entry.local_endpoint.is_none())
     {
-        snap.entry.local_endpoint = EndpointSlot::new(local_ip, answered_port);
+        replace_slot_keeping_other(
+            &mut snap.entry.local_endpoint,
+            EndpointSlot::new(local_ip, answered_port),
+            &mut snap.entry.shared.other_addresses,
+        );
     }
     if let Some(ref external_ip) = info.external_ip
         && !external_ip.is_empty()
@@ -703,15 +794,25 @@ pub(super) fn merge_entry_in_memory(dst: &mut HostEntry, src: HostEntry) {
     if !src.shared.name.is_empty() {
         dst.shared.name = src.shared.name;
     }
-    if src.shared.mac.is_some() {
-        dst.shared.mac = src.shared.mac;
-    }
-    replace_slot_keeping_other(&mut dst.local_endpoint, src.local_endpoint, &mut dst.shared.other_addresses);
-    replace_slot_keeping_other(&mut dst.manual_endpoint, src.manual_endpoint, &mut dst.shared.other_addresses);
+    nightjar_policy::wol::remember_mac(&mut dst.shared.mac, src.shared.mac.as_deref());
+    replace_slot_keeping_other(
+        &mut dst.local_endpoint,
+        src.local_endpoint,
+        &mut dst.shared.other_addresses,
+    );
+    replace_slot_keeping_other(
+        &mut dst.manual_endpoint,
+        src.manual_endpoint,
+        &mut dst.shared.other_addresses,
+    );
     if src.ipv6_endpoint.is_some() {
         dst.ipv6_endpoint = src.ipv6_endpoint;
     }
-    replace_slot_keeping_other(&mut dst.remote_endpoint, src.remote_endpoint, &mut dst.shared.other_addresses);
+    replace_slot_keeping_other(
+        &mut dst.remote_endpoint,
+        src.remote_endpoint,
+        &mut dst.shared.other_addresses,
+    );
     for addr in src.shared.other_addresses {
         if !addr.is_empty() && !dst.shared.other_addresses.contains(&addr) {
             dst.shared.other_addresses.push(addr);
@@ -745,7 +846,13 @@ impl HostManager {
             Some(win) => {
                 t.poll_state.record_poll_success(now_ms);
                 let prev = t.snapshot.clone();
-                apply_server_info(&mut t.snapshot, &win.info, win.candidate.port, &win.candidate);
+                apply_server_info(
+                    &mut t.snapshot,
+                    &win.info,
+                    win.candidate.port,
+                    &win.candidate,
+                    self.inner.vpn_active.load(Ordering::Acquire),
+                );
                 t.snapshot.state = HostReachState::Online;
                 t.snapshot.another_certificate = false;
                 t.snapshot.unreachable = None;
@@ -785,9 +892,9 @@ impl HostManager {
                 (t.snapshot != prev, stop_internet)
             }
             None => {
-                let offline_now =
-                    t.poll_state
-                        .record_poll_failure(initial_state == HostReachState::Unknown);
+                let offline_now = t
+                    .poll_state
+                    .record_poll_failure(initial_state == HostReachState::Unknown);
                 let prev_state = t.snapshot.state;
                 let prev_cert_flag = t.snapshot.another_certificate;
                 let prev_unreach = t.snapshot.unreachable.clone();

@@ -2,7 +2,7 @@
 
 [Nightjar](../README.md) · [Download](../README.md#download) · [Settings reference](settings.md) · [Troubleshooting](TROUBLESHOOTING.md)
 
-Nightjar streams games from your PC to Android phones, tablets and handhelds, Android TV and Fire TV, and Windows, Linux and macOS computers. It works with any Moonlight-compatible host, such as Sunshine, Apollo, Vibepollo, Rubylight and NVIDIA GameStream, and turns on each host extension from the capabilities the host reports.
+Nightjar streams games from your PC to Android phones, tablets and handhelds, Android TV and Fire TV, iPhone and iPad, LG webOS TVs, and Windows, Linux and macOS computers. It works with any Moonlight-compatible host, such as Sunshine, Apollo, Vibepollo, Rubylight and NVIDIA GameStream, and turns on each host extension from the capabilities the host reports.
 
 Find your task below. Conventions used throughout:
 
@@ -19,7 +19,7 @@ New to Nightjar? Read the [quick start](quick-start.md): install a host, add the
 
 | I want to | Read |
 | --- | --- |
-| Install Nightjar | [Download](../README.md#download) · [Nightjar for macOS, Windows and Linux](../protocol/desktop/README.md) · [Steam Deck and Linux handhelds](steam-deck.md) · [LG webOS TVs](webos.md) |
+| Install Nightjar | [Download](../README.md#download) · [Nightjar for macOS, Windows and Linux](../protocol/desktop/README.md) · [iOS and iPadOS](ios.md) · [Apple TV](tvos.md) · [Steam Deck and Linux handhelds](steam-deck.md) · [LG webOS TVs](webos.md) |
 | Stream for the first time | [Quick start](quick-start.md) |
 | Pair with a PIN, a one-time PIN or a QR code | [Pairing and permissions](pairing.md) |
 | Know what Nightjar can do with my host | [Features](features.md) · [Host feature support](PARITY-MATRIX.md) |

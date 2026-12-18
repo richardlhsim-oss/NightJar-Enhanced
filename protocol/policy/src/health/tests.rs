@@ -46,7 +46,12 @@ fn replay(recording: &str) -> Vec<Report> {
 /// started there.
 fn replay_from(recording: &str, skip_us: u64) -> Vec<Report> {
     let mut lines = recording.lines().filter(|line| !line.starts_with('#'));
-    let fps: u32 = lines.next().and_then(|l| l.strip_prefix("fps ")).unwrap().parse().unwrap();
+    let fps: u32 = lines
+        .next()
+        .and_then(|l| l.strip_prefix("fps "))
+        .unwrap()
+        .parse()
+        .unwrap();
     let (mut late, mut health) = (crate::stats::LateFrames::default(), StreamHealth::default());
     let (mut rtp, mut at_us, mut tick_us) = (0u32, 1_000_000u64, 2_000_000u64);
     let mut reports = Vec::new();
@@ -65,7 +70,11 @@ fn replay_from(recording: &str, skip_us: u64) -> Vec<Report> {
         at_us += us.parse::<u64>().unwrap();
         while at_us >= tick_us {
             let now_ms = tick_us / 1000;
-            health.add(&Stats { late_frames: Some(late.tick(None)), fps, ..sample(now_ms, 0.5) });
+            health.add(&Stats {
+                late_frames: Some(late.tick(None)),
+                fps,
+                ..sample(now_ms, 0.5)
+            });
             reports.push(health.report(now_ms));
             tick_us += 1_000_000;
         }
@@ -81,10 +90,18 @@ fn frames_that_wifi_bunches_up_are_reported_as_bursts() {
     let reports = replay(include_str!("../../tests/arrivals/wifi-bursts-hevc-60.txt"));
     assert!(reports.len() >= 50, "{}", reports.len());
     for (second, report) in reports.iter().enumerate().skip(14) {
-        assert_eq!(report.findings, [Finding::Bursts], "second {second}: {report:?}");
+        assert_eq!(
+            report.findings,
+            [Finding::Bursts],
+            "second {second}: {report:?}"
+        );
         assert!(report.late_samples >= BURST_MIN_VOTES as usize);
     }
-    assert!(reports.last().unwrap().late_samples >= 20, "{:?}", reports.last());
+    assert!(
+        reports.last().unwrap().late_samples >= 20,
+        "{:?}",
+        reports.last()
+    );
 }
 
 #[test]
@@ -95,7 +112,10 @@ fn a_launch_early_in_the_stream_is_not_bursts() {
     for skip_ms in (0..=30_000).step_by(500) {
         let reports = replay_from(recording, skip_ms * 1000);
         for (second, report) in reports.iter().enumerate() {
-            assert!(!report.findings.contains(&Finding::Bursts), "skip {skip_ms} ms, second {second}: {report:?}");
+            assert!(
+                !report.findings.contains(&Finding::Bursts),
+                "skip {skip_ms} ms, second {second}: {report:?}"
+            );
         }
     }
 }
@@ -104,7 +124,10 @@ fn a_launch_early_in_the_stream_is_not_bursts() {
 fn one_run_of_late_seconds_is_not_bursts_unless_it_goes_on() {
     let late = |health: &mut StreamHealth, from: u64, to: u64, frames: u32| {
         for n in from..=to {
-            health.add(&Stats { late_frames: Some(frames), ..sample(n * 1000, 0.5) });
+            health.add(&Stats {
+                late_frames: Some(frames),
+                ..sample(n * 1000, 0.5)
+            });
         }
     };
     // Five late seconds in a row right after the start: one transition, two votes.
@@ -116,13 +139,30 @@ fn one_run_of_late_seconds_is_not_bursts_unless_it_goes_on() {
         let report = start.report(now);
         assert!(report.findings.is_empty(), "{now}: {report:?}");
     }
-    assert_eq!(start.report(15_000).late_samples, 5, "the report still counts every late second");
+    assert_eq!(
+        start.report(15_000).late_samples,
+        5,
+        "the report still counts every late second"
+    );
     // Late seconds without a break are no transition: they vote in full once the run is long.
     let mut steady = StreamHealth::default();
     late(&mut steady, 1, BURST_LONG_RUN as u64, 2);
-    assert!(steady.report(BURST_LONG_RUN as u64 * 1000).findings.is_empty());
-    late(&mut steady, BURST_LONG_RUN as u64 + 1, BURST_LONG_RUN as u64 + 1, 2);
-    assert_eq!(steady.report((BURST_LONG_RUN as u64 + 1) * 1000).findings, [Finding::Bursts]);
+    assert!(
+        steady
+            .report(BURST_LONG_RUN as u64 * 1000)
+            .findings
+            .is_empty()
+    );
+    late(
+        &mut steady,
+        BURST_LONG_RUN as u64 + 1,
+        BURST_LONG_RUN as u64 + 1,
+        2,
+    );
+    assert_eq!(
+        steady.report((BURST_LONG_RUN as u64 + 1) * 1000).findings,
+        [Finding::Bursts]
+    );
     // Three short runs apart are a pattern.
     let mut repeating = StreamHealth::default();
     for start in [1, 5, 9] {
@@ -130,6 +170,36 @@ fn one_run_of_late_seconds_is_not_bursts_unless_it_goes_on() {
         late(&mut repeating, start + 2, start + 3, 0);
     }
     assert_eq!(repeating.report(12_000).findings, [Finding::Bursts]);
+}
+
+#[test]
+fn periodic_stalls_detect_eight_and_ten_minute_cadences() {
+    for period_min in [8u64, 10u64] {
+        let period_ms = period_min * 60_000;
+        let mut health = StreamHealth::default();
+        // Four beats spaced by `period_ms` span `3 * period_ms` (up to 30 min), which fits within
+        // the 35-minute stall history window.
+        let mut now_ms = 60_000;
+        for beat in 0..4u64 {
+            let at = 60_000 + beat * period_ms;
+            health.add(&Stats {
+                loss_percent: Some(50.0),
+                ..sample(at, 1.0)
+            });
+            now_ms = at + 5_000;
+            health.add(&sample(now_ms, 1.0));
+        }
+        let report = health.report(now_ms);
+        assert_eq!(report.stalls, 4, "{period_min} min cadence: {report:?}");
+        assert_eq!(
+            report.stall_period_ms, period_ms,
+            "{period_min} min cadence: {report:?}"
+        );
+        assert!(
+            report.findings.contains(&Finding::Periodic),
+            "{period_min} min cadence: {report:?}"
+        );
+    }
 }
 
 #[test]
@@ -144,9 +214,15 @@ fn a_launch_and_a_switch_to_fullscreen_are_not_bursts() {
         let reports = replay(recording);
         assert!(reports.len() >= 50, "{}", reports.len());
         for (second, report) in reports.iter().enumerate() {
-            assert!(!report.findings.contains(&Finding::Bursts), "second {second}: {report:?}");
+            assert!(
+                !report.findings.contains(&Finding::Bursts),
+                "second {second}: {report:?}"
+            );
         }
-        assert!(reports.iter().any(|r| r.late_samples > 0), "late frames were seen, just not often");
+        assert!(
+            reports.iter().any(|r| r.late_samples > 0),
+            "late frames were seen, just not often"
+        );
     }
 }
 
@@ -163,4 +239,73 @@ fn no_frame_rate_means_no_budget() {
     let report = health.report(4000);
     assert_eq!((report.samples, report.stalls), (0, 0));
     assert!(report.recent);
+}
+
+#[test]
+fn decoder_fallback_without_decode_ms_catches_tv_throughput_and_queue_buildup() {
+    let tv_sample = |now_ms: u64| Stats {
+        now_ms,
+        recent_video: true,
+        fps: 60,
+        loss_percent: Some(0.0),
+        jitter_ms: Some(1.0),
+        decode_ms: None,
+        received_fps: Some(60.0),
+        released_fps: Some(60.0),
+        queue_ms: Some(16.0),
+        ..Stats::default()
+    };
+
+    // 1. Sustained decoded FPS falling behind received FPS (>= 15 fps) votes Decoder.
+    let mut behind = StreamHealth::default();
+    for n in 1..=4 {
+        behind.add(&Stats {
+            released_fps: Some(45.0),
+            ..tv_sample(n * 1000)
+        });
+    }
+    assert_eq!(behind.report(4000).findings, [Finding::Decoder]);
+
+    // 2. Low static-desktop FPS (< 15 fps) does not trigger throughput fallback.
+    let mut static_desktop = StreamHealth::default();
+    for n in 1..=4 {
+        static_desktop.add(&Stats {
+            received_fps: Some(10.0),
+            released_fps: Some(7.0),
+            ..tv_sample(n * 1000)
+        });
+    }
+    assert!(static_desktop.report(4000).findings.is_empty());
+
+    // 3. Saturated decoder/TV queue (>= max(budget*4, 50 ms)) without network loss votes Decoder.
+    let mut backed_up = StreamHealth::default();
+    for n in 1..=4 {
+        backed_up.add(&Stats {
+            queue_ms: Some(80.0),
+            ..tv_sample(n * 1000)
+        });
+    }
+    assert_eq!(backed_up.report(4000).findings, [Finding::Decoder]);
+
+    // 4. Queue buildup alongside network loss votes Network, not Decoder.
+    let mut net_loss = StreamHealth::default();
+    for n in 1..=4 {
+        net_loss.add(&Stats {
+            loss_percent: Some(5.0),
+            queue_ms: Some(80.0),
+            ..tv_sample(n * 1000)
+        });
+    }
+    assert_eq!(net_loss.report(4000).findings, [Finding::Network]);
+
+    // 5. When measured decode_ms is present and healthy, queue_ms alone does not vote Decoder.
+    let mut healthy_decode = StreamHealth::default();
+    for n in 1..=4 {
+        healthy_decode.add(&Stats {
+            decode_ms: Some(2.0),
+            queue_ms: Some(80.0),
+            ..tv_sample(n * 1000)
+        });
+    }
+    assert!(healthy_decode.report(4000).findings.is_empty());
 }

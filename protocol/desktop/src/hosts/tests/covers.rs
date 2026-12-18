@@ -248,8 +248,9 @@ fn covers_past_their_budget_are_given_up_longest_off_screen_first() {
     assert!(pc.art_dropped(1) && pc.art_dropped(2), "last shown two frames and one frame ago");
     assert!(cover_pixels(pc, 3).is_some() && cover_pixels(pc, 4).is_some());
     assert_eq!(hosts.art_used.len(), 2, "what is gone is no longer kept count of");
-    // What it leaves: the page's backdrop, and the version its file is found by.
-    assert!(pc.ambient.contains_key(&1) && pc.ambient_glow.contains_key(&1));
+    // What it leaves: the version its file is found by. The dropped cover's ambient
+    // and glow go with it, so ambients stay bounded by the same budget.
+    assert!(!pc.ambient.contains_key(&1) && !pc.ambient_glow.contains_key(&1), "its ambient goes with the cover");
     assert_eq!(pc.art_versions[&1], "v1");
 
     // A cover that is given up is asked for again where it is drawn, as it was.
@@ -299,6 +300,89 @@ fn a_cover_that_just_landed_is_not_the_first_to_go() {
     assert!(pc.art_dropped(1) && pc.art_dropped(2), "the two that were off screen before it came");
     assert!((3..=5).all(|app| cover_pixels(pc, app).is_some()));
     end_pass(&ctx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_saved_library_restores_only_the_matching_cover_before_reconnecting() {
+    let ctx = egui::Context::default();
+    let (store, dir) = art_store("restart");
+    let mut saved = library();
+    for (game, app) in saved.games.iter_mut().zip([7, 8]) {
+        game.app_id = app;
+        game.artwork.version = "v1".into();
+    }
+    store.save_library("uid", &saved.into()).unwrap();
+    let bytes = png([20, 200, 20]);
+    cover_file(&store, 7, &bytes);
+    let other = store.art_path("other", 8, "v1");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(other, &bytes).unwrap();
+    for version in ["", "old"] {
+        std::fs::write(store.art_path("uid", 8, version), &bytes).unwrap();
+    }
+
+    let (waker, woken) = telling_waker();
+    let mut hosts = Hosts::without_discovery(vec![paired_record("uid")], waker);
+    hosts.set_identity(Arc::new(ClientIdentity::generate().expect("a key")));
+    hosts.load_cached_libraries(&store);
+    let id = hosts.list[0].id;
+    assert!(hosts.list[0].art.is_empty(), "restoring titles starts no cover jobs");
+    assert_eq!(hosts.list[0].ui_view().cover_request(9), None, "outside the saved library");
+    for app in [7, 8] {
+        let pc = hosts.list[0].ui_view();
+        let version = pc.cover_request(app).expect("a visible saved tile checks its file");
+        assert_eq!(version, "v1");
+        hosts.request_art(id, app, version, &store);
+        assert_eq!(hosts.list[0].ui_view().cover_request(app), None, "already loading");
+        woken.recv_timeout(Duration::from_secs(20)).expect("disk lookup finished");
+        hosts.drain(&ctx);
+        hosts.list[0].reach = Reach::Offline;
+        assert_eq!(hosts.list[0].ui_view().cover_request(app), None, "only once while away");
+    }
+    assert_eq!(cover_pixels(&hosts.list[0], 7), Some([30, 40]));
+    assert!(hosts.list[0].ambient.contains_key(&7));
+    assert!(!hosts.list[0].art.contains_key(&8), "another host or cover version cannot stand in");
+    hosts.list[0].reach = Reach::Online;
+    assert_eq!(hosts.list[0].ui_view().cover_request(7), None);
+    assert_eq!(hosts.list[0].ui_view().cover_request(8), Some("v1"), "retry the miss online");
+    end_pass(&ctx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_offline_placeholder_never_queues_a_cover_download() {
+    use nightjar_policy::game_info::job::{Keys, Request};
+    struct Offline;
+    impl crate::game_info::Http for Offline {
+        fn send(&self, _: &Request) -> crate::game_info::Answer {
+            panic!("offline cover lookup contacted a service")
+        }
+    }
+
+    let (store, dir) = art_store("offline-placeholder");
+    let (waker, woken) = telling_waker();
+    let mut hosts = Hosts::without_discovery(vec![paired_record("uid")], waker);
+    hosts.set_identity(Arc::new(ClientIdentity::generate().expect("a key")));
+    let mut saved = library();
+    saved.games[0].app_id = 7;
+    saved.games[0].artwork.version = "v1".into();
+    hosts.list[0].native.library = Some(Arc::new(saved));
+    let keys = Keys { steamgriddb: "fixture".into(), ..Keys::default() };
+    hosts.game_info = Some(Arc::new(crate::game_info::GameInfo::new(&dir, keys, Box::new(Offline))));
+    let (worker, jobs) = channel();
+    hosts.cover_worker = Some(worker);
+    cover_file(&store, 7, include_bytes!("../../../../client/tests/fixtures/box-placeholder.png"));
+    let id = hosts.list[0].id;
+    hosts.request_art(id, 7, "v1", &store);
+    woken.recv_timeout(Duration::from_secs(20)).expect("the offline lookup finished");
+    hosts.drain(&egui::Context::default());
+    assert!(!hosts.list[0].art.contains_key(&7), "a miss, ready for another try online");
+    assert!(jobs.try_recv().is_err(), "no SteamGridDB download");
+    hosts.list[0].reach = Reach::Online;
+    hosts.request_art(id, 7, "v1", &store);
+    let job = jobs.recv_timeout(Duration::from_secs(20)).expect("online fallback still works");
+    assert_eq!((job.id, job.app, job.version.as_str()), (id, 7, "v1"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -647,6 +731,72 @@ fn corrupt_cached_cover_is_removed_instead_of_staying_stuck() {
     woken.recv_timeout(Duration::from_secs(10)).expect("cover job runs");
     hosts.drain(&ctx);
     assert!(!file.exists(), "corrupt non-placeholder cache must be removed");
+    end_pass(&ctx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hero_art_textures_are_bounded_by_lru_cap() {
+    let ctx = egui::Context::default();
+    let (store, dir) = art_store("hero-lru");
+    let mut hosts = Hosts::without_discovery(vec![paired_record("uid")], Arc::new(|| {}));
+    let id = hosts.list[0].id;
+    let total = (HERO_ART_CAP + 4) as i32;
+    for app in 1..=total {
+        Arc::make_mut(&mut hosts.list[0].hero_art_versions).insert(app, "v1".into());
+        let img = decode_image(&png_of([64, 36], [30, 80, 140])).expect("hero");
+        hosts
+            .sender
+            .send(Event::HeroArt {
+                id,
+                app,
+                version: "v1".into(),
+                image: Some(img),
+            })
+            .expect("hero channel");
+        hosts.drain(&ctx);
+        // Mark the newest hero as used on each frame so earlier frames age out first.
+        if let Some(Art::Ready(tex)) = hosts.list[0].hero_art.get(&app) {
+            cover_used(&ctx, tex);
+        }
+        hosts.covers_shown(&ctx, &store);
+    }
+    let ready: Vec<i32> = (1..=total)
+        .filter(|app| matches!(hosts.list[0].hero_art.get(app), Some(Art::Ready(_))))
+        .collect();
+    assert_eq!(ready.len(), HERO_ART_CAP, "hero VRAM must cap at {HERO_ART_CAP}: {ready:?}");
+    for evicted in 1..=(total - HERO_ART_CAP as i32) {
+        assert!(
+            matches!(hosts.list[0].hero_art.get(&evicted), Some(Art::Dropped)),
+            "oldest hero {evicted} should be LRU-evicted"
+        );
+    }
+    end_pass(&ctx);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn offline_host_loads_cached_hero_art_from_disk() {
+    let ctx = egui::Context::default();
+    let (store, dir) = art_store("hero-offline");
+    let (waker, woken) = telling_waker();
+    let mut hosts = Hosts::without_discovery(vec![paired_record("uid")], waker);
+    hosts.set_identity(Arc::new(ClientIdentity::generate().expect("identity")));
+    let id = hosts.list[0].id;
+    hosts.list[0].reach = Reach::Offline;
+    let hero_path = store.art_path("uid", 9, "hero-v1");
+    std::fs::create_dir_all(hero_path.parent().unwrap()).unwrap();
+    std::fs::write(&hero_path, png_of([128, 72], [80, 120, 200])).unwrap();
+
+    hosts.request_hero_art(id, 9, "v1", &store);
+    woken
+        .recv_timeout(Duration::from_secs(10))
+        .expect("offline hero art reads from cache");
+    hosts.drain(&ctx);
+    assert!(
+        matches!(hosts.list[0].hero_art.get(&9), Some(Art::Ready(_))),
+        "cached hero art must load even when host is offline"
+    );
     end_pass(&ctx);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,13 +1,60 @@
 #!/usr/bin/env python3
-"""Tests for play_upload.py's release notes, store listings and track release."""
+"""Tests for play_upload.py's release notes, store listings, track release and review guards."""
 
+import io
+import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import play_upload  # noqa: E402
+
+
+class FakeHttpError(Exception):
+    def __init__(self, status, content, message='http error'):
+        super().__init__(message)
+        self.resp = SimpleNamespace(status=status)
+        self.content = content
+
+
+class FakeRequest:
+    def __init__(self, result=None, error=None):
+        self._result = result
+        self._error = error
+
+    def execute(self):
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+class FakeEdits:
+    def __init__(self, *, commit_error=None, bundles=None):
+        self.commit_calls = []
+        self.delete_calls = []
+        self._commit_error = commit_error
+        self._bundles = bundles or []
+
+    def commit(self, **kwargs):
+        self.commit_calls.append(kwargs)
+        return FakeRequest(result={'id': kwargs['editId']}, error=self._commit_error)
+
+    def delete(self, **kwargs):
+        self.delete_calls.append(kwargs)
+        return FakeRequest(result={})
+
+    def bundles(self):
+        parent = self
+
+        class Bundles:
+            def list(self, **kwargs):
+                return FakeRequest(result={'bundles': parent._bundles})
+
+        return Bundles()
 
 
 class ReleaseNotesTest(unittest.TestCase):
@@ -120,6 +167,103 @@ class ReleaseNotesTest(unittest.TestCase):
                          {'name': '4.12.9', 'versionCodes': ['386'], 'status': 'completed'})
         notes = [{'language': 'en-US', 'text': 'x'}]
         self.assertEqual(play_upload.track_release(386, '4.12.9', 'draft', notes)['releaseNotes'], notes)
+
+    def test_is_in_review_error_matches_play_precondition_responses(self):
+        reason_payload = json.dumps({
+            'error': {
+                'code': 400,
+                'message': 'You already have changes in review.',
+                'status': 'FAILED_PRECONDITION',
+                'details': [{'reason': 'CHANGES_ALREADY_IN_REVIEW'}],
+            }
+        }).encode('utf-8')
+        self.assertTrue(play_upload.is_in_review_error(FakeHttpError(400, reason_payload)))
+
+        message_only_payload = json.dumps({
+            'error': {'code': 400, 'message': 'You already have changes in review. Wait for it to complete.'}
+        }).encode('utf-8')
+        self.assertTrue(play_upload.is_in_review_error(FakeHttpError(400, message_only_payload)))
+
+        other_400 = FakeHttpError(400, json.dumps({'error': {'message': play_upload.DRAFT_APP_ERROR}}).encode('utf-8'))
+        self.assertFalse(play_upload.is_in_review_error(other_400))
+
+        wrong_status = FakeHttpError(500, reason_payload)
+        self.assertFalse(play_upload.is_in_review_error(wrong_status))
+
+    def test_commit_edit_defaults_to_error_if_in_review(self):
+        edits = FakeEdits()
+        committed = play_upload.commit_edit(edits, 'edit-1', label='7.5.1', error_types=(FakeHttpError,))
+        self.assertTrue(committed)
+        self.assertEqual(edits.commit_calls, [{
+            'packageName': play_upload.PACKAGE,
+            'editId': 'edit-1',
+            'changesInReviewBehavior': 'ERROR_IF_IN_REVIEW',
+        }])
+        self.assertEqual(edits.delete_calls, [])
+
+    def test_commit_edit_cancel_in_review_passes_cancel_behavior(self):
+        edits = FakeEdits()
+        committed = play_upload.commit_edit(
+            edits, 'edit-2', cancel_in_review=True, label='7.5.1', error_types=(FakeHttpError,),
+        )
+        self.assertTrue(committed)
+        self.assertEqual(edits.commit_calls[0]['changesInReviewBehavior'], 'CANCEL_IN_REVIEW_AND_SUBMIT')
+
+    def test_commit_edit_skips_and_deletes_edit_when_in_review_and_skip_enabled(self):
+        payload = json.dumps({
+            'error': {
+                'code': 400,
+                'message': 'You already have changes in review.',
+                'details': [{'reason': 'CHANGES_ALREADY_IN_REVIEW'}],
+            }
+        }).encode('utf-8')
+        edits = FakeEdits(commit_error=FakeHttpError(400, payload))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            committed = play_upload.commit_edit(
+                edits, 'edit-3', skip_if_in_review=True, label='7.5.1 (437)', error_types=(FakeHttpError,),
+            )
+        self.assertFalse(committed)
+        self.assertEqual(edits.delete_calls, [{'packageName': play_upload.PACKAGE, 'editId': 'edit-3'}])
+        self.assertIn('::warning::', buf.getvalue())
+        self.assertIn('7.5.1 (437)', buf.getvalue())
+
+    def test_commit_edit_exits_and_deletes_edit_when_in_review_without_skip(self):
+        payload = json.dumps({
+            'error': {
+                'code': 400,
+                'message': 'You already have changes in review.',
+                'details': [{'reason': 'CHANGES_ALREADY_IN_REVIEW'}],
+            }
+        }).encode('utf-8')
+        edits = FakeEdits(commit_error=FakeHttpError(400, payload))
+        with self.assertRaises(SystemExit) as ctx:
+            play_upload.commit_edit(edits, 'edit-4', label='7.5.1 (437)', error_types=(FakeHttpError,))
+        self.assertEqual(edits.delete_calls, [{'packageName': play_upload.PACKAGE, 'editId': 'edit-4'}])
+        self.assertIn('--cancel-in-review', str(ctx.exception))
+
+    def test_commit_edit_reraises_unrelated_http_error(self):
+        error = FakeHttpError(403, b'{"error":{"message":"Release in track targeting no countries"}}')
+        edits = FakeEdits(commit_error=error)
+        with self.assertRaises(FakeHttpError):
+            play_upload.commit_edit(
+                edits, 'edit-5', skip_if_in_review=True, label='7.5.1', error_types=(FakeHttpError,),
+            )
+        self.assertEqual(edits.delete_calls, [])
+
+    def test_find_existing_bundle_version_code_matches_sha256(self):
+        sample = self.write('sample.aab', 'bundle-bytes')
+        digest = play_upload.file_sha256(sample)
+        edits = FakeEdits(bundles=[
+            {'versionCode': 435, 'sha256': '0' * 64},
+            {'versionCode': 436, 'sha256': digest.upper()},
+        ])
+        self.assertEqual(play_upload.find_existing_bundle_version_code(edits, 'edit-6', digest), 436)
+        self.assertIsNone(play_upload.find_existing_bundle_version_code(edits, 'edit-6', 'f' * 64))
+
+    def test_parse_args_rejects_mutually_exclusive_in_review_flags(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            play_upload.parse_args(['--sync-listing', '--metadata', str(self.root), '--cancel-in-review', '--skip-if-in-review'])
 
 
 if __name__ == '__main__':

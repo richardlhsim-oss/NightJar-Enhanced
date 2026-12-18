@@ -702,7 +702,7 @@ fn a_tv_leaves_out_the_settings_only_the_desktop_uses() {
         mk_keys.contains(&"mouse_mode") && mk_keys.contains(&"capture_system_keys"),
         "TV Mouse & keyboard should show mouse_mode and capture_system_keys: {mk_keys:?}"
     );
-    for desktop_only in ["clipboard_sync", "mouse_speed", "mouse_nav_buttons", "right_alt_as_meta"] {
+    for desktop_only in ["clipboard_sync", "mouse_speed", "mouse_nav_buttons", "right_alt_as_meta", "swap_macos_modifiers"] {
         assert!(!mk_keys.contains(&desktop_only), "{desktop_only} should stay hidden on TV: {mk_keys:?}");
     }
 }

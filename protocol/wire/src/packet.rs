@@ -2,13 +2,13 @@
 use crate::crypto;
 use anyhow::{Result, bail};
 
-pub const REPLAY_WINDOW: u32 = 4096;
+pub const REPLAY_WINDOW: u32 = 16384;
 /// Authenticate a message before recording its sequence. Moonlight numbers
 /// control messages with one counter across ENet channels, which are only
-/// ordered within themselves: a resent keyframe request can arrive after
-/// hundreds of 200 Hz motion reports on other channels. A 64-entry window
-/// rejected it as a replay (a stall of a second or two, or a stuck key);
-/// accept unseen sequences within a wider window instead.
+/// ordered within themselves: a resent keyframe request or KeyUp can arrive
+/// after thousands of 1000 Hz mouse, 400 Hz IMU, and gamepad reports on other
+/// channels. A 16384-entry window (2 KiB) covers ~7-10 s of retransmission
+/// under high-rate multi-channel load without rejecting late reliable packets.
 pub struct ReplayWindow {
     newest: Option<u32>,
     seen: Box<[u64; REPLAY_WINDOW as usize / 64]>,
@@ -111,27 +111,46 @@ pub fn decrypt_control(key: &[u8; 16], packet: &[u8], v2: bool) -> Result<(u32, 
     ControlCipher::new(key, v2).open(packet)
 }
 
-/// A control stream's AES-GCM key, expanded once rather than for every message
+/// Underlying AEAD of a [`ControlCipher`].
+enum ControlAead {
+    Aes128Gcm([u8; 16], Box<crypto::GcmKey>),
+    ChaCha20Poly1305([u8; 32], crate::aead_media::ChaChaKey),
+}
+
+/// A control stream's AEAD key, expanded once rather than for every message
 /// ([`encrypted_control`] and [`decrypt_control`] make one per call).
 pub struct ControlCipher {
-    key: [u8; 16],
     v2: bool,
-    gcm: crypto::GcmKey,
+    aead: ControlAead,
 }
 
 impl ControlCipher {
     pub fn new(key: &[u8; 16], v2: bool) -> Self {
         Self {
-            key: *key,
             v2,
             // Version 1's IV is 16 bytes, version 2's 12 ([`control_iv`]).
-            gcm: crypto::GcmKey::sized(key, !v2),
+            aead: ControlAead::Aes128Gcm(*key, Box::new(crypto::GcmKey::sized(key, !v2))),
         }
     }
 
-    /// Whether this is the cipher for `key` and protocol version `v2`.
+    /// Control cipher using ChaCha20-Poly1305 (always V2 12-byte IVs, negotiated via
+    /// `x-rl-cipher.choice:2`).
+    pub fn new_chacha20(key: &[u8; 32]) -> Self {
+        Self {
+            v2: true,
+            aead: ControlAead::ChaCha20Poly1305(*key, crate::aead_media::ChaChaKey::new(key)),
+        }
+    }
+
+    /// Whether this is the AES-128-GCM cipher for `key` and protocol version `v2`.
     pub fn is_for(&self, key: &[u8; 16], v2: bool) -> bool {
-        self.v2 == v2 && crypto::equal(&self.key, key)
+        self.v2 == v2 && matches!(&self.aead, ControlAead::Aes128Gcm(k, _) if crypto::equal(k, key))
+    }
+
+    /// Whether this is the ChaCha20-Poly1305 cipher for `key`.
+    pub fn is_for_chacha20(&self, key: &[u8; 32]) -> bool {
+        self.v2
+            && matches!(&self.aead, ControlAead::ChaCha20Poly1305(k, _) if crypto::equal(k, key))
     }
 
     /// Message `seq` from the host, of `kind`, as the client receives it.
@@ -148,7 +167,13 @@ impl ControlCipher {
         p.extend_from_slice(&kind.to_le_bytes());
         p.extend_from_slice(&(payload.len() as u16).to_le_bytes());
         p.extend_from_slice(payload);
-        let tag = self.gcm.seal_in_place(&iv[..iv_len], &mut p[24..])?;
+        let tag = match &self.aead {
+            ControlAead::Aes128Gcm(_, gcm) => gcm.seal_in_place(&iv[..iv_len], &mut p[24..])?,
+            ControlAead::ChaCha20Poly1305(_, chacha) => {
+                let nonce: &[u8; 12] = iv[..12].try_into().unwrap();
+                chacha.seal_in_place(nonce, &[], &mut p[24..])?
+            }
+        };
         p[8..24].copy_from_slice(&tag);
         Ok(p)
     }
@@ -178,7 +203,13 @@ impl ControlCipher {
         let seq = u32::from_le_bytes(packet[4..8].try_into().unwrap());
         let (iv, iv_len) = control_iv(seq, self.v2, b'C');
         let (tag, sealed) = (&packet[8..24], &packet[24..]);
-        let plain = self.gcm.open_into(&iv[..iv_len], tag, sealed, scratch)?;
+        let plain = match &self.aead {
+            ControlAead::Aes128Gcm(_, gcm) => gcm.open_into(&iv[..iv_len], tag, sealed, scratch)?,
+            ControlAead::ChaCha20Poly1305(_, chacha) => {
+                let nonce: &[u8; 12] = iv[..12].try_into().unwrap();
+                chacha.open_into(nonce, &[], tag, sealed, scratch)?
+            }
+        };
         if plain.len() < 4 {
             bail!("short decrypted control header");
         }
@@ -202,15 +233,37 @@ pub struct ControlCiphers {
 
 impl ControlCiphers {
     pub fn get(&mut self, key: &[u8; 16], v2: bool) -> &ControlCipher {
+        self.get_with_chacha(key, v2, None)
+    }
+
+    /// Returns the cached [`ControlCipher`], selecting ChaCha20-Poly1305 when `v2` and
+    /// `chacha_key` are both present and AES-128-GCM otherwise.
+    pub fn get_with_chacha(
+        &mut self,
+        key: &[u8; 16],
+        v2: bool,
+        chacha_key: Option<&[u8; 32]>,
+    ) -> &ControlCipher {
         let cipher = &mut self.cipher;
-        if cipher.as_ref().is_some_and(|c| !c.is_for(key, v2)) {
-            *cipher = None;
+        if let Some(chacha) = chacha_key.filter(|_| v2) {
+            if cipher.as_ref().is_some_and(|c| !c.is_for_chacha20(chacha)) {
+                *cipher = None;
+            }
+            #[cfg(test)]
+            if cipher.is_none() {
+                self.made += 1;
+            }
+            cipher.get_or_insert_with(|| ControlCipher::new_chacha20(chacha))
+        } else {
+            if cipher.as_ref().is_some_and(|c| !c.is_for(key, v2)) {
+                *cipher = None;
+            }
+            #[cfg(test)]
+            if cipher.is_none() {
+                self.made += 1;
+            }
+            cipher.get_or_insert_with(|| ControlCipher::new(key, v2))
         }
-        #[cfg(test)]
-        if cipher.is_none() {
-            self.made += 1;
-        }
-        cipher.get_or_insert_with(|| ControlCipher::new(key, v2))
     }
 }
 

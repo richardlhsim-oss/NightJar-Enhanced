@@ -210,7 +210,7 @@ final class GameHostActions {
     /** Opens the Couch Party Audio sheet over the stream with zero backdrop blur. */
     void showPartyAudio() {
         if (!game.connected || game.isFinishing() || game.conn == null) return;
-        com.limelight.binding.audio.MicRoute micRoute = new com.limelight.binding.audio.MicRoute(game);
+        com.limelight.binding.audio.MicRoute micRoute = game.conn.createMicrophoneRouteSnapshot();
         boolean btA2dpGuard = micRoute.isClassicA2dpVoiceGuardActive();
         com.limelight.ui.PartyAudioSheet sheet = new com.limelight.ui.PartyAudioSheet(game,
                 new com.limelight.ui.PartyAudioSheet.Callbacks() {
@@ -420,15 +420,30 @@ final class GameHostActions {
     void showHostWebUi() {
         String url = hostWebUiUrl();
         if (url == null) return;
+        ComputerDetails details = game.conn != null ? game.conn.getHostDetails() : null;
+        java.security.cert.X509Certificate cert = details != null ? details.serverCert : null;
+        String hostName = details != null ? details.displayName() : game.getIntent().getStringExtra(Game.EXTRA_PC_NAME);
+        String hostUuid = details != null && details.uuid != null
+                ? details.uuid : game.getIntent().getStringExtra(Game.EXTRA_PC_UUID);
+        String consoleCertSha256 = com.limelight.nativeapi.NativeCapabilities.consoleCertSha256(
+                com.limelight.nativeapi.KnownCapabilities.of(hostUuid));
         AlertDialog dialog = new NavigationDialogBuilder(game).setTitle(R.string.host_administration_menu)
                 .setMessage(game.getString(R.string.host_administration_help, url) + "\n\n" +
                         game.getString(R.string.stream_web_ui_leaves))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.host_administration_open, (prompt, which) -> game.streamMenuAction = () -> {
-                    try {
-                        game.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
-                    } catch (android.content.ActivityNotFoundException | SecurityException e) {
-                        game.messages.alert(R.string.host_administration_no_browser, Toast.LENGTH_LONG);
+                    if (cert != null || consoleCertSha256 != null) {
+                        Intent webUi = HostWebUiActivity.createIntent(game, url, hostName, cert, consoleCertSha256);
+                        if (hostUuid != null && !hostUuid.isEmpty()) {
+                            webUi.putExtra(HostWebUiActivity.EXTRA_HOST_UUID, hostUuid);
+                        }
+                        game.startActivity(webUi);
+                    } else {
+                        try {
+                            game.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                            game.messages.alert(R.string.host_administration_no_browser, Toast.LENGTH_LONG);
+                        }
                     }
                 }).create();
         menu.showStreamDialog(dialog);
@@ -463,9 +478,9 @@ final class GameHostActions {
     // A microphone that failed and was muted is said every time, since each unmute tries again.
     void showMicrophoneNotice() {
         if (game.conn == null || game.isFinishing() || game.isDestroyed()) return;
+        if (game.micButton != null) game.micButton.refresh();
         if (game.conn.takeMicrophoneFailure()) {
             game.messages.alert(game.getString(R.string.mic_failed), Toast.LENGTH_LONG);
-            if (game.micButton != null) game.micButton.refresh();
         }
         String text = microphoneNotice.next(com.limelight.binding.audio.MicNotice.text(game, game.conn.takeMicrophoneNotice()));
         if (text != null) game.messages.alert(text, Toast.LENGTH_LONG);
@@ -554,15 +569,21 @@ final class GameHostActions {
     void showUsbDevices() {
         if (!game.connected) return;
         com.limelight.binding.usb.UsbForwarding forwarding = usbForwarding();
+        java.util.List<android.hardware.usb.UsbDevice> allDevices = forwarding.allCandidates();
         java.util.List<android.hardware.usb.UsbDevice> devices = forwarding.candidates();
         com.google.android.material.dialog.MaterialAlertDialogBuilder builder = new NavigationDialogBuilder(game)
                 .setTitle(R.string.usb_forwarding_pick_title);
-        if (devices.isEmpty()) {
+        if (allDevices.isEmpty()) {
             builder.setMessage(R.string.usb_forwarding_none).setPositiveButton(android.R.string.ok, null);
+        } else if (devices.isEmpty()) {
+            builder.setMessage(R.string.usb_forwarding_all_hidden)
+                    .setPositiveButton(R.string.usb_forwarding_hidden_button, (dialog, which) -> showUsbIgnored(allDevices))
+                    .setNegativeButton(android.R.string.cancel, null);
         } else {
             CharSequence[] labels = new CharSequence[devices.size()];
             for (int i = 0; i < labels.length; i++) labels[i] = forwarding.label(devices.get(i));
             builder.setItems(labels, (dialog, which) -> forwarding.choose(devices.get(which)))
+                    .setPositiveButton(R.string.usb_forwarding_hidden_button, (dialog, which) -> showUsbIgnored(allDevices))
                     .setNeutralButton(R.string.usb_forwarding_auto_button, (dialog, which) -> showUsbAuto(devices))
                     .setNegativeButton(android.R.string.cancel, null);
         }
@@ -583,6 +604,29 @@ final class GameHostActions {
                 .setTitle(R.string.usb_forwarding_auto_title)
                 .setMultiChoiceItems(labels, ticked, (dialog, which, on) -> ticked[which] = on)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> forwarding.setAuto(devices, ticked))
+                .setNegativeButton(android.R.string.cancel, null)
+                .create());
+    }
+
+    // Ticks built-in or unwanted USB devices to hide from forwarding (deduplicated per vendor:product model).
+    private void showUsbIgnored(java.util.List<android.hardware.usb.UsbDevice> devices) {
+        if (!game.connected) return;
+        com.limelight.binding.usb.UsbForwarding forwarding = usbForwarding();
+        java.util.LinkedHashMap<String, android.hardware.usb.UsbDevice> uniqueByModel = new java.util.LinkedHashMap<>();
+        for (android.hardware.usb.UsbDevice device : devices) {
+            uniqueByModel.putIfAbsent(com.limelight.binding.usb.UsbForwarding.modelKey(device), device);
+        }
+        java.util.List<android.hardware.usb.UsbDevice> models = new java.util.ArrayList<>(uniqueByModel.values());
+        CharSequence[] labels = new CharSequence[models.size()];
+        boolean[] ticked = new boolean[models.size()];
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = com.limelight.binding.usb.UsbForwarding.name(models.get(i));
+            ticked[i] = forwarding.isIgnored(models.get(i));
+        }
+        menu.showStreamDialog(new NavigationDialogBuilder(game)
+                .setTitle(R.string.usb_forwarding_hidden_title)
+                .setMultiChoiceItems(labels, ticked, (dialog, which, on) -> ticked[which] = on)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> forwarding.setIgnored(models, ticked))
                 .setNegativeButton(android.R.string.cancel, null)
                 .create());
     }
@@ -821,5 +865,134 @@ final class GameHostActions {
                 game.useArr ? R.string.stream_android_arr : R.string.stream_android_max_refresh));
         menu.showStreamDialog(new NavigationDialogBuilder(game).setTitle(R.string.stream_host_status)
                 .setMessage(status).setPositiveButton(android.R.string.ok, null).create());
+    }
+
+    /** Opens the live Client-Side Audio-to-Haptics sheet from the Control Center Audio drawer. */
+    void showAudioHaptics() {
+        if (!game.connected || game.isFinishing() || game.audioHapticsEngine == null) return;
+        com.limelight.binding.audio.AudioHapticsEngine engine = game.audioHapticsEngine;
+        boolean hasPad = game.controllerHandler != null && game.controllerHandler.hasRumbleCapableController();
+        com.limelight.ui.AudioHapticsSheet sheet = new com.limelight.ui.AudioHapticsSheet(
+                game,
+                engine.getConfig(),
+                engine.getDetectedScene(),
+                hasPad,
+                new com.limelight.ui.AudioHapticsSheet.Callbacks() {
+                    @Override
+                    public void onConfigChanged(com.limelight.binding.audio.AudioHapticsEngine.Config next) {
+                        game.prefConfig.audioHaptics = next.enabled;
+                        game.prefConfig.audioHapticsScene = next.scene;
+                        game.prefConfig.audioHapticsTarget = next.target;
+                        game.prefConfig.audioHapticsIntensity = next.intensityPct;
+                        game.prefConfig.audioHapticsNoiseGate = next.noiseGatePct;
+                        DualScreen.saveSettings(
+                                android.preference.PreferenceManager.getDefaultSharedPreferences(game),
+                                game.getIntent(),
+                                editor -> editor
+                                        .putBoolean(com.limelight.preferences.PreferenceConfiguration.AUDIO_HAPTICS_PREF_STRING, next.enabled)
+                                        .putString(com.limelight.preferences.PreferenceConfiguration.AUDIO_HAPTICS_SCENE_PREF_STRING, next.scene)
+                                        .putString(com.limelight.preferences.PreferenceConfiguration.AUDIO_HAPTICS_TARGET_PREF_STRING, next.target)
+                                        .putInt(com.limelight.preferences.PreferenceConfiguration.AUDIO_HAPTICS_INTENSITY_PREF_STRING, next.intensityPct)
+                                        .putInt(com.limelight.preferences.PreferenceConfiguration.AUDIO_HAPTICS_NOISE_GATE_PREF_STRING, next.noiseGatePct));
+                        engine.updateConfig(next);
+                    }
+
+                    @Override
+                    public void onClosed() {
+                        engine.setOnDetectedSceneChanged(null);
+                    }
+                });
+        engine.setOnDetectedSceneChanged(scene -> game.runOnUiThread(() -> {
+            if (!game.isFinishing()) {
+                sheet.updateDetectedScene(scene);
+            }
+        }));
+        menu.showStreamDialog(sheet.dialog(), () -> engine.setOnDetectedSceneChanged(null));
+    }
+
+    /** Opens the in-stream Android microphone input switcher sheet with opt-in Bluetooth capture. */
+    void showMicInput() {
+        if (!game.connected || game.isFinishing() || game.conn == null) return;
+        com.limelight.binding.audio.MicRoute snapshot = game.conn.createMicrophoneRouteSnapshot();
+        com.limelight.ui.MicInputSheet sheet = new com.limelight.ui.MicInputSheet(
+                game,
+                snapshot,
+                new com.limelight.ui.MicInputSheet.Callbacks() {
+                    @Override
+                    public void onSelectionChanged(com.limelight.binding.audio.MicRoute.InputMode mode, boolean allowBluetoothMic) {
+                        game.prefConfig.micInputDevice = mode.key;
+                        game.prefConfig.micAllowBluetooth = allowBluetoothMic;
+                        DualScreen.saveSettings(
+                                android.preference.PreferenceManager.getDefaultSharedPreferences(game),
+                                game.getIntent(),
+                                editor -> editor
+                                        .putString(com.limelight.preferences.PreferenceConfiguration.MIC_INPUT_DEVICE_PREF_STRING, mode.key)
+                                        .putBoolean(com.limelight.preferences.PreferenceConfiguration.MIC_ALLOW_BLUETOOTH_PREF_STRING, allowBluetoothMic));
+                        if (game.conn != null) {
+                            game.conn.setMicrophoneInputSelection(mode.key, allowBluetoothMic);
+                        }
+                    }
+
+                    @Override
+                    public void onClosed() {
+                    }
+                });
+        menu.showStreamDialog(sheet.dialog());
+    }
+
+    /** Opens the USB Waveform Haptics (DualSense & Razer Kishi Sensa HD) and rumble fallback sheet. */
+    void showWaveformHaptics() {
+        if (!game.connected || game.isFinishing() || game.usbWaveformCompanion == null) return;
+        com.limelight.binding.input.haptics.UsbWaveformCompanion companion = game.usbWaveformCompanion;
+        companion.refresh();
+        final com.limelight.ui.WaveformHapticsSheet[] holder = new com.limelight.ui.WaveformHapticsSheet[1];
+        com.limelight.ui.WaveformHapticsSheet sheet = new com.limelight.ui.WaveformHapticsSheet(
+                game,
+                companion.getRoutes(),
+                game.prefConfig.waveformRumbleFallback,
+                new com.limelight.ui.WaveformHapticsSheet.Callbacks() {
+                    @Override
+                    public void onRequestPermission(String deviceKey) {
+                        companion.requestPermission(deviceKey);
+                    }
+
+                    @Override
+                    public void onToggleTestPulse(String deviceKey) {
+                        companion.toggleTestPulse(deviceKey);
+                    }
+
+                    @Override
+                    public void onFallbackToggled(boolean enabled) {
+                        game.prefConfig.waveformRumbleFallback = enabled;
+                        DualScreen.saveSettings(
+                                android.preference.PreferenceManager.getDefaultSharedPreferences(game),
+                                game.getIntent(),
+                                editor -> editor.putBoolean(
+                                        com.limelight.preferences.PreferenceConfiguration.WAVEFORM_RUMBLE_FALLBACK_PREF_STRING,
+                                        enabled));
+                        if (game.controllerHandler != null) {
+                            if (!enabled) {
+                                game.controllerHandler.resetWaveformFallback();
+                            }
+                            game.controllerHandler.resendControllerArrivals();
+                        }
+                    }
+
+                    @Override
+                    public void onClosed() {
+                        companion.setOnRoutesChanged(null);
+                        companion.cancelAllTests();
+                    }
+                });
+        holder[0] = sheet;
+        companion.setOnRoutesChanged(() -> {
+            if (!game.isFinishing() && holder[0] != null) {
+                holder[0].update(companion.getRoutes(), game.prefConfig.waveformRumbleFallback);
+            }
+        });
+        menu.showStreamDialog(sheet.dialog(), () -> {
+            companion.setOnRoutesChanged(null);
+            companion.cancelAllTests();
+        });
     }
 }

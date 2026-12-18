@@ -50,7 +50,11 @@ public class GameHdrFormatTest {
     }
 
     private static int refusals() {
-        return LimeLog.getRedactedLog().split(REFUSED, -1).length - 1;
+        return countLog(REFUSED);
+    }
+
+    private static int countLog(String needle) {
+        return LimeLog.getRedactedLog().split(java.util.regex.Pattern.quote(needle), -1).length - 1;
     }
 
     private static boolean staticOnly(Game game) {
@@ -74,5 +78,64 @@ public class GameHdrFormatTest {
         Game game = created("auto");
         assertEquals(before, refusals());
         assertFalse(staticOnly(game));
+    }
+
+    @Test
+    public void hdrMaxBrightnessSetsWindowBrightnessInForegroundHdrAndRestoresOnPauseOrSdr() {
+        Context context = RuntimeEnvironment.getApplication();
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putBoolean("checkbox_hdr_max_brightness", true).commit();
+        try {
+            String appliedMsg = "HDR screen brightness override applied (1.0)";
+            String restoredMsg = "HDR screen brightness override restored";
+            Game game = created("auto");
+            int appliedBefore = countLog(appliedMsg);
+            int restoredBefore = countLog(restoredMsg);
+
+            game.foreground = true;
+            game.streamHdr = true;
+            game.videoOutput.updateHdrMaxBrightness();
+            assertEquals(1.0f, game.getWindow().getAttributes().screenBrightness, 0.001f);
+            assertEquals(appliedBefore + 1, countLog(appliedMsg));
+            assertEquals(restoredBefore, countLog(restoredMsg));
+
+            // Repeated updates with unchanged state do not spam the log.
+            game.videoOutput.updateHdrMaxBrightness();
+            assertEquals(appliedBefore + 1, countLog(appliedMsg));
+            assertEquals(restoredBefore, countLog(restoredMsg));
+
+            // Host reporting HDR disabled mid-stream (or an SDR stream with HDR requested) restores normal brightness.
+            assertNotNull(game.decoderRenderer);
+            game.setHdrMode(false, null);
+            assertEquals(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                    game.getWindow().getAttributes().screenBrightness, 0.001f);
+            assertEquals(appliedBefore + 1, countLog(appliedMsg));
+            assertEquals(restoredBefore + 1, countLog(restoredMsg));
+
+            game.setHdrMode(true, null);
+            assertEquals(1.0f, game.getWindow().getAttributes().screenBrightness, 0.001f);
+            assertEquals(appliedBefore + 2, countLog(appliedMsg));
+            assertEquals(restoredBefore + 1, countLog(restoredMsg));
+
+            // Leaving foreground restores system brightness.
+            game.foreground = false;
+            game.videoOutput.updateHdrMaxBrightness();
+            assertEquals(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                    game.getWindow().getAttributes().screenBrightness, 0.001f);
+            assertEquals(appliedBefore + 2, countLog(appliedMsg));
+            assertEquals(restoredBefore + 2, countLog(restoredMsg));
+
+            // SDR streams never force max brightness even when the toggle is enabled, and do not re-log restore.
+            game.foreground = true;
+            game.streamHdr = false;
+            game.videoOutput.updateHdrMaxBrightness();
+            assertEquals(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                    game.getWindow().getAttributes().screenBrightness, 0.001f);
+            assertEquals(appliedBefore + 2, countLog(appliedMsg));
+            assertEquals(restoredBefore + 2, countLog(restoredMsg));
+        } finally {
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                    .remove("checkbox_hdr_max_brightness").commit();
+        }
     }
 }

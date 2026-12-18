@@ -2,15 +2,20 @@ package com.limelight.console;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.TypedArray;
 import android.os.Build;
 import android.preference.PreferenceManager;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.TextView;
+
+import androidx.appcompat.view.ContextThemeWrapper;
 
 import com.limelight.PcViewLifecycleTest;
 import com.limelight.R;
@@ -165,7 +170,7 @@ public class GameDetailLayoutTest {
         }
     }
 
-    /** Held upright the page is the sheet on the game's ambient: the cover above it, and Play across the sheet on the first screen. */
+    /** Held upright the page reveals unobstructed hero art above the sheet with compact horizontal poster + title and Play on the first screen. */
     @Test
     @Config(qualifiers = "w360dp-h640dp-port-xhdpi")
     public void uprightThePageIsTheSheetUnderTheCoverWithPlayOnTheFirstScreen() throws Exception {
@@ -173,11 +178,17 @@ public class GameDetailLayoutTest {
         try {
             GameDetailShellTest.Detail page = page(controller, 1.3f);
             assertNotNull("the page sits on the game's ambient", page.findViewById(R.id.detail_backdrop));
+            View spacer = page.findViewById(R.id.detail_hero_spacer);
             View sheet = page.findViewById(R.id.detail_sheet);
             View cover = page.findViewById(R.id.detail_poster);
+            View title = page.findViewById(R.id.detail_title);
             View play = page.findViewById(R.id.detail_play);
+            assertNotNull(spacer);
             assertNotNull(sheet);
-            assertTrue("the cover is above the sheet", bottomOnScreen(cover) <= bottomOnScreen(sheet) - sheet.getHeight());
+            assertTrue("unobstructed sharp hero art sits above the sheet", spacer.getHeight() > 0);
+            assertTrue("hero spacer is above the sheet", bottomOnScreen(spacer) <= bottomOnScreen(sheet) - sheet.getHeight() + 2);
+            assertTrue("compact horizontal cover stands beside the title inside the sheet",
+                    cover.getRight() <= title.getLeft() + cover.getWidth());
             assertTrue(play instanceof com.limelight.ui.GlassButton);
             assertEquals("Play spans the sheet", sheet.getWidth() - sheet.getPaddingLeft() - sheet.getPaddingRight(), play.getWidth());
             assertEquals(View.VISIBLE, page.findViewById(R.id.detail_chips).getVisibility());
@@ -227,5 +238,147 @@ public class GameDetailLayoutTest {
         } finally {
             controller.pause().stop().destroy();
         }
+    }
+
+    private static int dimensionPixelSizeAttr(Context themed, int styleRes, int attr) {
+        TypedArray a = themed.obtainStyledAttributes(styleRes, new int[] {attr});
+        try {
+            return a.getDimensionPixelSize(0, -1);
+        } finally {
+            a.recycle();
+        }
+    }
+
+    private static float dimensionAttr(Context themed, int styleRes, int attr) {
+        TypedArray a = themed.obtainStyledAttributes(styleRes, new int[] {attr});
+        try {
+            return a.getDimension(0, -1f);
+        } finally {
+            a.recycle();
+        }
+    }
+
+    private static void assertDetailTitleLineHeight(GameDetailShellTest.Detail page) {
+        TextView title = page.findViewById(R.id.detail_title);
+        assertNotNull(title);
+        float textSize = title.getTextSize();
+        int lineHeight = title.getLineHeight();
+        assertTrue("detail_title lineHeight " + lineHeight + " must clear textSize " + textSize + " * 1.15",
+                lineHeight >= textSize * 1.15f);
+        assertTrue("long title should wrap onto at least two lines", title.getLineCount() >= 2);
+        int baselineStep = title.getLayout().getLineBaseline(1) - title.getLayout().getLineBaseline(0);
+        assertTrue("wrapped title baseline step " + baselineStep + " must clear textSize " + textSize + " * 1.15",
+                baselineStep >= textSize * 1.15f);
+    }
+
+    private static void assertStyleLineHeights(Context themed, int[] styles) {
+        for (int styleRes : styles) {
+            String name = themed.getResources().getResourceEntryName(styleRes);
+            float textSize = dimensionAttr(themed, styleRes, android.R.attr.textSize);
+            int androidLineHeight = dimensionPixelSizeAttr(themed, styleRes, android.R.attr.lineHeight);
+            int compatLineHeight = dimensionPixelSizeAttr(themed, styleRes, androidx.appcompat.R.attr.lineHeight);
+            assertTrue(name + " textSize must resolve", textSize > 0f);
+            assertTrue(name + " android:lineHeight must resolve", androidLineHeight > 0);
+            assertEquals(name + " android:lineHeight must match compat lineHeight", compatLineHeight, androidLineHeight);
+            assertTrue(name + " lineHeight " + androidLineHeight + " must clear textSize " + textSize + " * 1.15",
+                    androidLineHeight >= textSize * 1.15f);
+        }
+    }
+
+    /** Regression (nightjar#319): portrait sheet title wraps with breathing room rather than inheriting LabelLarge's 20sp line height. */
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-xhdpi")
+    public void portraitDetailTitleResolvesNonOverlappingLineHeight() throws Exception {
+        ActivityController<GameDetailShellTest.Detail> controller = open(1f);
+        try {
+            GameDetailShellTest.Detail page = page(controller, 1f);
+            assertNotNull("portrait layout uses the sheet", page.findViewById(R.id.detail_sheet));
+            assertDetailTitleLineHeight(page);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    /** Regression (nightjar#319): landscape hero title wraps with 46sp line height rather than inheriting LabelLarge's 20sp. */
+    @Test
+    @Config(qualifiers = "w740dp-h336dp-land-xhdpi")
+    public void landscapeDetailTitleResolvesNonOverlappingLineHeight() throws Exception {
+        ActivityController<GameDetailShellTest.Detail> controller = open(1f);
+        try {
+            GameDetailShellTest.Detail page = page(controller, 1f);
+            assertNull("landscape layout is not the portrait sheet", page.findViewById(R.id.detail_sheet));
+            assertNotNull("landscape layout keeps the back pill", page.findViewById(R.id.detail_back));
+            assertDetailTitleLineHeight(page);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    /** Regression (nightjar#319): TV game detail title uses Display's 44sp line height rather than HeadlineLarge's 40sp. */
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void tvDetailTitleResolvesNonOverlappingLineHeight() throws Exception {
+        ActivityController<GameDetailShellTest.Detail> controller = open(1f);
+        try {
+            GameDetailShellTest.Detail page = page(controller, 1f);
+            assertNull("TV layout has no back pill", page.findViewById(R.id.detail_back));
+            assertDetailTitleLineHeight(page);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    /** Regression (nightjar#319): TextAppearance.Nightjar.Glass.Hero and all Nightjar text styles set android:lineHeight for API 28+. */
+    @Test
+    public void heroAndNightjarTextStylesResolveMatchingAndroidLineHeight() {
+        Context themed = new ContextThemeWrapper(context, R.style.AppTheme);
+        int heroLineHeight = dimensionPixelSizeAttr(themed, R.style.TextAppearance_Nightjar_Glass_Hero, android.R.attr.lineHeight);
+        int expectedHeroLineHeight = Math.round(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, 46f, themed.getResources().getDisplayMetrics()));
+        assertEquals("Hero android:lineHeight resolves 46sp", expectedHeroLineHeight, heroLineHeight);
+
+        assertStyleLineHeights(themed, new int[] {
+                R.style.TextAppearance_Nightjar_Glass_Section,
+                R.style.TextAppearance_Nightjar_Glass_Tab,
+                R.style.TextAppearance_Nightjar_Glass_Capsule,
+                R.style.TextAppearance_Nightjar_Glass_Play,
+                R.style.TextAppearance_Nightjar_Glass_Hero,
+                R.style.TextAppearance_Nightjar_Glass_SheetTitle,
+                R.style.TextAppearance_Nightjar_Display,
+                R.style.TextAppearance_Nightjar_ScreenTitle,
+                R.style.TextAppearance_Nightjar_Title,
+                R.style.TextAppearance_Nightjar_Body,
+                R.style.TextAppearance_Nightjar_Supporting,
+                R.style.TextAppearance_Nightjar_Label,
+                R.style.TextAppearance_Nightjar_Caption,
+                R.style.TextAppearance_Nightjar_CardChip,
+                R.style.TextAppearance_Nightjar_CardChip_Compact,
+                R.style.TextAppearance_Nightjar_CardChip_Small,
+                R.style.TextAppearance_Nightjar_TileCount,
+                R.style.TextAppearance_Nightjar_TvChip,
+                R.style.TextAppearance_Nightjar_TileName,
+                R.style.TextAppearance_Nightjar_Tile,
+                R.style.TextAppearance_Nightjar_StreamMenuTitle,
+                R.style.TextAppearance_Nightjar_TileDetail,
+        });
+    }
+
+    /** Regression (nightjar#319): TV text style overrides also resolve matching android:lineHeight values. */
+    @Test
+    @Config(qualifiers = "television")
+    public void televisionTextStylesResolveMatchingAndroidLineHeight() {
+        Context themed = new ContextThemeWrapper(context, R.style.DarkTheme);
+        assertStyleLineHeights(themed, new int[] {
+                R.style.TextAppearance_Nightjar_ScreenTitle,
+                R.style.TextAppearance_Nightjar_Title,
+                R.style.TextAppearance_Nightjar_Body,
+                R.style.TextAppearance_Nightjar_Supporting,
+                R.style.TextAppearance_Nightjar_Label,
+                R.style.TextAppearance_Nightjar_Caption,
+                R.style.TextAppearance_Nightjar_Tile,
+                R.style.TextAppearance_Nightjar_TileDetail,
+                R.style.TextAppearance_Nightjar_StreamMenuTitle,
+                R.style.TextAppearance_Nightjar_Display,
+        });
     }
 }

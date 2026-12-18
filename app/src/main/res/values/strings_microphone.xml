@@ -30,4 +30,34 @@
     <string name="mic_effects_missing">Not on this device: %1$s. The microphone is sent without this processing.</string>
     <string name="mic_effect_not_on_device">Not on this device</string>
     <string name="mic_failed">The microphone stopped working, so it is muted now. Unmute it to try again.</string>
+    <string name="title_list_mic_input_device">Microphone input</string>
+    <string name="summary_list_mic_input_device">Choose which Android microphone input to send. Automatic keeps classic Bluetooth headphones in stereo by using the built-in microphone.</string>
+    <string name="mic_input_auto">Automatic</string>
+    <string name="mic_input_builtin">Built-in microphone</string>
+    <string name="mic_input_wired">Wired headset</string>
+    <string name="mic_input_usb">USB microphone</string>
+    <string name="mic_input_bluetooth">Bluetooth headset</string>
+    <string-array name="mic_input_device_names">
+        <item>@string/mic_input_auto</item>
+        <item>@string/mic_input_builtin</item>
+        <item>@string/mic_input_wired</item>
+        <item>@string/mic_input_usb</item>
+        <item>@string/mic_input_bluetooth</item>
+    </string-array>
+    <string-array name="mic_input_device_values" translatable="false">
+        <item>auto</item>
+        <item>builtin</item>
+        <item>wired</item>
+        <item>usb</item>
+        <item>bluetooth</item>
+    </string-array>
+    <string name="title_checkbox_mic_allow_bluetooth">Allow Bluetooth headset microphone</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Capture from classic Bluetooth headsets (HFP/SCO). While active, classic Bluetooth game audio switches from stereo to mono hands-free quality; LE Audio headsets stay stereo.</string>
+    <string name="stream_mic_input_menu">Microphone input</string>
+    <string name="mic_input_sheet_active">Active input: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Not connected</string>
+    <string name="mic_input_sheet_a2dp_protected">Classic Bluetooth headphones are kept in stereo (using built-in microphone).</string>
+    <string name="mic_input_sheet_bt_sco_active">Classic Bluetooth headset mic is active (game audio uses mono hands-free profile).</string>
+    <string name="mic_input_sheet_bt_blocked">Enable \"Allow Bluetooth headset microphone\" below to capture from a classic Bluetooth headset.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Enabling this allows classic Bluetooth headset capture, which drops classic Bluetooth audio from stereo (A2DP) to mono (HFP) while unmuted. LE Audio stays stereo.</string>
 </resources>

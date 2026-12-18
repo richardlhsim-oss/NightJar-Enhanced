@@ -23,9 +23,16 @@ public class NvHTTPUserAgentTest {
             "<HardwareMetricsVersion>1</HardwareMetricsVersion><Permission>" + ComputerDetails.PERMISSION_VIEW + "</Permission></root>";
 
     @Test
-    public void theUserAgentNamesTheAppVersion() {
-        assertEquals("Nightjar/" + BuildConfig.VERSION_NAME, NvHTTP.USER_AGENT);
-        assertTrue(NvHTTP.USER_AGENT, NvHTTP.USER_AGENT.matches("Nightjar/\\d+\\.\\d+\\.\\d+\\S*"));
+    public void theWireUserAgentHasNoVersionComponent() throws Exception {
+        try (TestHttpServer server = new TestHttpServer(req -> TestHttpServer.Response.json(200, EMPTY))) {
+            NvHTTP http = server.newClient();
+            http.getComputerDetails(METRICS_SERVERINFO);
+            http.getHardwareMetrics();
+            String sent = server.requests().get(0).header("User-Agent");
+            assertEquals("Nightjar", sent);
+            assertFalse(sent, sent.contains("/"));
+            assertFalse(sent, sent.contains(BuildConfig.VERSION_NAME));
+        }
     }
 
     @Test
@@ -42,7 +49,8 @@ public class NvHTTPUserAgentTest {
             http.getHardwareMetrics();
             assertEquals(2, server.requests().size());
             for (TestHttpServer.RecordedRequest req : server.requests()) {
-                assertEquals(NvHTTP.USER_AGENT, req.header("User-Agent"));
+                // Privacy: the wire User-Agent is plain "Nightjar", with no version.
+                assertEquals("Nightjar", req.header("User-Agent"));
             }
         }
     }
@@ -54,7 +62,7 @@ public class NvHTTPUserAgentTest {
             http.getComputerDetails(METRICS_SERVERINFO);
             http.getHardwareMetrics();
             assertEquals(1, server.requests().size());
-            assertEquals(NvHTTP.USER_AGENT, server.requests().get(0).header("User-Agent"));
+            assertEquals("Nightjar", server.requests().get(0).header("User-Agent"));
         }
     }
 }

@@ -167,10 +167,10 @@ public class FileTransferActivity extends NightjarActivity implements FileTransf
             work.shareConsumed = state != null && state.getBoolean("files_share_consumed", false);
             work.uuid = chosenPc(getIntent());
             int refused = 0;
-            Uri report = forReport(getIntent()) ? ProblemReport.reportUri() : null;
+            Uri[] reports = forReport(getIntent()) ? ProblemReport.reportUris() : null;
             if (!work.shareConsumed) {
                 for (Uri uri : sharedUris(getIntent())) {
-                    if (sendable(uri, getPackageName(), FileShareIntents.providerPackage(this, uri), report)) {
+                    if (sendable(uri, getPackageName(), FileShareIntents.providerPackage(this, uri), reports)) {
                         work.waiting.add(uri);
                     } else {
                         refused++;
@@ -206,8 +206,8 @@ public class FileTransferActivity extends NightjarActivity implements FileTransf
         return FileShareIntents.sendable(uri, ownPackage, providerPackage);
     }
 
-    static boolean sendable(Uri uri, String ownPackage, String providerPackage, Uri report) {
-        return FileShareIntents.sendable(uri, ownPackage, providerPackage, report);
+    static boolean sendable(Uri uri, String ownPackage, String providerPackage, Uri... reports) {
+        return FileShareIntents.sendable(uri, ownPackage, providerPackage, reports);
     }
 
     static boolean forReport(Intent intent) {

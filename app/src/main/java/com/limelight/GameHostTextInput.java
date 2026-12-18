@@ -30,6 +30,8 @@ final class GameHostTextInput {
     private final GameKeyboardInput owner;
     // How much of the window's bottom the soft keyboard covers, from the last inset dispatch.
     private int keyboardInsetBottom;
+    // Tracks whether the IME was reported visible so hiding it revokes StreamView's InputConnection.
+    private boolean imeWasVisible;
     // The layout last reported to the host this connection, or null.
     private String reportedKeyboardLayout;
 
@@ -44,8 +46,10 @@ final class GameHostTextInput {
     // the keyboard layout to a host that takes it (0x553E).
     void requestTextInput() {
         reportedKeyboardLayout = null;
+        imeWasVisible = false;
         hostKeyboard.reset();
         updateKeyboardPan();
+        game.streamView.setTextInputEnabled(false);
         game.streamView.setHostTextField(null);
         reportKeyboardLayout();
         if (game.conn == null || !game.conn.canSendInput() || !game.prefConfig.keyboardFollowsTextFields ||
@@ -139,6 +143,7 @@ final class GameHostTextInput {
         }
         owner.hideKeyboardOverlay();
         game.touchInput.setInputGrabState(true);
+        game.streamView.setTextInputEnabled(true);
         game.streamView.requestFocus();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             game.getWindow().getInsetsController().show(WindowInsets.Type.ime());
@@ -197,6 +202,12 @@ final class GameHostTextInput {
         if (hostKeyboard.onVisibility(visible, SystemClock.uptimeMillis())) {
             LimeLog.info(hostKeyboard.visible() ? "Soft keyboard shown" : "Soft keyboard hidden");
         }
+        if (visible) {
+            imeWasVisible = true;
+        } else if (imeWasVisible) {
+            imeWasVisible = false;
+            game.streamView.setTextInputEnabled(false);
+        }
         if (!visible && game.connected && game.streamMenu == null) {
             game.videoOutput.hideSystemUi(150);
         }
@@ -238,6 +249,7 @@ final class GameHostTextInput {
             owner.hideKeyboardOverlay();
             owner.hidePcKeyboard();
             game.touchInput.setInputGrabState(true);
+            game.streamView.setTextInputEnabled(true);
         }
         game.streamView.requestFocus();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -254,6 +266,10 @@ final class GameHostTextInput {
                 inputManager.showSoftInput(game.streamView, 0);
             }
         }
+        if (visible) {
+            imeWasVisible = false;
+            game.streamView.setTextInputEnabled(false);
+        }
     }
 
     /**
@@ -268,6 +284,10 @@ final class GameHostTextInput {
             InputMethodManager inputManager = (InputMethodManager) game.getSystemService(Context.INPUT_METHOD_SERVICE);
             inputManager.hideSoftInputFromWindow(game.streamView.getWindowToken(), 0);
         }
+        imeWasVisible = false;
+        if (game.streamView != null) {
+            game.streamView.setTextInputEnabled(false);
+        }
     }
 
     void hideSystemKeyboard() {
@@ -279,6 +299,10 @@ final class GameHostTextInput {
         } else {
             InputMethodManager inputManager = (InputMethodManager) game.getSystemService(Context.INPUT_METHOD_SERVICE);
             inputManager.hideSoftInputFromWindow(game.streamView.getWindowToken(), 0);
+        }
+        imeWasVisible = false;
+        if (game.streamView != null) {
+            game.streamView.setTextInputEnabled(false);
         }
     }
 }

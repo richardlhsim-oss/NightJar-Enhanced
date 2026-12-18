@@ -8,6 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nightjar_core::control::ptype;
+use rubylight_protocol::direct_input::{
+    is_direct_input, DatagramRef as DirectDatagramRef, KEY_BLOCK as DIRECT_KEY_BLOCK,
+};
 use rubylight_protocol::roaming::{is_roaming, Datagram, Header, Payload};
 use rubylight_wire::mic as host_mic;
 use rubylight_wire::packet::{decrypt_control, encrypted_control};
@@ -69,6 +72,7 @@ fn serve_media(socket: UdpSocket, media: Media, state: Arc<Mutex<MediaState>>) {
 struct Roamable {
     socket: UdpSocket,
     roaming: Vec<(SocketAddr, Vec<u8>)>,
+    direct_inputs: Vec<(Instant, Vec<u8>)>,
     /// (new, old): where a roamed client is now, and the address ENet knows it by.
     moved: Option<(SocketAddr, SocketAddr)>,
 }
@@ -99,6 +103,10 @@ impl rusty_enet::Socket for Roamable {
                 Ok((length, from)) if is_roaming(&buffer[..length]) => {
                     self.roaming.push((from, buffer[..length].to_vec()));
                 }
+                Ok((length, _from)) if is_direct_input(&buffer[..length]) => {
+                    self.direct_inputs
+                        .push((Instant::now(), buffer[..length].to_vec()));
+                }
                 Ok((length, from)) => {
                     let from = match self.moved {
                         Some((new, old)) if from == new => old,
@@ -118,6 +126,17 @@ impl rusty_enet::Socket for Roamable {
             }
         }
     }
+}
+
+fn direct_gcm() -> aes_gcm::Aes128Gcm {
+    use aes_gcm::aead::generic_array::GenericArray;
+    use aes_gcm::aes::cipher::BlockEncrypt;
+    use aes_gcm::aes::Aes128;
+    use aes_gcm::KeyInit;
+    let ecb = Aes128::new(GenericArray::from_slice(&KEY));
+    let mut key_block = GenericArray::from(DIRECT_KEY_BLOCK);
+    ecb.encrypt_block(&mut key_block);
+    aes_gcm::Aes128Gcm::new(&key_block)
 }
 
 fn roam_gcm() -> aes_gcm::Aes128Gcm {
@@ -363,12 +382,14 @@ fn start_host_options(
         let socket = Roamable {
             socket: control_socket,
             roaming: Vec::new(),
+            direct_inputs: Vec::new(),
             moved: None,
         };
         let mut host = Host::new(socket, settings).unwrap();
         let mut peer = None;
         let mut sequence = 0u32;
         let gcm = roam_gcm();
+        let direct_cipher = direct_gcm();
         let mut roam_seq = 0u32;
         // Roaming as the host's `Roaming`: the client's control address, its last seq, the
         // challenge (address, nonce_c, challenge) pending for a new address and the one for
@@ -405,6 +426,26 @@ fn start_host_options(
                         disconnected.store(true, Ordering::SeqCst);
                         return;
                     }
+                }
+            }
+            for (at, data) in std::mem::take(&mut host.socket_mut().direct_inputs) {
+                use aes_gcm::aead::generic_array::GenericArray;
+                use aes_gcm::aead::AeadInPlace;
+                let Ok(parsed) = DirectDatagramRef::parse(&data) else {
+                    continue;
+                };
+                let mut plain = parsed.ciphertext.to_vec();
+                if direct_cipher
+                    .decrypt_in_place_detached(
+                        GenericArray::from_slice(&parsed.header.nonce()),
+                        &parsed.header.aad(),
+                        &mut plain,
+                        GenericArray::from_slice(&parsed.gcm_tag),
+                    )
+                    .is_ok()
+                {
+                    arrivals.lock().unwrap().push(at);
+                    messages.lock().unwrap().push(ptype::INPUT_DATA);
                 }
             }
             if let Some(id) = peer

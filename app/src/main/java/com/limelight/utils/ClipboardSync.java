@@ -3,31 +3,70 @@ package com.limelight.utils;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PersistableBundle;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.jni.MoonBridge;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 /**
- * Clipboard sync (0x5508) for one stream with a Rubylight PC that offered it: text copied on this device goes on
- * the PC's clipboard, and the PC's copies land here. The Rust engine keeps the rules (the clipboard as it was at
- * the start stays here, the PC's copy written here does not go back, the PC's echo of a copy is dropped).
- * Android 10 and later let an app read the clipboard only while it has focus and tell it of changes only then, so
- * this reads on a change and again each time focus comes back; a read Android refused is said once. Images go by
- * the stream menu's image entries. Main thread only.
+ * Clipboard sync (0x5508) for one stream with a Rubylight PC that offered it: text and PNG images
+ * copied on this device go on the PC's clipboard, and the PC's copies land here automatically.
+ * Small PNGs (&lt;= 60 KiB) travel inline via {@code KIND_PNG}; larger PNGs use paired HTTPS
+ * {@code /api/v1/clipboard/blob} with {@code KIND_REF = 3}. Echo suppression uses both Rust-side
+ * token/content-hash tracking and the last self-written {@code FileProvider} URI. Main thread only
+ * (image I/O and HTTPS blob calls run on a worker executor).
  */
 public final class ClipboardSync {
     /** The launch query parameter that asks a Rubylight PC for it. */
     public static final String LAUNCH_PARAMETER = "rlClipboardSync";
+    /** Inline PNG threshold matching {@code rubylight_protocol::clipboard_sync::INLINE_THRESHOLD_BYTES}. */
+    static final int INLINE_PNG_LIMIT = 60_000;
+    static final String MIME_PNG = "image/png";
 
     /** The Rust engine; MoonBridge outside tests. */
     public interface Bridge {
         int start(String current);
+        default int start(String current, boolean images) { return start(current); }
         int local(String text);
+        default int localPng(byte[] png) { return MoonBridge.CLIPBOARD_COPY_SKIPPED; }
+        default int localBlobRef(String id, String mime, long size) { return MoonBridge.CLIPBOARD_COPY_SKIPPED; }
+        default void recordHash(long hash) {}
+        default boolean isRecentHash(long hash) { return false; }
+    }
+
+    /** Out-of-band paired HTTPS blob transport for PNGs larger than {@link #INLINE_PNG_LIMIT}. */
+    public interface ImageTransport {
+        NvHTTP.ClipboardBlobRef uploadBlob(String mime, File file) throws Exception;
+        String downloadBlob(String id, File dest) throws Exception;
+    }
+
+    /** Single-read snapshot combining text and clip handle to avoid double Binder IPCs. */
+    public static final class ClipSnapshot {
+        public final String text;
+        public final ClipData clip;
+
+        public ClipSnapshot(String text, ClipData clip) {
+            this.text = text;
+            this.clip = clip;
+        }
     }
 
     /** This device's clipboard; ClipboardManager outside tests. */
@@ -37,8 +76,24 @@ public final class ClipboardSync {
          * not let read); throws SecurityException when Android refused outright.
          */
         String read();
+        /** Current primary clip for image URI inspection; null when unavailable. */
+        default ClipData readClip() { return null; }
+        /** Reads text and optionally primary clip together (one IPC on AndroidClipboard). */
+        default ClipSnapshot readSnapshot(boolean needClip) {
+            String text = read();
+            ClipData clip = needClip ? readClip() : null;
+            return new ClipSnapshot(text, clip);
+        }
         /** false when the write failed. */
         boolean write(String text);
+        /** Places an incoming PNG file on the clipboard via FileProvider; invokes {@code beforeSet} with the shared URI right before {@code setPrimaryClip} so synchronous listeners see it, returning the URI or null on failure. */
+        default Uri writeImage(File pngFile, Consumer<Uri> beforeSet) {
+            Uri uri = writeImage(pngFile);
+            if (uri != null && beforeSet != null) beforeSet.accept(uri);
+            return uri;
+        }
+        /** Places an incoming PNG file on the clipboard via FileProvider; returns the shared URI or null on failure. */
+        default Uri writeImage(File pngFile) { return null; }
         void listen(Runnable changed);
         void stopListening();
     }
@@ -54,25 +109,83 @@ public final class ClipboardSync {
     private final Bridge bridge;
     private final Clipboard clipboard;
     private final Consumer<String> say;
+    private final boolean imagesEnabled;
+    private final ImageTransport imageTransport;
+    private final Executor worker;
+    private final ExecutorService ownedWorker;
+    private final Executor uiExecutor;
     private boolean focused;
     private boolean waiting;
     private boolean running;
     private int told;
+    private Uri lastSeenImageUri;
+    private Uri lastWrittenImageUri;
+    private volatile File activeIncomingImage;
+    private final Set<File> stagedIncomingImages = ConcurrentHashMap.newKeySet();
 
     public ClipboardSync(Context context, Bridge bridge, Clipboard clipboard, Consumer<String> say) {
+        this(context, bridge, clipboard, say, false, null, Runnable::run, Runnable::run);
+    }
+
+    public ClipboardSync(
+            Context context,
+            Bridge bridge,
+            Clipboard clipboard,
+            Consumer<String> say,
+            boolean imagesEnabled,
+            ImageTransport imageTransport,
+            Executor worker,
+            Executor uiExecutor) {
         this.context = context;
         this.bridge = bridge;
         this.clipboard = clipboard;
         this.say = say;
+        this.imagesEnabled = imagesEnabled;
+        this.imageTransport = imageTransport;
+        this.worker = worker;
+        this.ownedWorker = (worker instanceof ExecutorService) ? (ExecutorService) worker : null;
+        this.uiExecutor = uiExecutor;
     }
 
-    /** For the stream: the Rust engine and this device's clipboard. */
+    /** For the stream: text-only convenience wrapper. */
     public static ClipboardSync forStream(Context context, Consumer<String> say) {
+        return forStream(context, say, false, null);
+    }
+
+    /** For the stream: the Rust engine, Android clipboard, and optional live PNG image sync. */
+    public static ClipboardSync forStream(
+            Context context,
+            Consumer<String> say,
+            boolean imagesEnabled,
+            ImageTransport imageTransport) {
         Bridge bridge = new Bridge() {
             @Override public int start(String current) { return MoonBridge.clipboardSyncStart(current); }
+            @Override public int start(String current, boolean images) {
+                return MoonBridge.clipboardSyncStartWithImages(current, images);
+            }
             @Override public int local(String text) { return MoonBridge.clipboardSyncLocal(text); }
+            @Override public int localPng(byte[] png) { return MoonBridge.clipboardSyncLocalPng(png); }
+            @Override public int localBlobRef(String id, String mime, long size) {
+                return MoonBridge.clipboardSyncLocalBlobRef(id, mime, size);
+            }
+            @Override public void recordHash(long hash) { MoonBridge.clipboardSyncRecordHash(hash); }
+            @Override public boolean isRecentHash(long hash) { return MoonBridge.clipboardSyncIsRecentHash(hash); }
         };
-        return new ClipboardSync(context, bridge, new AndroidClipboard(context), say);
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        ExecutorService bg = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "ClipboardSync-IO");
+            t.setDaemon(true);
+            return t;
+        });
+        return new ClipboardSync(
+                context,
+                bridge,
+                new AndroidClipboard(context),
+                say,
+                imagesEnabled,
+                imageTransport,
+                bg,
+                mainHandler::post);
     }
 
     /**
@@ -89,15 +202,19 @@ public final class ClipboardSync {
         waiting = false;
         String current = null;
         try {
-            current = clipboard.read();
+            ClipSnapshot snap = clipboard.readSnapshot(imagesEnabled);
+            current = snap.text;
+            if (imagesEnabled && snap.clip != null && snap.clip.getItemCount() > 0) {
+                lastSeenImageUri = snap.clip.getItemAt(0).getUri();
+            }
         } catch (SecurityException e) {
             LimeLog.warning("Clipboard sync: Android refused the read at the start: " + e.getMessage());
         }
-        int result = bridge.start(current);
+        int result = imagesEnabled ? bridge.start(current, true) : bridge.start(current);
         if (result == MoonBridge.CLIPBOARD_SYNC_ON) {
             running = true;
             clipboard.listen(this::changed);
-            LimeLog.info("Clipboard sync: on");
+            LimeLog.info("Clipboard sync: on (images=" + imagesEnabled + ")");
         } else if (result == MoonBridge.CLIPBOARD_SYNC_NOT_OFFERED) {
             LimeLog.warning("Clipboard sync: the PC did not offer it");
             say.accept(context.getString(R.string.clipboard_sync_not_offered));
@@ -119,24 +236,93 @@ public final class ClipboardSync {
         if (running && focused) send(true);
     }
 
-    /** Reads the clipboard and sends it unless the rules know it. A change notice means a clip is there. */
-    private void send(boolean noticed) {
+    /**
+     * Sends {@code text} to the PC immediately when clipboard sync is running, without waiting
+     * for window focus to return (e.g. when copying from an in-stream diagnostics dialog, nightjar#269).
+     * Returns true when the sync engine accepted and sent the copy.
+     */
+    public boolean sendText(String text) {
+        if (!running || text == null || text.isEmpty()) return false;
+        return pushLocal(text) == MoonBridge.CLIPBOARD_COPY_SENT;
+    }
+
+    /** Reads the local clipboard and pushes it immediately when clipboard sync is running. */
+    public boolean pushNow() {
+        if (!running) return false;
+        return send(false);
+    }
+
+    /** Reads the clipboard and sends text and/or image unless the rules know it. */
+    private boolean send(boolean noticed) {
         String text;
+        ClipData clip;
         try {
-            text = clipboard.read();
+            ClipSnapshot snap = clipboard.readSnapshot(imagesEnabled);
+            text = snap.text;
+            clip = snap.clip;
         } catch (SecurityException e) {
             LimeLog.warning("Clipboard sync: Android refused the read: " + e.getMessage());
             tell(TOLD_READ, context.getString(R.string.clipboard_sync_read_refused));
-            return;
+            return false;
         }
-        if (text == null) {
+        if (text == null && clip == null) {
             if (noticed) {
                 LimeLog.warning("Clipboard sync: Android gave no clip after a change notice");
                 tell(TOLD_READ, context.getString(R.string.clipboard_sync_read_refused));
             }
+            return false;
+        }
+        boolean sentAny = false;
+        if (text != null && !text.isEmpty()) {
+            sentAny = pushLocal(text) == MoonBridge.CLIPBOARD_COPY_SENT;
+        }
+        if (imagesEnabled && clip != null) {
+            maybePushLocalImage(clip);
+        }
+        return sentAny;
+    }
+
+    private void maybePushLocalImage(ClipData clip) {
+        Uri candidate = null;
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            Uri u = clip.getItemAt(i).getUri();
+            if (u != null) {
+                candidate = u;
+                break;
+            }
+        }
+        if (candidate == null) return;
+        if (candidate.equals(lastWrittenImageUri) || candidate.equals(lastSeenImageUri)) {
             return;
         }
-        if (text.isEmpty()) return;
+        lastSeenImageUri = candidate;
+        final ClipData snapshot = clip;
+        worker.execute(() -> {
+            File staged = null;
+            try {
+                Uri imageUri = ClipboardImages.imageUri(snapshot, context.getContentResolver());
+                if (imageUri == null) return;
+                staged = ClipboardImages.readPng(context, imageUri);
+                long hash = fnv1aFile(staged);
+                if (bridge.isRecentHash(hash)) return;
+                long len = staged.length();
+                if (len <= 0) return;
+                if (len <= INLINE_PNG_LIMIT) {
+                    byte[] bytes = readAllBytes(staged);
+                    bridge.localPng(bytes);
+                } else if (imageTransport != null) {
+                    NvHTTP.ClipboardBlobRef ref = imageTransport.uploadBlob(MIME_PNG, staged);
+                    bridge.localBlobRef(ref.id, ref.mime, ref.size);
+                }
+            } catch (Exception e) {
+                LimeLog.warning("Clipboard sync: local image skipped: " + e.getMessage());
+            } finally {
+                if (staged != null) ClipboardImages.discard(staged);
+            }
+        });
+    }
+
+    private int pushLocal(String text) {
         int result = bridge.local(text);
         if (result == MoonBridge.CLIPBOARD_COPY_TOO_LARGE) {
             tell(TOLD_LARGE, context.getString(R.string.clipboard_sync_too_large,
@@ -144,13 +330,122 @@ public final class ClipboardSync {
         } else if (result == MoonBridge.CLIPBOARD_COPY_FAILED) {
             tell(TOLD_SEND, context.getString(R.string.clipboard_sync_send_failed));
         }
+        return result;
     }
 
-    /** A copy from the PC. Android tells of the write as a change, which the rules then skip. */
+    /** A text copy from the PC. Android tells of the write as a change, which the rules then skip. */
     public void received(String text) {
         if (!running) return;
         if (!clipboard.write(text)) {
             tell(TOLD_WRITE, context.getString(R.string.clipboard_sync_write_failed));
+        }
+    }
+
+    /** An inline PNG image from the PC (KIND_PNG). */
+    public void receivedImage(byte[] png, String companionText) {
+        if (!running || !imagesEnabled || png == null || png.length == 0) return;
+        long hash = fnv1aBytes(png);
+        bridge.recordHash(hash);
+        worker.execute(() -> {
+            File incoming = null;
+            try {
+                incoming = ClipboardImages.newIncoming(context);
+                stagedIncomingImages.add(incoming);
+                try (FileOutputStream out = new FileOutputStream(incoming)) {
+                    out.write(png);
+                }
+                final File placed = incoming;
+                incoming = null;
+                uiExecutor.execute(() -> placeIncomingImage(placed));
+            } catch (Exception e) {
+                LimeLog.warning("Clipboard sync: could not stage incoming image: " + e.getMessage());
+            } finally {
+                if (incoming != null) {
+                    stagedIncomingImages.remove(incoming);
+                    ClipboardImages.discard(incoming);
+                }
+            }
+        });
+    }
+
+    /** An out-of-band blob reference from the PC (KIND_REF = 3). */
+    public void receivedBlobRef(String id, String mime, long size, String companionText) {
+        if (!running || !imagesEnabled || imageTransport == null) return;
+        if (!MIME_PNG.equals(mime) || id == null || id.isEmpty()) return;
+        worker.execute(() -> {
+            File incoming = null;
+            try {
+                incoming = ClipboardImages.newIncoming(context);
+                stagedIncomingImages.add(incoming);
+                String gotMime = imageTransport.downloadBlob(id, incoming);
+                if (!MIME_PNG.equals(gotMime)) {
+                    stagedIncomingImages.remove(incoming);
+                    ClipboardImages.discard(incoming);
+                    incoming = null;
+                    return;
+                }
+                bridge.recordHash(fnv1aFile(incoming));
+                final File placed = incoming;
+                incoming = null;
+                uiExecutor.execute(() -> placeIncomingImage(placed));
+            } catch (Exception e) {
+                LimeLog.warning("Clipboard sync: could not download image blob: " + e.getMessage());
+            } finally {
+                if (incoming != null) {
+                    stagedIncomingImages.remove(incoming);
+                    ClipboardImages.discard(incoming);
+                }
+            }
+        });
+    }
+
+    private void placeIncomingImage(File file) {
+        if (!running) {
+            stagedIncomingImages.remove(file);
+            ClipboardImages.discard(file);
+            return;
+        }
+        File previousActive = activeIncomingImage;
+        Uri previousWritten = lastWrittenImageUri;
+        Uri previousSeen = lastSeenImageUri;
+        Uri uri = clipboard.writeImage(file, sharedUri -> {
+            // Set before setPrimaryClip so synchronous OnPrimaryClipChangedListener never echoes.
+            activeIncomingImage = file;
+            lastWrittenImageUri = sharedUri;
+            lastSeenImageUri = sharedUri;
+        });
+        if (uri != null) {
+            activeIncomingImage = file;
+            lastWrittenImageUri = uri;
+            lastSeenImageUri = uri;
+            stagedIncomingImages.remove(file);
+            try {
+                worker.execute(this::cleanupStaleIncomingImages);
+            } catch (RejectedExecutionException ignored) {
+                // Sync stopped concurrently; next receive cleans stale cache files.
+            }
+        } else {
+            activeIncomingImage = previousActive;
+            lastWrittenImageUri = previousWritten;
+            lastSeenImageUri = previousSeen;
+            stagedIncomingImages.remove(file);
+            ClipboardImages.discard(file);
+            tell(TOLD_WRITE, context.getString(R.string.clipboard_sync_write_failed));
+        }
+    }
+
+    private void cleanupStaleIncomingImages() {
+        File dir = new File(context.getCacheDir(), ClipboardImages.DIRECTORY);
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (File candidate : files) {
+            // Inverse of placeIncomingImage's write order (activeIncomingImage = file, then staged.remove(file))
+            // so a racing UI placement can never fall through both checks and get deleted.
+            if (!stagedIncomingImages.contains(candidate) && !candidate.equals(activeIncomingImage)) {
+                ClipboardImages.discard(candidate);
+            }
         }
     }
 
@@ -169,6 +464,9 @@ public final class ClipboardSync {
         if (running) clipboard.stopListening();
         running = false;
         waiting = false;
+        if (ownedWorker != null) {
+            ownedWorker.shutdownNow();
+        }
     }
 
     private void tell(int kind, String text) {
@@ -177,25 +475,77 @@ public final class ClipboardSync {
         say.accept(text);
     }
 
+    static long fnv1aBytes(byte[] data) {
+        long h = 0xcbf29ce484222325L;
+        for (byte b : data) {
+            h ^= (b & 0xffL);
+            h *= 0x100000001b3L;
+        }
+        return h;
+    }
+
+    static long fnv1aFile(File file) throws IOException {
+        long h = 0xcbf29ce484222325L;
+        byte[] buf = new byte[16 * 1024];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                for (int i = 0; i < n; i++) {
+                    h ^= (buf[i] & 0xffL);
+                    h *= 0x100000001b3L;
+                }
+            }
+        }
+        return h;
+    }
+
+    private static byte[] readAllBytes(File file) throws IOException {
+        byte[] out = new byte[(int) file.length()];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < out.length) {
+                int n = in.read(out, off, out.length - off);
+                if (n == -1) break;
+                off += n;
+            }
+        }
+        return out;
+    }
+
     /** ClipboardManager; a write is marked sensitive like the stream menu's, so Android shows no preview. */
     static final class AndroidClipboard implements Clipboard {
+        private final Context context;
         private final ClipboardManager manager;
         private ClipboardManager.OnPrimaryClipChangedListener listener;
 
         AndroidClipboard(Context context) {
+            this.context = context;
             manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
         }
 
         @Override
         public String read() {
+            return readSnapshot(false).text;
+        }
+
+        @Override
+        public ClipData readClip() {
+            return manager == null ? null : manager.getPrimaryClip();
+        }
+
+        @Override
+        public ClipSnapshot readSnapshot(boolean needClip) {
+            if (manager == null) return new ClipSnapshot(null, null);
             ClipData clip = manager.getPrimaryClip();
-            if (clip == null) return null;
-            if (clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) return "";
-            return clip.getItemAt(0).getText().toString();
+            if (clip == null) return new ClipSnapshot(null, null);
+            String text = (clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null)
+                    ? "" : clip.getItemAt(0).getText().toString();
+            return new ClipSnapshot(text, needClip ? clip : null);
         }
 
         @Override
         public boolean write(String text) {
+            if (manager == null) return false;
             ClipData clip = ClipData.newPlainText(BuildConfig.BRAND_NAME, text);
             PersistableBundle extras = new PersistableBundle();
             extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
@@ -210,16 +560,44 @@ public final class ClipboardSync {
         }
 
         @Override
+        public Uri writeImage(File pngFile) {
+            return writeImage(pngFile, null);
+        }
+
+        @Override
+        public Uri writeImage(File pngFile, Consumer<Uri> beforeSet) {
+            if (manager == null) return null;
+            try {
+                Uri uri = ClipboardImages.share(context, pngFile);
+                ClipData clip = ClipData.newUri(context.getContentResolver(), BuildConfig.BRAND_NAME, uri);
+                PersistableBundle extras = new PersistableBundle();
+                extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(extras);
+                if (beforeSet != null) beforeSet.accept(uri);
+                manager.setPrimaryClip(clip);
+                return uri;
+            } catch (RuntimeException e) {
+                LimeLog.warning("Clipboard sync: could not write image to clipboard: " + e);
+                return null;
+            }
+        }
+
+        @Override
         public void listen(Runnable changed) {
             stopListening();
+            if (manager == null) return;
             listener = changed::run;
             manager.addPrimaryClipChangedListener(listener);
         }
 
         @Override
         public void stopListening() {
-            if (listener != null) manager.removePrimaryClipChangedListener(listener);
-            listener = null;
+            if (listener != null) {
+                if (manager != null) {
+                    manager.removePrimaryClipChangedListener(listener);
+                }
+                listener = null;
+            }
         }
     }
 }

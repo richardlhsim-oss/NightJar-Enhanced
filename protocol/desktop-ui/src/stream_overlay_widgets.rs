@@ -39,6 +39,21 @@ const PYROWAVE_SEGMENTS: [(u32, u32); 10] = [
     (4_000_000, 250_000),
     (8_000_000, 500_000),
 ];
+/// iPhone Duo: where the bitrate sliders end, see [`slider_ceiling`].
+const DUO_MAX_KBPS: u32 = 300_000;
+
+/// The bitrate a slider ends at, for a codec that takes up to `codec_max`. On iPhone Duo that is
+/// 300 Mbps, well past what Wi-Fi carries steadily: the rail is 150 points short, and at its end a
+/// slip of the finger asked for the codec's 2 Gbps. A higher bitrate already set stays until it is
+/// moved, and PyroWave, which needs such rates, keeps its own end.
+pub fn slider_ceiling(ctx: &egui::Context, codec_max: u32, set_kbps: u32) -> u32 {
+    if crate::ui::safe_area::duo(ctx).is_some() && codec_max <= MAX_KBPS {
+        codec_max.min(DUO_MAX_KBPS.max(set_kbps))
+    } else {
+        codec_max
+    }
+}
+
 /// The idle time after the last keyboard or gamepad step before the bitrate is sent.
 pub const COMMIT_DELAY: Duration = Duration::from_millis(450);
 
@@ -374,6 +389,7 @@ pub struct UsbDeviceView {
     pub usbipd: bool,
     pub can_auto: bool,
     pub auto_on: bool,
+    pub ignored: bool,
     pub opening: bool,
     pub active: Option<(u32, String)>,
 }
@@ -395,6 +411,10 @@ pub struct UsbPanelView {
     /// The shares Nightjar left in usbipd-win when it stopped, and whether they are being given back.
     pub usbipd_left: usize,
     pub usbipd_giving_back: bool,
+    /// macOS: Nightjar's USB helper is installed, which takes the devices the user allowed it
+    /// without a password, and whether it is being removed.
+    pub helper_installed: bool,
+    pub helper_removing: bool,
 }
 
 /// Action triggered by the stream menu's USB section.
@@ -406,8 +426,12 @@ pub enum UsbUiAction {
     AttachUsbipd(String),
     Detach(u32),
     SetAuto(String, bool),
+    SetIgnored(String, bool),
     /// Give back what Nightjar left shared in usbipd-win (Windows asks for administrator rights).
     GiveBackUsbipd,
+    /// Remove Nightjar's USB helper and the devices it was allowed (macOS asks for an
+    /// administrator's password).
+    RemoveHelper,
 }
 
 /// The stream controls' USB section when the setting is on but the PC offers nothing: why.
@@ -436,10 +460,14 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
     if ui.button(tr("Refresh")).clicked() {
         actions.push(UsbUiAction::Refresh);
     }
+    let visible: Vec<&UsbDeviceView> = view.devices.iter().filter(|d| !d.ignored).collect();
+    let hidden: Vec<&UsbDeviceView> = view.devices.iter().filter(|d| d.ignored).collect();
     if view.devices.is_empty() {
         ui.add(egui::Label::new(egui::RichText::new(tr("No USB devices are plugged in here.")).weak()).wrap());
+    } else if visible.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(tr("All plugged-in USB devices are hidden.")).weak()).wrap());
     }
-    for device in &view.devices {
+    for device in visible {
         ui.add_space(6.0);
         ui.add(egui::Label::new(format!("{} ({:04x}:{:04x}, {})", device.name, device.vid, device.pid, device.busid)).wrap());
         ui.horizontal_wrapped(|ui| {
@@ -482,6 +510,13 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
                     }
                 }
             }
+            if ui
+                .button(tr("Hide"))
+                .on_hover_text(tr("Never offer this USB device model for forwarding."))
+                .clicked()
+            {
+                actions.push(UsbUiAction::SetIgnored(device.busid.clone(), true));
+            }
         });
         if let Some(blocked) = &device.blocked_message {
             ui.add(
@@ -493,6 +528,24 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
                 .wrap(),
             );
         }
+    }
+    if !hidden.is_empty() {
+        ui.add_space(8.0);
+        ui.collapsing(trf("Hidden devices ({})", &[&hidden.len()]), |ui| {
+            for device in hidden {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{} ({:04x}:{:04x})", device.name, device.vid, device.pid)).weak(),
+                        )
+                        .wrap(),
+                    );
+                    if ui.button(tr("Show")).clicked() {
+                        actions.push(UsbUiAction::SetIgnored(device.busid.clone(), false));
+                    }
+                });
+            }
+        });
     }
     if usb_leftover_notice(ui, view.usbipd_left, view.usbipd_giving_back) {
         actions.push(UsbUiAction::GiveBackUsbipd);
@@ -516,6 +569,18 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
             )
             .wrap(),
         );
+    }
+    if view.helper_installed {
+        ui.add_space(6.0);
+        if view.helper_removing {
+            ui.add(egui::Label::new(egui::RichText::new(tr("Waiting for your password")).weak()).wrap());
+        } else if ui
+            .add(egui::Button::new(tr("Remove the USB helper")).wrap())
+            .on_hover_text(tr("Nightjar’s USB helper takes the devices you allowed from macOS without asking for your password. Removing it forgets them, and takes your password."))
+            .clicked()
+        {
+            actions.push(UsbUiAction::RemoveHelper);
+        }
     }
     actions
 }
@@ -589,6 +654,17 @@ mod tests {
         assert!(!scrub.step(false, false, false, now + Duration::from_millis(700)), "450 ms after the last step only");
         assert!(scrub.step(false, false, false, now + Duration::from_millis(750)));
         assert!(!scrub.step(false, false, false, now + Duration::from_secs(5)), "once");
+    }
+
+    #[test]
+    fn only_an_iphone_duos_bitrate_slider_ends_at_300_mbps() {
+        use crate::ui::safe_area::{Duo, MobileContext, set_mobile_context};
+        let ctx = egui::Context::default();
+        assert_eq!(slider_ceiling(&ctx, MAX_KBPS, 80_000), MAX_KBPS);
+        set_mobile_context(&ctx, MobileContext { duo: Some(Duo::default()), ..MobileContext::default() });
+        assert_eq!(slider_ceiling(&ctx, MAX_KBPS, 80_000), 300_000);
+        assert_eq!(slider_ceiling(&ctx, MAX_KBPS, MAX_KBPS), MAX_KBPS, "a bitrate already set is not lowered by looking at it");
+        assert_eq!(slider_ceiling(&ctx, PYROWAVE_MAX_KBPS, 80_000), PYROWAVE_MAX_KBPS);
     }
 
     #[test]
@@ -699,6 +775,7 @@ mod tests {
                     usbipd: false,
                     can_auto: true,
                     auto_on: false,
+                    ignored: false,
                     opening: false,
                     active: None,
                 },
@@ -711,6 +788,7 @@ mod tests {
                     usbipd: true,
                     can_auto: true,
                     auto_on: true,
+                    ignored: false,
                     opening: false,
                     active: None,
                 },
@@ -723,10 +801,13 @@ mod tests {
                     usbipd: false,
                     can_auto: true,
                     auto_on: false,
+                    ignored: false,
                     opening: false,
                     active: Some((7, "Attached".into())),
                 },
             ],
+            // macOS's row that removes the USB helper wraps with the rest.
+            helper_installed: true,
             ..Default::default()
         };
         let drawer_w = 312.0f32;

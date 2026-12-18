@@ -1,16 +1,21 @@
 package com.limelight.preferences;
 
+import android.content.Context;
 import android.content.Intent;
 import android.preference.Preference;
 import android.preference.PreferenceCategory;
 
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.RemoteSetupActivity;
 import com.limelight.binding.video.DisplayFrameRatePolicy;
 import com.limelight.binding.video.UpscalingPolicy;
+import com.limelight.computers.ComputerDatabaseManager;
+import com.limelight.computers.HostCapabilityCache;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.nvstream.http.PairingManager;
+import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.nvstream.wol.WakeTargets;
 import com.limelight.ui.HostFeatureGate;
 import com.limelight.utils.HelpLauncher;
@@ -50,8 +55,9 @@ final class HostStreamProfileSummary {
         fragment.row(connection, "remote_setup", R.string.remote_setup_title, () -> fragment.startActivity(
                 new Intent(screen, RemoteSetupActivity.class).putExtra(RemoteSetupActivity.EXTRA_PC_UUID, screen.hostUuid)))
                 .setSummary(R.string.pc_settings_remote_summary);
-        fragment.row(connection, "wake", R.string.pc_settings_wake, screen::showWakeHelp).setSummary(WakeTargets.hasMac(screen, pc) ?
-                R.string.pc_settings_wake_ready : R.string.pc_settings_wake_unknown);
+        int wakeSummary = !WakeOnLanSender.isEnabled(screen) ? R.string.wol_disabled :
+                WakeTargets.hasMac(screen, pc) ? R.string.pc_settings_wake_ready : R.string.pc_settings_wake_unknown;
+        fragment.row(connection, "wake", R.string.pc_settings_wake, screen::showWakeHelp).setSummary(wakeSummary);
         List<String> wakeMacs = new WakeTargets(screen).manual(pc.uuid);
         fragment.row(connection, "wake_macs", R.string.pc_settings_wake_macs, fragment::showWakeMacs).setSummary(wakeMacs.isEmpty() ?
                 screen.getString(R.string.pc_settings_wake_macs_none) : android.text.TextUtils.join(", ", wakeMacs));
@@ -118,11 +124,20 @@ final class HostStreamProfileSummary {
                 summary(activity, HostStreamProfile.Field.UPSCALING, own.upscalingMode != null, upscalingText(activity, config)));
         fragment.findPreference("sharpness").setSummary(summary(activity, HostStreamProfile.Field.SHARPNESS,
                 own.upscalingSharpness != null, activity.getString(R.string.upscaling_sharpness_value, config.upscalingSharpness)));
-        fragment.findPreference("sharpness").setEnabled(config.upscalingMode == UpscalingPolicy.Mode.FSR1 ||
-                config.upscalingMode == UpscalingPolicy.Mode.SGSR1);
+        boolean vulkanDisablesUpscaling = config.vulkanRender
+                && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE;
+        fragment.findPreference("sharpness").setEnabled(!vulkanDisablesUpscaling
+                && (config.upscalingMode == UpscalingPolicy.Mode.FSR1 ||
+                    config.upscalingMode == UpscalingPolicy.Mode.SGSR1));
         for (String key : new String[] {"hdr", "yuv444", "full_range"}) {
             fragment.findPreference(key).setSummary(summary(activity, switchField(key),
                     switchOverride(activity, key) != null, switchText(activity, key, switchValue(config, key))));
+        }
+        Preference vulkanRender = fragment.findPreference("vulkan_render");
+        if (vulkanRender != null) {
+            vulkanRender.setSummary(summary(activity, HostStreamProfile.Field.VULKAN_RENDER,
+                    own.vulkanRender != null, onOff(activity, config.vulkanRender))
+                    + "\n" + activity.getString(R.string.summary_vulkan_render));
         }
         Preference hdrFormat = fragment.findPreference("hdr_format");
         if (hdrFormat != null) {
@@ -130,14 +145,15 @@ final class HostStreamProfileSummary {
             hdrFormat.setSummary(summary(activity, HostStreamProfile.Field.HDR_FORMAT, own.hdrFormat != null,
                     formats[config.hdrFormat.ordinal()]) + "\n" + activity.getString(R.string.summary_hdr_format));
         }
-        fragment.findPreference("vrr").setSummary(
-                summary(activity, HostStreamProfile.Field.VRR, own.vrr != null, vrrText(activity, config)));
+        Preference vrr = fragment.findPreference("vrr");
+        if (vrr != null) {
+            vrr.setSummary(summary(activity, HostStreamProfile.Field.VRR, own.vrr != null, vrrText(activity, config))
+                    + "\n" + activity.getString(R.string.summary_vrr));
+            vrr.setEnabled(true);
+        }
         String pacing = summary(activity, HostStreamProfile.Field.PACING,
                 own.has(HostStreamProfile.Field.PACING), pacingText(activity, config));
         fragment.findPreference("pacing").setSummary(config.vrr ? pacing + "\n" + activity.getString(R.string.layers_pacing_vrr) : pacing);
-        Preference vrr = fragment.findPreference("vrr");
-        vrr.setEnabled(true);
-        vrr.setSummary(vrr.getSummary() + "\n" + activity.getString(R.string.summary_vrr));
 
         updateDisplayAndExtraSummaries(fragment, activity, config, own);
         activity.updateSaveState();
@@ -182,11 +198,23 @@ final class HostStreamProfileSummary {
         fragment.findPreference("reset").setSummary(own.isEmpty() ?
                 activity.getString(pc ? R.string.host_profile_status_global : R.string.layers_status_empty) :
                 activity.getString(pc ? R.string.host_profile_status_custom : R.string.layers_status_custom));
+        Preference muteAudio = fragment.findPreference("mute_audio");
+        if (muteAudio != null) {
+            muteAudio.setSummary(summary(activity, HostStreamProfile.Field.MUTE_AUDIO,
+                    own.muteAudio != null, onOff(activity, config.muteAudio))
+                    + "\n" + activity.getString(R.string.summary_checkbox_mute_audio));
+        }
         Preference hostAudio = fragment.findPreference("host_audio");
         if (hostAudio != null) {
             hostAudio.setSummary(summary(activity, HostStreamProfile.Field.PLAY_HOST_AUDIO,
                     own.playHostAudio != null, onOff(activity, config.playHostAudio))
                     + "\n" + activity.getString(R.string.hint_host_audio));
+        }
+        Preference emulatedController = fragment.findPreference("emulated_controller");
+        if (emulatedController != null) {
+            emulatedController.setSummary(summary(activity, HostStreamProfile.Field.EMULATED_CONTROLLER,
+                    own.emulatedController != null, emulatedControllerText(activity, config.emulatedController))
+                    + "\n" + activity.getString(R.string.summary_list_emulated_controller));
         }
         Preference display = fragment.findPreference("host_display");
         HostDisplayChoice displayChoice = pc && activity.caps.mayHave(HostCapabilities.Feature.HOST_DISPLAY_MODES) ?
@@ -252,6 +280,8 @@ final class HostStreamProfileSummary {
             case "virtual": return HostStreamProfile.Field.VIRTUAL_DISPLAY;
             case "yuv444": return HostStreamProfile.Field.YUV444;
             case "host_audio": return HostStreamProfile.Field.PLAY_HOST_AUDIO;
+            case "mute_audio": return HostStreamProfile.Field.MUTE_AUDIO;
+            case "vulkan_render": return HostStreamProfile.Field.VULKAN_RENDER;
             default: return HostStreamProfile.Field.FULL_RANGE;
         }
     }
@@ -278,8 +308,11 @@ final class HostStreamProfileSummary {
     static String upscalingText(HostStreamSettings activity, PreferenceConfiguration config) {
         String upscaling = activity.getResources().getStringArray(R.array.upscaling_names)[config.upscalingMode.ordinal()];
         if (config.upscalingMode != UpscalingPolicy.Mode.OFF) {
-            if (config.enableHdr) upscaling += "\n" + activity.getString(R.string.upscaling_hdr);
-            else if (config.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE) {
+            if (config.vulkanRender && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE) {
+                upscaling += "\n" + activity.getString(R.string.vulkan_overrides_upscaling);
+            } else if (config.enableHdr) {
+                upscaling += "\n" + activity.getString(R.string.upscaling_hdr);
+            } else if (config.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE) {
                 upscaling += "\n" + activity.getString(R.string.upscaling_pyrowave);
             }
         }
@@ -292,6 +325,8 @@ final class HostStreamProfileSummary {
             case "virtual": return config.virtualDisplay;
             case "yuv444": return config.enableYuv444;
             case "host_audio": return config.playHostAudio;
+            case "mute_audio": return config.muteAudio;
+            case "vulkan_render": return config.vulkanRender;
             default: return config.fullRange;
         }
     }
@@ -303,6 +338,8 @@ final class HostStreamProfileSummary {
             case "virtual": return own.virtualDisplay;
             case "yuv444": return own.yuv444;
             case "host_audio": return own.playHostAudio;
+            case "mute_audio": return own.muteAudio;
+            case "vulkan_render": return own.vulkanRender;
             default: return own.fullRange;
         }
     }
@@ -314,6 +351,8 @@ final class HostStreamProfileSummary {
             case "virtual": own.virtualDisplay = value; break;
             case "yuv444": own.yuv444 = value; break;
             case "host_audio": own.playHostAudio = value; break;
+            case "mute_audio": own.muteAudio = value; break;
+            case "vulkan_render": own.vulkanRender = value; break;
             default: own.fullRange = value; break;
         }
     }
@@ -322,8 +361,46 @@ final class HostStreamProfileSummary {
         return onOff(activity, config.vrr && DisplayFrameRatePolicy.vrrOffered(activity));
     }
 
+    static int savedPcEnhancements(Context context) {
+        int offered = 0;
+        ComputerDatabaseManager db = new ComputerDatabaseManager(context);
+        try {
+            for (ComputerDetails pc : db.getAllComputers()) {
+                if (pc != null && pc.uuid != null) {
+                    offered |= HostCapabilityCache.load(context, pc.uuid).nvidiaEnhancements();
+                }
+            }
+        } catch (RuntimeException e) {
+            LimeLog.warning("PC settings could not read saved PCs: " + e);
+        } finally {
+            db.close();
+        }
+        return offered;
+    }
+
     static String enhancementText(HostStreamSettings activity, Boolean choice) {
         return choice == null ? activity.getString(R.string.fec_choice_host) : onOff(activity, choice);
+    }
+
+    static String emulatedControllerText(HostStreamSettings activity, String value) {
+        return activity.getString(EmulatedControllerPolicy.labelRes(value));
+    }
+
+    static boolean anySavedPcSupportsGamepadOverride(Context context) {
+        ComputerDatabaseManager db = new ComputerDatabaseManager(context);
+        try {
+            for (ComputerDetails pc : db.getAllComputers()) {
+                if (pc != null && pc.uuid != null
+                        && HostCapabilityCache.load(context, pc.uuid).has(HostCapabilities.Feature.GAMEPAD_OVERRIDE)) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            LimeLog.warning("PC settings could not read saved PCs: " + e);
+        } finally {
+            db.close();
+        }
+        return false;
     }
 
     static boolean ownDisplay(HostStreamSettings activity) {

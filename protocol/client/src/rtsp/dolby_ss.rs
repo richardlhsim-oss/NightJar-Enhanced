@@ -22,6 +22,8 @@ pub const OFFER_ATTRIBUTE: &str = "x-ss-audio-codec-offer";
 pub const ACCEPT_ATTRIBUTE: &str = "x-ss-audio-codec-accept";
 /// The ANNOUNCE reply header naming the codec the host streams.
 pub const CONFIRM_HEADER: &str = "X-SS-Audio-Codec";
+/// The ANNOUNCE reply header confirming host-applied Dolby audio quality (`0` or `1`, Vibeshine PR #430).
+pub const AUDIO_QUALITY_HEADER: &str = "x-nv-audio.surround.AudioQuality";
 /// A longer offer is no offer: the hosts name one codec.
 const MAX_OFFER_BYTES: usize = 256;
 /// The most tokens of an offer looked at.
@@ -137,6 +139,20 @@ pub fn confirm(accepted: &Accept, response: &RtspResponse) -> Result<u8, RtspErr
         name(pick),
         name(accepted.codec)
     )))
+}
+
+/// Parses the host's optional `x-nv-audio.surround.AudioQuality` ANNOUNCE reply header (`"1"` =
+/// high quality, `"0"` = standard). Returns `None` when absent or not `"0"`/`"1"`.
+pub fn confirm_audio_quality(response: &RtspResponse) -> Option<bool> {
+    response
+        .options
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(AUDIO_QUALITY_HEADER))
+        .and_then(|(_, value)| match value.trim_matches([' ', '\t']) {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

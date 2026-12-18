@@ -15,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
+import com.limelight.ui.AppTheme;
 import com.limelight.ui.BackdropView;
 import com.limelight.ui.GlassForm;
 import com.limelight.ui.HeroStageView;
@@ -30,20 +31,16 @@ import java.util.function.Supplier;
  *
  * <p>On a TV the hero is the card that has focus, so the art changes with the backdrop, in the same step. On a phone and a
  * handheld the hero is the first item of the list and keeps its game while focus roams the shelves: the art is that game's,
- * moves with the item as the list scrolls and is gone with it. A phone held upright gives the art room over the words, which
- * stand at the foot of the window's top third as far as the hero and the first shelf's upper half still fit above the tab bar
- * (a usual phone has no such room: its cover takes it, see {@link HomeHero#coverWidth}). A game without art shows
- * its tile's gradient, as its backdrop does. The art is in the stage's light on every form (the view holds it there), so the
- * words need no scrim and this class does not have to know where they stand.
+ * moves with the item as the list scrolls and is gone with it. A portrait phone reserves room above the first row
+ * when wide art is available. The list keeps the next shelf in reach above the tab bar.
  */
 final class HomeHeroStage {
     /** The tag a hero's views hang their game on, on the list's item. */
     static final int GAME = R.id.hero_title;
-    /** A phone held upright: compact 7.0 hero ends its words near the top quarter, preserving the living ambient wash above. */
-    static final float WORDS_FOOT = 0.24f;
+    /** Portrait phone hero: unobstructed sharp top hero art fills ~42% of viewport before the Recently Played heading. */
+    static final float WORDS_FOOT = 0.41f;
     /**
-     * What a phone keeps under its hero for the first shelf, in dp: its heading and the upper half of its covers. The list's
-     * bottom padding ends at the tab bar's top, so none of this may reach into it.
+     * What a phone keeps under its hero for the next shelf, in dp: its heading and the upper half of its covers.
      */
     static final int SHELF_PEEK_DP = HomeHero.SHELF_HEADING_DP + HomeHero.SHELF_HALF_DP;
 
@@ -52,6 +49,7 @@ final class HomeHeroStage {
     private final RecyclerView list;
     private final GlassForm form;
     private final HeroStageView stage;
+    private final boolean artworkEnabled;
     private final Function<String, ComputerDetails> hosts;
     private final Supplier<CoverLoaders> covers;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -59,9 +57,10 @@ final class HomeHeroStage {
     private final int[] base = new int[2];
     private final Runnable apply = this::applyWanted;
     private final ViewTreeObserver.OnGlobalLayoutListener onLayout = () -> follow(true);
-    /** The hero's game on a phone and a handheld, and the key of the one whose art is shown. */
+    /** The game the hero follows, and the key of the one whose art is shown. */
     private HomeModel.GameCard wanted;
     private String shownKey;
+    private String clearedKey;
     /** A change of game is waiting out its settle time. */
     private boolean settling;
 
@@ -74,13 +73,27 @@ final class HomeHeroStage {
         this.hosts = hosts;
         this.covers = covers;
         stage = new HeroStageView(activity);
+        artworkEnabled = AppTheme.isHomeArtworkEnabled(activity);
+        stage.setArtSuppressed(!artworkEnabled);
         stage.setCanvasColor(canvas);
-        stage.setHeroShare(ViewportScaler.of(activity, false).heroHeight);
+        float share = form == GlassForm.PHONE ? 0.46f
+                : form == GlassForm.HANDHELD ? 0.96f
+                : ViewportScaler.of(activity, false).heroHeight;
+        stage.setHeroShare(share);
         backdrop.addView(stage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (form == GlassForm.TELEVISION) {
             // The TV's hero is written in the label colours whatever the theme.
             stage.setInk(ContextCompat.getColor(activity, R.color.nj_color_label));
-            backdrop.setCoverListener((key, cover, animate) -> stage.show(cover, animate));
+            if (!artworkEnabled) {
+                stage.setVisibility(View.INVISIBLE);
+                return;
+            }
+            backdrop.setCoverListener((key, cover, animate) -> {
+                HomeModel.GameCard card = wanted;
+                if (card != null && key.equals(HomeAmbience.gameKey(card.hostUuid, card.appId, card.title))) {
+                    applyWanted();
+                }
+            });
             return;
         }
         stage.setVisibility(View.INVISIBLE);
@@ -126,6 +139,10 @@ final class HomeHeroStage {
      * {@code laidOut} is false for a scrolled frame, which only moves it.
      */
     private void follow(boolean laidOut) {
+        if (!artworkEnabled) {
+            stage.setVisibility(View.INVISIBLE);
+            return;
+        }
         RecyclerView.LayoutManager rows = list.getLayoutManager();
         View item = rows == null || !list.isShown() ? null : rows.findViewByPosition(0);
         Object tag = item == null ? null : item.getTag(GAME);
@@ -135,16 +152,25 @@ final class HomeHeroStage {
         }
         // How far the list has carried the item from where it rests.
         int carried = item.getTop() - list.getPaddingTop();
-        place(item);
-        int restTop = at[1] - carried;
-        View words = item.findViewById(R.id.hero_words);
-        if (form == GlassForm.PHONE && words != null) {
-            int own = words.getHeight() - words.getPaddingTop();
+        View spacer = laidOut && form == GlassForm.PHONE ? item.findViewById(R.id.hero_art_spacer) : null;
+        if (spacer != null && spacer.getVisibility() == View.VISIBLE && stage.getHeight() > 0) {
+            place(item);
+            int restTop = at[1] - carried;
             int peek = Math.round(SHELF_PEEK_DP * activity.getResources().getDisplayMetrics().density);
-            int room = room(stage.getHeight(), restTop, own, item.getHeight() - words.getHeight(),
-                    list.getHeight() - list.getPaddingTop() - list.getPaddingBottom() - peek);
-            if (room != words.getPaddingTop() && words.getHeight() > 0) {
-                words.post(() -> words.setPadding(words.getPaddingLeft(), room, words.getPaddingRight(), words.getPaddingBottom()));
+            int belowSpacer = Math.max(0, item.getHeight() - spacer.getHeight());
+            int listRoom = list.getHeight() - list.getPaddingTop() - list.getPaddingBottom() - peek;
+            int minSpacer = Math.round(112f * activity.getResources().getDisplayMetrics().density);
+            int desired = room(stage.getHeight(), restTop, 0, belowSpacer, listRoom);
+            int clamped = Math.max(Math.min(minSpacer, Math.max(0, listRoom - belowSpacer)), desired);
+            ViewGroup.LayoutParams lp = spacer.getLayoutParams();
+            if (lp != null && Math.abs(lp.height - clamped) > 2) {
+                spacer.post(() -> {
+                    ViewGroup.LayoutParams p = spacer.getLayoutParams();
+                    if (p != null && Math.abs(p.height - clamped) > 2) {
+                        p.height = clamped;
+                        spacer.setLayoutParams(p);
+                    }
+                });
             }
         }
         stage.setTranslationY(carried);
@@ -158,6 +184,17 @@ final class HomeHeroStage {
      */
     void hero(HomeModel.GameCard card) {
         if (form != GlassForm.TELEVISION && card != null) want(card, true);
+    }
+
+    /** Invalidate late arrivals immediately. Only the backdrop's settled focus starts a TV hero lookup. */
+    void tvFocus(HomeModel.GameCard card) {
+        if (form != GlassForm.TELEVISION) return;
+        wanted = card;
+        if (card == null) {
+            shownKey = null;
+            clearedKey = null;
+            stage.show(null, stage.isShown() && !Motion.reduced(activity));
+        }
     }
 
     private void want(HomeModel.GameCard card, boolean lookAgain) {
@@ -181,6 +218,7 @@ final class HomeHeroStage {
 
     /** A cover that was still loading has arrived: if it is the hero's, the art can have it. */
     void onArt(NvApp app) {
+        if (form == GlassForm.TELEVISION) return; // HomeAmbience already refreshed the backdrop.
         HomeModel.GameCard card = wanted;
         if (card != null && card.appId == app.getAppId()) applyWanted();
     }
@@ -188,18 +226,35 @@ final class HomeHeroStage {
     private void applyWanted() {
         settling = false;
         handler.removeCallbacks(apply);
+        if (!artworkEnabled) return;
         HomeModel.GameCard card = wanted;
         if (card == null) return;
         CoverLoaders loaders = covers.get();
-        ComputerDetails host = CoverLoaders.coverHost(hosts.apply(card.hostUuid), card.source);
+        ComputerDetails rawHost = hosts.apply(card.hostUuid);
+        ComputerDetails host = CoverLoaders.coverHost(rawHost, card.source);
         NvApp app = CoverLoaders.appOf(card.title, card.appId, card.source);
-        Bitmap cover = loaders == null ? null : loaders.peek(host, app);
+        Bitmap heroArt = loaders == null ? null : loaders.heroArt().peek(rawHost, app, card.source);
+        Bitmap cover = heroArt != null ? heroArt : (loaders == null ? null : loaders.peek(host, app));
         boolean animate = stage.isShown() && !Motion.reduced(activity);
+        if (heroArt == null && loaders != null) {
+            final String targetKey = card.key;
+            loaders.heroArt().load(rawHost, app, card.source, ready -> {
+                if (wanted != null && wanted.key.equals(targetKey) && ready != null) {
+                    shownKey = targetKey;
+                    clearedKey = null;
+                    stage.show(ready, stage.isShown() && !Motion.reduced(activity));
+                }
+            });
+        }
+        // A portrait cover never takes the sharp stage: the hero art on its way may still be
+        // wide, and until then the backdrop's wash carries the game.
+        if (cover != null && heroArt == null && !HeroStageView.sharpEnough(cover)) cover = null;
         if (cover == null) {
             if (loaders == null || !loaders.lacksArt(host, app)) {
                 // Still loading: another game's picture does not stay behind this one's name.
-                if (!card.key.equals(shownKey)) {
+                if (!card.key.equals(clearedKey)) {
                     shownKey = null;
+                    clearedKey = card.key;
                     stage.show(null, animate);
                 }
                 return;
@@ -207,11 +262,15 @@ final class HomeHeroStage {
             cover = NoArtTile.ambientSource(activity, card.title);
         }
         shownKey = card.key;
+        clearedKey = null;
         stage.show(cover, animate);
     }
 
     /** The screen is going away. */
     void destroy() {
+        wanted = null;
+        shownKey = null;
+        clearedKey = null;
         handler.removeCallbacks(apply);
         if (form != GlassForm.TELEVISION) list.getViewTreeObserver().removeOnGlobalLayoutListener(onLayout);
         backdrop.setCoverListener(null);

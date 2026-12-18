@@ -1,0 +1,4 @@
+• Android HDR calibration now outputs a 10-bit HDR10 PQ surface so TVs enter HDR mode during calibration.
+• Fixed composite mouse Back/Forward buttons leaking to Android and a Controller Test USB crash.
+• Stopped Android TV remotes stealing Player 1 and fixed TV PCs-tab D-pad Down focus.
+• Fixed GameSir G8+ USB rumble on strict kernels, 2026 Steam Controller BLE reconnect lizard mode, and overlapping long game titles.

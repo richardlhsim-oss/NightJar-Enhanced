@@ -1,6 +1,5 @@
 package com.limelight.preferences;
 
-import android.app.Activity;
 import android.content.Context;
 import android.preference.Preference;
 import android.util.AttributeSet;
@@ -13,6 +12,10 @@ import com.limelight.R;
 import com.limelight.utils.UiHelper;
 import com.limelight.binding.video.DisplayFrameRatePolicy;
 
+/**
+ * Settings preference row displaying one-tap {@link StreamPreset} chips and a preset chooser
+ * dialog adapted for handheld and TV layouts.
+ */
 public class PresetPreference extends Preference {
     public PresetPreference(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -22,24 +25,48 @@ public class PresetPreference extends Preference {
         setSelectable(true);
     }
 
+    private static StreamPreset[] offeredPresets(boolean vrrOffered) {
+        StreamPreset[] all = StreamPreset.values();
+        if (vrrOffered) return all;
+        StreamPreset[] filtered = new StreamPreset[all.length - 1];
+        int out = 0;
+        for (StreamPreset p : all) {
+            if (p != StreamPreset.ENTHUSIAST) filtered[out++] = p;
+        }
+        return filtered;
+    }
+
+    private static String[] offeredNames(String[] allNames, StreamPreset[] offered) {
+        String[] out = new String[offered.length];
+        for (int i = 0; i < offered.length; i++) {
+            out[i] = allNames[offered[i].ordinal()];
+        }
+        return out;
+    }
+
     @Override
     protected void onClick() {
-        String[] names = getContext().getResources().getStringArray(R.array.stream_preset_names);
+        boolean vrrOffered = DisplayFrameRatePolicy.vrrOffered(getContext());
+        StreamPreset[] offered = offeredPresets(vrrOffered);
+        String[] allNames = getContext().getResources().getStringArray(R.array.stream_preset_names);
+        String[] names = offeredNames(allNames, offered);
         UiHelper.showDialog(getContext(), new NavigationDialogBuilder(getContext())
                 .setTitle(R.string.stream_presets)
-                .setItems(names, (dialog, which) -> confirmPreset(StreamPreset.values()[which]))
+                .setItems(names, (dialog, which) -> confirmPreset(offered[which]))
                 .setNegativeButton(android.R.string.cancel, null).create());
     }
 
     private void confirmPreset(StreamPreset preset) {
         String nativeResolution = PreferenceConfiguration.nativeResolution(getContext());
         if (nativeResolution == null) return;
-        float refresh = DisplayFrameRatePolicy.maxRefreshRate(((Activity) getContext()).getWindowManager().getDefaultDisplay());
+        android.view.Display display = PreferenceConfiguration.activeDisplay(getContext());
+        float refresh = display == null ? 60f : DisplayFrameRatePolicy.maxRefreshRate(display);
+        boolean vrrOffered = DisplayFrameRatePolicy.vrrOffered(getContext());
         UiHelper.showDialog(getContext(), new NavigationDialogBuilder(getContext())
                 .setTitle(getContext().getResources().getStringArray(R.array.stream_preset_names)[preset.ordinal()])
                 .setMessage(R.string.preset_replace_settings)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    preset.apply(getSharedPreferences(), nativeResolution, refresh);
+                    preset.apply(getSharedPreferences(), nativeResolution, refresh, vrrOffered);
                     notifyChanged();
                 })
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> notifyChanged())
@@ -49,14 +76,17 @@ public class PresetPreference extends Preference {
     @Override
     protected void onBindView(View view) {
         super.onBindView(view);
-        float refresh = DisplayFrameRatePolicy.maxRefreshRate(((Activity) getContext()).getWindowManager().getDefaultDisplay());
+        android.view.Display display = PreferenceConfiguration.activeDisplay(getContext());
+        float refresh = display == null ? 60f : DisplayFrameRatePolicy.maxRefreshRate(display);
         String nativeResolution = PreferenceConfiguration.nativeResolution(getContext());
         boolean vrrOffered = DisplayFrameRatePolicy.vrrOffered(getContext());
-        String[] names = getContext().getResources().getStringArray(R.array.stream_preset_names);
+        StreamPreset[] offered = offeredPresets(vrrOffered);
+        String[] allNames = getContext().getResources().getStringArray(R.array.stream_preset_names);
+        String[] names = offeredNames(allNames, offered);
         // The preset the settings match now; none while they are Custom.
         int inUse = -1;
-        for (StreamPreset preset : nativeResolution == null ? new StreamPreset[0] : StreamPreset.values()) {
-            if (preset.matches(getSharedPreferences(), nativeResolution, refresh, vrrOffered)) inUse = preset.ordinal();
+        for (int i = 0; i < (nativeResolution == null ? 0 : offered.length); i++) {
+            if (offered[i].matches(getSharedPreferences(), nativeResolution, refresh, vrrOffered)) inUse = i;
         }
         // A rail's row has no chips or info button: Select opens the list.
         LinearLayout chips = view.findViewById(R.id.preset_chips);
@@ -64,7 +94,7 @@ public class PresetPreference extends Preference {
         else if (chips != null) {
             PresetChips.fill(chips, names, inUse,
                     PresetChips.columns(getContext().getResources().getConfiguration().screenWidthDp, names.length),
-                    which -> confirmPreset(StreamPreset.values()[which]));
+                    which -> confirmPreset(offered[which]));
         }
         // A one-line value like every other row: "Native (recommended)" reads as "Native"; the chip keeps the tag.
         // Custom, with no chip lit, stands in the stronger ink: it is the one state the chips cannot show.

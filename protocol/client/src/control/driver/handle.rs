@@ -155,7 +155,7 @@ pub(super) struct Shared {
     /// A producer asked for a service after the last transmit: the control thread continues
     /// instead of waiting, even when its wake datagram was drained with the session's.
     pub(super) wake_pending: AtomicBool,
-    pub(super) contact_lost: AtomicBool,
+    pub(super) contact_lost: Arc<AtomicBool>,
     pub(super) rtt: Mutex<Option<(Duration, Duration)>>,
     /// The connection ended with the host's disconnect ([`ControlHandle::said_goodbye`]).
     pub(super) goodbye: AtomicBool,
@@ -185,6 +185,12 @@ pub struct ControlHandle {
 }
 
 impl ControlHandle {
+    fn wake(&self) {
+        if !self.shared.wake_pending.swap(true, Ordering::AcqRel) {
+            self.shared.waker.wake();
+        }
+    }
+
     /// Sends a control message; the error says why it was refused.
     pub fn send(&self, message: ClientMessage) -> Result<(), SendError> {
         self.with_session(|session| session.send(message))
@@ -194,9 +200,7 @@ impl ControlHandle {
     /// control thread to send what it queued.
     pub fn with_session<R>(&self, f: impl FnOnce(&mut ControlSession) -> R) -> R {
         let result = f(&mut lock(&self.shared.session));
-        if !self.shared.wake_pending.swap(true, Ordering::AcqRel) {
-            self.shared.waker.wake();
-        }
+        self.wake();
         result
     }
 
@@ -221,16 +225,22 @@ impl ControlHandle {
             let mut pending = lock(&self.shared.video_signals);
             pending.extend(signals.drain(..).map(|signal| (now, signal)));
         }
-        if urgent && !self.shared.wake_pending.swap(true, Ordering::AcqRel) {
-            self.shared.waker.wake();
+        if urgent {
+            self.wake();
         }
     }
 
-    /// Runs `f` on the input queue and wakes the control thread.
+    /// Runs `f` on the input queue and wakes the control thread if new work needs immediate
+    /// transmission.
     pub fn with_input<R>(&self, f: impl FnOnce(&mut InputQueue) -> R) -> R {
-        let result = f(&mut lock(&self.shared.input));
-        if !self.shared.wake_pending.swap(true, Ordering::AcqRel) {
-            self.shared.waker.wake();
+        let (result, should_wake) = {
+            let mut input = lock(&self.shared.input);
+            let result = f(&mut input);
+            let should_wake = input.needs_wake();
+            (result, should_wake)
+        };
+        if should_wake {
+            self.wake();
         }
         result
     }
@@ -266,7 +276,7 @@ impl ControlHandle {
         let mut request = lock(&self.shared.roam_request);
         *request = Some(request.unwrap_or(0) | flags);
         drop(request);
-        self.shared.waker.wake();
+        self.wake();
         true
     }
 
@@ -281,7 +291,7 @@ impl ControlHandle {
     /// again.
     pub fn hold_roaming(&self, held: bool) {
         self.shared.roam_held.store(held, Ordering::Release);
-        self.shared.waker.wake();
+        self.wake();
     }
 
     /// Where the control socket is bound, or moving to after [`ControlHandle::move_to`].
@@ -343,7 +353,7 @@ impl ControlHandle {
         *lock(&self.shared.next_socket) = Some(socket);
         *lock(&self.shared.local) = address;
         // Woken on the old socket, the control thread moves; later wakes go to the new one.
-        self.shared.waker.wake();
+        self.wake();
         self.shared.waker.retarget(address);
         Ok(())
     }
@@ -352,7 +362,7 @@ impl ControlHandle {
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Release);
         lock(&self.shared.input).stop();
-        self.shared.waker.wake();
+        self.wake();
     }
 }
 
@@ -372,6 +382,7 @@ mod tests {
             encryption_enabled: encryption::CONTROL_V2,
             control_messages: Vec::new(),
             client_roaming: true,
+            direct_input: false,
             cursor_shape_large: false,
             cursor_state: false,
         };
@@ -384,7 +395,7 @@ mod tests {
                 video_signals: Mutex::new(Vec::new()),
                 stop: AtomicBool::new(false),
                 wake_pending: AtomicBool::new(false),
-                contact_lost: AtomicBool::new(false),
+                contact_lost: Arc::new(AtomicBool::new(false)),
                 rtt: Mutex::new(None),
                 goodbye: AtomicBool::new(false),
                 roaming: true,
@@ -433,5 +444,39 @@ mod tests {
         assert_eq!(v4_handle.local_addr(), next_addr);
         assert!(lock(&v4_handle.shared.next_socket).is_some());
         assert_eq!(v4_handle.shared.waker.target(), next_addr);
+    }
+
+    #[test]
+    fn roaming_and_stop_methods_set_wake_pending() {
+        let handle = test_handle("127.0.0.1:0").expect("bind handle");
+        assert!(!handle.shared.wake_pending.load(Ordering::Acquire));
+
+        assert!(handle.network_changed(true));
+        assert!(
+            handle.shared.wake_pending.swap(false, Ordering::AcqRel),
+            "network_changed must arm wake_pending"
+        );
+
+        handle.hold_roaming(true);
+        assert!(
+            handle.shared.wake_pending.swap(false, Ordering::AcqRel),
+            "hold_roaming must arm wake_pending"
+        );
+        handle.hold_roaming(false);
+        assert!(handle.shared.wake_pending.swap(false, Ordering::AcqRel));
+
+        let next = UdpSocket::bind("127.0.0.1:0").unwrap();
+        handle.move_to_socket(next).unwrap();
+        assert!(
+            handle.shared.wake_pending.swap(false, Ordering::AcqRel),
+            "move_to_socket must arm wake_pending"
+        );
+
+        handle.stop();
+        assert!(
+            handle.shared.wake_pending.load(Ordering::Acquire),
+            "stop must arm wake_pending"
+        );
+        assert!(handle.shared.stop.load(Ordering::Acquire));
     }
 }

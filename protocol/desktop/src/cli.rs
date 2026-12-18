@@ -32,20 +32,23 @@ use crate::config::{AudioChannels, CodecPreference, DecoderPreference, FramePaci
 mod launch;
 pub use launch::{find_host, CliLaunch, HostEntry, Seen, Step};
 mod wake_relay;
-pub use wake_relay::{run as run_wake_relay, WakeRelay};
 #[cfg(test)]
 use launch::{find_app, AppsSeen, HostSeen, LAUNCH_LIMIT, START_LIMIT};
 #[cfg(test)]
 use nightjar_core::http::AppControl;
 #[cfg(test)]
 use std::time::{Duration, Instant};
+pub use wake_relay::WakeRelay;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+pub use wake_relay::run as run_wake_relay;
 
-pub const USAGE: &str = "usage: nightjar [--kms | --no-kms] [--version | --host <name|uuid> [--app <name|uuid>] [--quit-on-exit] [stream options] | [stream options] stream <host> <app> | list <host> [--verbose] | wake-relay [--name <name>] [--enroll] | wake-relay --leave | <pairing link>]
+pub const USAGE: &str = "usage: nightjar [--kms | --no-kms] [--disable-ui-gamepad] [--version | --host <name|uuid> [--app <name|uuid>] [--quit-on-exit] [stream options] | [stream options] stream <host> <app> | list <host> [--verbose] | wake-relay [--name <name>] [--enroll] | wake-relay --leave | <pairing link>]
 stream options, as moonlight-qt's: --resolution <W>x<H>, --720, --1080, --1440, --4K, --fps <n>, --bitrate <Kbps>,
   --packet-size <bytes>, --video-codec auto|H.264|HEVC|AV1, --video-decoder auto|software|hardware, --audio-config stereo|5.1-surround|7.1-surround,
   --display-mode fullscreen|windowed|borderless, --capture-system-keys never|fullscreen|always, and these with their --no- forms:
   --hdr, --vsync, --frame-pacing, --performance-overlay, --quit-after, --yuv444, --audio-on-host, --absolute-mouse,
-  --game-optimization, --multi-controller, --swap-gamepad-buttons, --background-gamepad
+  --game-optimization (ignored), --multi-controller, --swap-gamepad-buttons, --background-gamepad, --mute-on-focus-loss
+  --disable-ui-gamepad: disable controller navigation of launcher menus while keeping full in-stream controller input
   --kms, --no-kms: on Linux, draw straight to the display (DRM/KMS) or through the desktop, whatever Display output says
 wake-relay: wake the paired PCs that offer Away wake relay for their devices that are away, until stopped (Ctrl-C); --name names
   this relay on the PCs, --enroll enrolls again with PCs that refused it, --leave leaves every PC and deletes the saved keys";
@@ -86,8 +89,9 @@ pub struct Launch {
 /// moonlight-qt's stream options (its `app/cli/commandlineparser.cpp`), as given: None leaves the
 /// saved setting. They change the settings of one run's streams and are never saved. Options
 /// Nightjar has no setting for (`--mouse-buttons-swap`, `--touchscreen-trackpad`,
-/// `--mute-on-focus-loss`, `--reverse-scroll-direction`, `--keep-awake`) are taken and change
-/// nothing, so a command line written for moonlight-qt still starts.
+/// `--reverse-scroll-direction`, `--keep-awake`, and `--game-optimization`) are taken, change
+/// nothing and are warned about on stderr, so a command line written for moonlight-qt still
+/// starts without anyone mistaking them for settings Nightjar has.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct StreamOptions {
     pub resolution: Option<(u32, u32)>,
@@ -114,6 +118,8 @@ pub struct StreamOptions {
     pub multi_controller: Option<bool>,
     pub swap_face_buttons: Option<bool>,
     pub background_gamepad: Option<bool>,
+    /// `--mute-on-focus-loss`: "Mute in background" for this run.
+    pub mute_on_focus_loss: Option<bool>,
     /// `--quit-after`: leaving the stream quits the game on the PC; `--no-quit-after`: it does
     /// not, whatever the game's own choice says.
     pub quit_after: Option<bool>,
@@ -132,14 +138,18 @@ const TOGGLES: [&str; 17] = [
     "multi-controller",
     "swap-gamepad-buttons",
     "background-gamepad",
+    "mute-on-focus-loss",
     "quit-after",
     // Taken, and nothing changes: Nightjar has no such setting.
     "mouse-buttons-swap",
     "touchscreen-trackpad",
-    "mute-on-focus-loss",
     "reverse-scroll-direction",
     "keep-awake",
 ];
+
+/// The toggles in [`TOGGLES`] Nightjar has no setting for: taken, warned about on stderr, and
+/// they change nothing.
+const IGNORED_TOGGLES: [&str; 4] = ["mouse-buttons-swap", "touchscreen-trackpad", "reverse-scroll-direction", "keep-awake"];
 
 /// moonlight-qt's options with a value; the last one given wins.
 const VALUES: [&str; 9] = [
@@ -212,10 +222,13 @@ impl StreamOptions {
         if let Some(absolute) = self.absolute_mouse {
             settings.mouse_mode = if absolute { MouseMode::Absolute } else { MouseMode::Capture };
         }
-        let _ = self.game_optimization;
+        if self.game_optimization.is_some() {
+            eprintln!("nightjar: warning: --game-optimization is ignored (Nightjar has no such setting)");
+        }
         set(self.multi_controller, &mut settings.multi_controller);
         set(self.swap_face_buttons, &mut settings.swap_face_buttons);
         set(self.background_gamepad, &mut settings.background_controllers);
+        set(self.mute_on_focus_loss, &mut settings.mute_on_focus_loss);
     }
 
     fn toggle(&mut self, name: &str, on: bool) {
@@ -231,7 +244,14 @@ impl StreamOptions {
             "multi-controller" => &mut self.multi_controller,
             "swap-gamepad-buttons" => &mut self.swap_face_buttons,
             "background-gamepad" => &mut self.background_gamepad,
+            "mute-on-focus-loss" => &mut self.mute_on_focus_loss,
             "quit-after" => &mut self.quit_after,
+            _ if IGNORED_TOGGLES.contains(&name) => {
+                // Taken so a moonlight-qt command line still starts, and said on stderr: the
+                // flag changes nothing here, so nobody mistakes it for a setting Nightjar has.
+                eprintln!("nightjar: warning: --{} is ignored (Nightjar has no such setting)", if on { name.to_owned() } else { format!("no-{name}") });
+                return;
+            }
             _ => return,
         };
         *slot = Some(on);
@@ -324,6 +344,28 @@ pub enum Parsed {
 /// case, and any part after it may be wrong: that is for the window to refuse, with its own words.
 pub(crate) fn is_link(arg: &str) -> bool {
     arg.get(.."rubylight:".len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case("rubylight:"))
+}
+
+/// Strips `--disable-ui-gamepad` from the command line (when not a standalone pairing link)
+/// and returns `(remaining_args, disable_ui_gamepad)` so it can be combined with plain GUI launch
+/// as well as `--host` or `stream` launches without mutating saved settings.
+pub fn split_disable_ui_gamepad(args: Vec<OsString>) -> (Vec<OsString>, bool) {
+    if args
+        .first()
+        .is_some_and(|a| is_link(&a.to_string_lossy()))
+    {
+        return (args, false);
+    }
+    let mut disabled = false;
+    let mut rest = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg == "--disable-ui-gamepad" {
+            disabled = true;
+        } else {
+            rest.push(arg);
+        }
+    }
+    (rest, disabled)
 }
 
 /// Reads the arguments after the program name. `--name value` and `--name=value` both work.

@@ -418,6 +418,36 @@ public class MediaCodecHdrMetadataTest {
     }
 
     @Test
+    public void outputWithZeroedOptionalMinLuminanceAndCllNeedsNoRestart() throws IOException {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            MediaCodecDecoderRenderer renderer = streaming(activity.get());
+            AtomicInteger type = ReflectionHelpers.getField(renderer, "codecRecoveryType");
+
+            byte[] meta = METADATA.clone();
+            // min_display_luminance = 50, maxCLL = 1000, maxFALL = 400 (bytes 18..24 in 24-byte wire payload).
+            meta[18] = 50;
+            meta[19] = 0;
+            meta[20] = (byte) 0xe8;
+            meta[21] = 0x03;
+            meta[22] = (byte) 0x90;
+            meta[23] = 0x01;
+            renderer.setHdrMode(true, meta);
+
+            byte[] carried = MediaCodecDecoderRenderer.createHdrStaticInfo(meta).array();
+            // Zero min_display_luminance, maxCLL, and maxFALL (Shield OMX in-band SEI, nightjar#7).
+            for (int i = 19; i < 25; i++) {
+                carried[i] = 0;
+            }
+            ReflectionHelpers.setField(renderer, "outputFormat", outputWith(carried));
+            checkOutput(renderer);
+
+            assertNull(ReflectionHelpers.getField(renderer, "uncheckedHdrStaticInfo"));
+            assertEquals(recovery("CR_RECOVERY_TYPE_NONE"), type.get());
+            assertTrue(RecordingCodec.calls.isEmpty());
+        }
+    }
+
+    @Test
     public void duplicateHdrReportsSkipRedundantVulkanUpdates() throws IOException {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             MediaCodecDecoderRenderer renderer = streaming(activity.get());

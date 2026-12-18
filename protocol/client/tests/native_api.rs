@@ -7,6 +7,7 @@ use nightjar_core::http::native_api::capabilities::Capabilities;
 use nightjar_core::http::native_api::error::{ApiError, ErrorBody, ErrorCode};
 use nightjar_core::http::native_api::library::Library;
 use nightjar_core::http::native_api::party_audio::PartyAudioState;
+use nightjar_core::http::native_api::privacy_curtain::PrivacyCurtainStatus;
 use nightjar_core::http::native_api::radeon::{Radeon, SettingsWrite};
 use nightjar_core::http::native_api::session::{
     ActionId, CouchMenu, CouchMenuRequest, Owner, Session, SessionApp, State,
@@ -23,7 +24,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex, OnceLock};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../native-api/tests/fixtures");
-const NAMES: [&str; 28] = [
+const NAMES: [&str; 29] = [
     "capabilities",
     "library",
     "session",
@@ -52,6 +53,7 @@ const NAMES: [&str; 28] = [
     "stream_doctor",
     "hub_snapshot",
     "party_audio",
+    "privacy_curtain",
 ];
 
 fn fixture(name: &str) -> String {
@@ -114,6 +116,7 @@ fn the_hosts_fixtures_parse_and_write_back() {
     let _: Audio = round_trip("audio");
     let _: AudioWrite = round_trip("audio_write");
     let _: PartyAudioState = round_trip("party_audio");
+    let _: PrivacyCurtainStatus = round_trip("privacy_curtain");
 }
 
 /// The vendored fixtures are copies of the pinned crate's, byte for byte, so a pin bump that

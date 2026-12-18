@@ -13,30 +13,44 @@ public final class NightjarJni {
     private NightjarJni() {}
 
     static final class Loader {
-        private boolean checked;
-        private boolean available;
+        private static final int UNCHECKED = 0;
+        private static final int AVAILABLE = 1;
+        private static final int UNAVAILABLE = 2;
+        private volatile int state;
         private String failure;
 
-        synchronized boolean isAvailable(Runnable loadLibrary) {
-            if (!checked) {
-                try {
-                    loadLibrary.run();
-                    available = true;
-                } catch (LinkageError e) {
-                    failure = "the library did not load (" + e.getMessage() + ")";
-                    available = false;
-                }
-                checked = true;
+        boolean isAvailable(Runnable loadLibrary) {
+            int current = state;
+            if (current != UNCHECKED) {
+                return current == AVAILABLE;
             }
-            return available;
+            return loadOnce(loadLibrary);
         }
 
-        synchronized String failure() {
-            return checked && !available ? failure : null;
+        private synchronized boolean loadOnce(Runnable loadLibrary) {
+            int current = state;
+            if (current == UNCHECKED) {
+                try {
+                    loadLibrary.run();
+                    current = AVAILABLE;
+                } catch (LinkageError e) {
+                    failure = "the library did not load (" + e.getMessage() + ")";
+                    current = UNAVAILABLE;
+                }
+                // Volatile publication after the attempt finishes: either cached result is read
+                // lock-free from now on, including the failure string.
+                state = current;
+            }
+            return current == AVAILABLE;
+        }
+
+        String failure() {
+            return state == UNAVAILABLE ? failure : null;
         }
     }
 
     private static final Loader LOADER = new Loader();
+    private static final Runnable LOAD_LIBRARY = () -> System.loadLibrary("nightjar_core");
     private static volatile Throwable unavailableForTest;
 
     /** Simulates an unavailable {@code nightjar_core} library in JVM tests; always clear in {@code finally}. */
@@ -49,7 +63,7 @@ public final class NightjarJni {
         if (unavailableForTest != null) {
             return false;
         }
-        return LOADER.isAvailable(() -> System.loadLibrary("nightjar_core"));
+        return LOADER.isAvailable(LOAD_LIBRARY);
     }
 
     /** Why {@link #isAvailable()} is false, or null while it is true. */
@@ -82,7 +96,7 @@ public final class NightjarJni {
 
     /** Loads {@code nightjar_core} without consulting {@link #forceUnavailableForTest(Throwable)}. */
     public static void ensureLibraryLoaded() {
-        if (!LOADER.isAvailable(() -> System.loadLibrary("nightjar_core"))) {
+        if (!LOADER.isAvailable(LOAD_LIBRARY)) {
             throw new UnsatisfiedLinkError(LOADER.failure());
         }
     }
@@ -106,7 +120,8 @@ public final class NightjarJni {
             int audioPassthrough, int hdrFormat, int videoFecPercentage,
             boolean pyrowaveEarly, boolean codecDirect,
             boolean receiveDecodePriority, boolean frameWarpRequested,
-            boolean receiveCoalescing, int decodeQueueBound);
+            boolean receiveCoalescing, int decodeQueueBound,
+            boolean wifiKeepAwakeRequested);
 
     public static native void stopConnection();
 
@@ -163,6 +178,10 @@ public final class NightjarJni {
             byte eventType, int pointerId, float x, float y, float pressure,
             float contactAreaMajor, float contactAreaMinor, short rotation);
 
+    public static native int sendTouchEvents(
+            byte[] events, int[] ids, float[] xs, float[] ys, float[] pressures,
+            float[] majors, float[] minors, short[] rotations, int count);
+
     public static native int sendPenEvent(
             byte eventType, byte toolType, byte penButtons, float x, float y,
             float pressure, float contactAreaMajor, float contactAreaMinor,
@@ -214,6 +233,9 @@ public final class NightjarJni {
 
     public static native long audioConcealer();
 
+    /** Mute in background: the stream's sound plays as silence while {@code muted}. */
+    public static native void setBackgroundAudioMuted(boolean muted);
+
     public static native int getPendingVideoFrames();
 
     public static native long getDecoderDrops();
@@ -228,6 +250,10 @@ public final class NightjarJni {
 
     public static native void flushPhaseLockReport();
 
+    public static native void resetPhaseLock();
+
+    public static native void releasePhaseLock();
+
     public static native int getPhaseLockLeadUs();
 
     public static native boolean getAudioStreamStats(long[] out);
@@ -237,6 +263,8 @@ public final class NightjarJni {
     public static native boolean hostSupportsControlMessage(int messageType);
 
     public static native boolean frameWarpOffered();
+
+    public static native boolean wifiKeepAwakeActive();
 
     public static native long frameWarpApi();
 
@@ -271,6 +299,14 @@ public final class NightjarJni {
     public static native boolean sendLinkNoticeRequest(boolean enabled);
 
     public static native boolean sendClockSyncProbe();
+
+    public static native boolean tickCaptureClockProbe();
+
+    public static native void recordCaptureLatencySubmit(int frameNumber, long submitTimeNs);
+
+    public static native void recordCaptureLatencyDisplay(int frameNumber, long displayTimeNs);
+
+    public static native boolean captureLatencyStats(long[] out);
 
     public static native void presentClockStart(int minIntervalUs, boolean adaptive);
 
@@ -318,7 +354,17 @@ public final class NightjarJni {
 
     public static native int clipboardSyncStart(String current);
 
+    public static native int clipboardSyncStartWithImages(String current, boolean images);
+
     public static native int clipboardSyncLocal(String text);
+
+    public static native int clipboardSyncLocalPng(byte[] png);
+
+    public static native int clipboardSyncLocalBlobRef(String id, String mime, long size);
+
+    public static native void clipboardSyncRecordHash(long hash);
+
+    public static native boolean clipboardSyncIsRecentHash(long hash);
 
     public static native int usbAttach(
             int fd, String path, String name, String address, int httpPort,
@@ -489,7 +535,35 @@ public final class NightjarJni {
         return nativeUriCall(request);
     }
 
+    public static String hdrCalibrationCall(String request) {
+        ensureLibraryLoaded();
+        return nativeHdrCalibrationCall(request);
+    }
+
+    public static String colorLutCall(String request) {
+        ensureLibraryLoaded();
+        return nativeColorLutCall(request);
+    }
+
+    public static byte[] colorLutCompileCube(byte[] cubeBytes, String[] metaOut) {
+        ensureLibraryLoaded();
+        return nativeColorLutCompileCube(cubeBytes, metaOut);
+    }
+
+    public static byte[] colorLutDecodeNjlut(byte[] njlutBytes, float[] headerOut) {
+        ensureLibraryLoaded();
+        return nativeColorLutDecodeNjlut(njlutBytes, headerOut);
+    }
+
     private static native String nativeCapabilitiesCall(String request);
 
     private static native String nativeUriCall(String request);
+
+    private static native String nativeHdrCalibrationCall(String request);
+
+    private static native String nativeColorLutCall(String request);
+
+    private static native byte[] nativeColorLutCompileCube(byte[] cubeBytes, String[] metaOut);
+
+    private static native byte[] nativeColorLutDecodeNjlut(byte[] njlutBytes, float[] headerOut);
 }

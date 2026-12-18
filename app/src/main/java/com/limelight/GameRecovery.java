@@ -38,7 +38,7 @@ final class GameRecovery {
     private static final String EXTRA_OUTPUT_RESUME_ONLY = "rubylight.outputResumeOnly";
 
     // This start joins the game the PC runs, also another device's. Only the press that asked for it does.
-    static final String EXTRA_JOIN_RUNNING = "rubylight.joinRunning";
+    static final String EXTRA_JOIN_RUNNING = Game.EXTRA_JOIN_RUNNING;
 
     private static final String EXTRA_RECOVERY_ATTEMPTS = "RecoveryAttempts";
 
@@ -301,9 +301,12 @@ final class GameRecovery {
 
     /** {@code userTrip}: the user left (Home, Files, a lock), so no connection failure caused this stop. */
     void rememberStreamForResume(boolean userTrip) {
+        boolean keepsStreamAlive = game.prefConfig != null
+                && AutoQuickSuspendPolicy.keepsStreamAliveAcrossSleep(
+                        game.prefConfig.autoReconnect, game.autoSuspendedForSleep);
         if (!NightjarPolicyJni.recoveryCanRememberResume(
                 game.stoppedStreamResumeIntent != null,
-                game.prefConfig != null && game.prefConfig.autoReconnect,
+                keepsStreamAlive,
                 game.connected,
                 game.displayedFailureDialog,
                 game.isFinishing() || game.isDestroyed(),
@@ -366,18 +369,32 @@ final class GameRecovery {
     }
 
     // Without stream recovery, leaving the stream (Home, closing PiP) ends it, as it always did.
-    // With recovery on, the activity may stay to resume the same game or to offer Reconnect.
+    // With recovery on, or after an automatic Quick Suspend for sleep, the activity stays to resume.
     boolean finishesWhenStopped() {
-        return game.prefConfig == null || !game.prefConfig.autoReconnect ||
-                (game.stoppedStreamResumeIntent == null && !game.recoveryCancelledOnPause);
+        return game.prefConfig == null
+                || !AutoQuickSuspendPolicy.keepsStreamAliveAcrossSleep(
+                        game.prefConfig.autoReconnect, game.autoSuspendedForSleep)
+                || (game.stoppedStreamResumeIntent == null && !game.recoveryCancelledOnPause);
     }
 
     boolean resumeStoppedStreamIfNeeded() {
+        return resumeStoppedStreamIfNeeded(false);
+    }
+
+    boolean resumeStoppedStreamIfNeeded(boolean unlocked) {
         if (game.stoppedStreamResumeIntent == null || !game.foreground || game.isFinishing() || game.isDestroyed()) return false;
+        if (!unlocked && AutoQuickSuspendPolicy.shouldDeferResumeForKeyguard(
+                game.autoSuspendedForSleep, game.isKeyguardLocked())) {
+            LimeLog.info("Auto Quick Suspend: deferring reconnect until device is unlocked");
+            return false;
+        }
         Intent retry = game.stoppedStreamResumeIntent;
         game.stoppedStreamResumeIntent = null;
+        boolean fromAutoSleep = game.autoSuspendedForSleep;
+        game.autoSuspendedForSleep = false;
+        game.sleepSuspendAttempted = false;
         // After the user's own trip the resume skips the failure budget; after a failure it spends it.
-        if (!queueAutomaticRecovery(retry, false, retry.hasExtra(EXTRA_TRIP_BUDGET))) {
+        if (!queueAutomaticRecovery(retry, fromAutoSleep, retry.hasExtra(EXTRA_TRIP_BUDGET))) {
             game.displayedFailureDialog = true;
             if (game.spinner != null) { game.spinner.dismiss(); game.spinner = null; }
             showReconnectDialog(R.string.conn_terminated_title, gaveUpText(gaveUpCause(lastFailureCause,
@@ -413,7 +430,8 @@ final class GameRecovery {
         if (PackedFallback.onFailure(unpacked, canReconnect) != PackedFallback.Action.RECONNECT_WITHOUT_PACKED) return false;
         LimeLog.warning(logLine);
         if (!tryAutomaticRecovery(true)) return false;
-        Toast.makeText(game.getApplicationContext(), toast, Toast.LENGTH_LONG).show();
+        if (game.prefConfig != null && game.prefConfig.disableWarnings) game.messages.note(toast);
+        else game.messages.alert(toast, Toast.LENGTH_LONG);
         return true;
     }
 
@@ -437,7 +455,8 @@ final class GameRecovery {
         // Read and cleared when this start was configured; the same press still stands.
         if (joinedRunning) again.putExtra(EXTRA_JOIN_RUNNING, true);
         startReconnect(false, again, false, game.getString(R.string.conn_establishing_msg));
-        Toast.makeText(game.getApplicationContext(), toast, Toast.LENGTH_LONG).show();
+        if (game.prefConfig != null && game.prefConfig.disableWarnings) game.messages.note(toast);
+        else game.messages.alert(toast, Toast.LENGTH_LONG);
         return true;
     }
 
@@ -778,6 +797,7 @@ final class GameRecovery {
                         game.finish();
                     }
                 });
+        if (screen == null) return;
         // After the stream ran only the menu's small copy is held: the panel reads the cover at its own size again.
         game.streamConnection.readCoverInto(screen);
         game.menuActions.showTerminalDialog(screen.dialog());

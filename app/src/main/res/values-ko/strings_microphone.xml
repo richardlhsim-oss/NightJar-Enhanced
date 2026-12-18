@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">이 기기에 없음: %1$s. 마이크는 이 처리 없이 전송됩니다.</string>
     <string name="mic_effect_not_on_device">이 기기에 없음</string>
     <string name="mic_failed">마이크가 작동을 멈춰 음소거되었습니다. 다시 시도하려면 음소거를 해제하세요.</string>
+    <string name="title_list_mic_input_device">마이크 입력</string>
+    <string name="summary_list_mic_input_device">전송할 Android 마이크 입력을 선택합니다. 자동 모드에서는 내장 마이크를 사용해 기존 Bluetooth 헤드폰의 스테레오 음질을 유지합니다.</string>
+    <string name="mic_input_auto">자동</string>
+    <string name="mic_input_builtin">내장 마이크</string>
+    <string name="mic_input_wired">유선 헤드셋</string>
+    <string name="mic_input_usb">USB 마이크</string>
+    <string name="mic_input_bluetooth">Bluetooth 헤드셋</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Bluetooth 헤드셋 마이크 허용</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">기존 Bluetooth 헤드셋(HFP/SCO)에서 음성을 캡처합니다. 활성화되면 기존 Bluetooth 게임 오디오가 스테레오에서 모노 핸즈프리 품질로 전환되며, LE Audio 헤드셋은 스테레오를 유지합니다.</string>
+    <string name="stream_mic_input_menu">마이크 입력</string>
+    <string name="mic_input_sheet_active">활성 입력: %1$s</string>
+    <string name="mic_input_sheet_not_connected">연결되지 않음</string>
+    <string name="mic_input_sheet_a2dp_protected">내장 마이크를 사용하여 기존 Bluetooth 헤드폰의 스테레오 음질을 유지합니다.</string>
+    <string name="mic_input_sheet_bt_sco_active">기존 Bluetooth 헤드셋 마이크가 활성화되었습니다(게임 오디오는 모노 핸즈프리 프로필 사용).</string>
+    <string name="mic_input_sheet_bt_blocked">기존 Bluetooth 헤드셋에서 녹음하려면 아래의 \"Bluetooth 헤드셋 마이크 허용\"을 켜세요.</string>
+    <string name="mic_input_sheet_bt_tradeoff">활성화하면 기존 Bluetooth 헤드셋 마이크를 사용할 수 있지만, 음소거 해제 중 기존 Bluetooth 오디오가 스테레오(A2DP)에서 모노(HFP)로 전환됩니다. LE Audio는 스테레오를 유지합니다.</string>
 </resources>

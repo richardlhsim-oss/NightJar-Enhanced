@@ -217,7 +217,7 @@ impl Default for DisplayGate {
 /// 10th percentile across the last 60 seconds).
 #[derive(Debug, Clone)]
 pub struct RecentLevel {
-    samples: [i64; 256],
+    samples: [i64; 1024],
     levels: [i64; Self::SECONDS],
     sample_count: usize,
     level_count: usize,
@@ -235,7 +235,7 @@ impl RecentLevel {
 
     pub fn new() -> Self {
         Self {
-            samples: [0; 256],
+            samples: [0; 1024],
             levels: [0; Self::SECONDS],
             sample_count: 0,
             level_count: 0,

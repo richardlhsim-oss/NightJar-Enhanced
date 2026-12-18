@@ -44,9 +44,12 @@ pub const ONSCREEN_PAD_BUTTONS: u32 = button::A
 pub const STEAM_CONTROLS_BUTTONS: u32 =
     button::PADDLE1 | button::PADDLE2 | button::PADDLE3 | button::PADDLE4;
 
-/// Arrival capabilities added by `SteamControls` (`GRIP_SENSE | STICK_TOUCH | SC26_BUTTONS`).
-pub const STEAM_CONTROLS_CAPABILITIES: u16 =
-    sc::LI_CCAP_GRIP_SENSE | sc::LI_CCAP_STICK_TOUCH | sc::LI_CCAP_SC26_BUTTONS;
+/// Arrival capabilities added by `SteamControls`
+/// (`GRIP_SENSE | STICK_TOUCH | STEAM_HAPTIC | SC26_BUTTONS`).
+pub const STEAM_CONTROLS_CAPABILITIES: u16 = sc::LI_CCAP_GRIP_SENSE
+    | sc::LI_CCAP_STICK_TOUCH
+    | sc::LI_CCAP_STEAM_HAPTIC
+    | sc::LI_CCAP_SC26_BUTTONS;
 
 /// Trigger pull threshold (`0xF0`) matching `SteamControls.TRIGGER_CLICK_THRESHOLD`.
 pub const TRIGGER_CLICK_THRESHOLD: u8 = 0xF0;
@@ -165,6 +168,7 @@ pub fn should_ignore_back(
 }
 
 pub fn arrival_type(detected: u8, connect_as: u8, target_button_flags: u32) -> u8 {
+    let connect_as = crate::controller::maps::lenient_connect_as(connect_as);
     if connect_as != controller_type::UNKNOWN {
         return connect_as;
     }
@@ -176,23 +180,58 @@ pub fn arrival_type(detected: u8, connect_as: u8, target_button_flags: u32) -> u
 }
 
 pub fn drops_motion_and_touchpad(connect_as: u8) -> bool {
-    connect_as == controller_type::XBOX
+    crate::controller::maps::lenient_connect_as(connect_as) == controller_type::XBOX
 }
 
 pub fn arrival_capabilities(capabilities: u16, connect_as: u8) -> u16 {
-    if !drops_motion_and_touchpad(connect_as) {
-        capabilities
-    } else {
+    if drops_motion_and_touchpad(connect_as) {
         capabilities
             & !(capability::ACCEL
                 | capability::GYRO
                 | capability::TOUCHPAD
                 | capability::DUAL_TOUCHPAD)
+    } else {
+        // Automatic, PlayStation, Nintendo, and Steam (`LI_CTYPE_STEAM`) keep motion and
+        // touchpad capabilities intact.
+        capabilities
     }
 }
 
 pub fn motion_overrides_type(detected: u8, has_motion: bool, connect_as: u8) -> bool {
-    detected != controller_type::PS && has_motion && connect_as == controller_type::UNKNOWN
+    detected != controller_type::PS
+        && has_motion
+        && crate::controller::maps::lenient_connect_as(connect_as) == controller_type::UNKNOWN
+}
+
+/// Resolves a per-game `emulated_controller` preference token into:
+/// - `rlGamepad` launch query parameter value (only when `supports_gamepad_override` is `true`
+///   and the choice is not `"auto"` / empty / unrecognized), and
+/// - fallback `LI_CTYPE_*` (`connect_as`) controller family for arrival events, so hosts without
+///   `GamepadOverrideVersion` (Sunshine, Apollo, Vibepollo, older Rubylight) still receive the
+///   chosen controller family.
+pub fn resolve_emulated_controller(
+    emulated_controller: &str,
+    supports_gamepad_override: bool,
+) -> (Option<&'static str>, u8) {
+    let (profile, connect_as) = match emulated_controller.trim().to_ascii_lowercase().as_str() {
+        "xbox" | "vhf_xbox" => (Some("vhf_xbox"), controller_type::XBOX),
+        "vhf_xbox_one" => (Some("vhf_xbox_one"), controller_type::XBOX),
+        "vigem_x360" => (Some("vigem_x360"), controller_type::XBOX),
+        "playstation" | "vhf_ds5" => (Some("vhf_ds5"), controller_type::PS),
+        "vhf_ds4" => (Some("vhf_ds4"), controller_type::PS),
+        "usbip_ds5" => (Some("usbip_ds5"), controller_type::PS),
+        "vigem_ds4" => (Some("vigem_ds4"), controller_type::PS),
+        "nintendo" | "vhf_switch" => (Some("vhf_switch"), controller_type::NINTENDO),
+        "usbip_switch2" => (Some("usbip_switch2"), controller_type::NINTENDO),
+        "steam" | "vhf_steam" => (Some("vhf_steam"), controller_type::STEAM),
+        _ => (None, controller_type::UNKNOWN),
+    };
+    let rl_gamepad = if supports_gamepad_override {
+        profile
+    } else {
+        None
+    };
+    (rl_gamepad, connect_as)
 }
 
 pub fn input_device_arrival_type(
@@ -201,8 +240,11 @@ pub fn input_device_arrival_type(
     connect_as: u8,
     target_button_flags: u32,
 ) -> u8 {
+    // When device-sensor gyro overrides an Xbox pad under Automatic mode, promote directly
+    // to PlayStation (`PS`) rather than `UNKNOWN` (which the host maps back to Xbox 360
+    // without gyro support, nightjar#329).
     let base = if motion_overrides_type(detected, has_motion, connect_as) {
-        controller_type::UNKNOWN
+        controller_type::PS
     } else {
         detected
     };
@@ -262,6 +304,13 @@ pub fn carries_steam_controls(
     steam_controls && !onscreen_own_player && controller_number == 0
 }
 
+fn forced_non_steam(connect_as: u8) -> bool {
+    matches!(
+        crate::controller::maps::lenient_connect_as(connect_as),
+        controller_type::XBOX | controller_type::PS | controller_type::NINTENDO
+    )
+}
+
 pub fn with_steam_controls_capabilities(
     steam_controls: bool,
     onscreen_own_player: bool,
@@ -272,7 +321,12 @@ pub fn with_steam_controls_capabilities(
     if !carries_steam_controls(steam_controls, onscreen_own_player, controller_number) {
         return capabilities;
     }
-    arrival_capabilities(capabilities | STEAM_CONTROLS_CAPABILITIES, connect_as)
+    let extra = if forced_non_steam(connect_as) {
+        STEAM_CONTROLS_CAPABILITIES & !sc::LI_CCAP_STEAM_HAPTIC
+    } else {
+        STEAM_CONTROLS_CAPABILITIES
+    };
+    arrival_capabilities(capabilities | extra, connect_as)
 }
 
 pub fn with_steam_controls_buttons(
@@ -507,6 +561,7 @@ pub fn compute_input_device_arrival(
     onscreen_own_player_session: bool,
     controller_number: i16,
 ) -> InputDeviceArrival {
+    let connect_as = crate::controller::maps::lenient_connect_as(connect_as);
     let motion_overrides = motion_overrides_type(detected_type, has_motion, connect_as);
     let mut set_needs_clickpad = false;
     let mut needs_clickpad_value = false;
@@ -519,11 +574,20 @@ pub fn compute_input_device_arrival(
     let mut reported_type =
         input_device_arrival_type(detected_type, has_motion, connect_as, target_button_flags);
     let mut supported_buttons = base_supported_buttons;
-    if carries_touchpad_button {
+    if carries_touchpad_button && connect_as == controller_type::UNKNOWN {
         reported_type = controller_type::PS;
         supported_buttons |= button::TOUCHPAD;
     }
-    let caps = arrival_capabilities(base_capabilities, connect_as);
+    let mut caps = arrival_capabilities(base_capabilities, connect_as);
+    if reported_type == controller_type::STEAM {
+        // Bit 0x4000 means PS speaker on LI_CTYPE_PS and SC26 firmware attributes on LI_CTYPE_STEAM.
+        // Never reinterpret a non-Steam pad's 0x4000 bit as LI_CCAP_STEAM_ATTRIBUTES when pinned as Steam.
+        if detected_type != controller_type::STEAM {
+            caps &= !sc::LI_CCAP_STEAM_ATTRIBUTES;
+        }
+        // Android owns Steam haptic routing (0x5504 -> SC26 / motor synthesis / phone LRA).
+        caps |= sc::LI_CCAP_STEAM_HAPTIC;
+    }
     let reported_capabilities = with_steam_controls_capabilities(
         steam_controls_session,
         onscreen_own_player_session,
@@ -620,9 +684,37 @@ mod tests {
             button::TOUCHPAD | STEAM_CONTROLS_BUTTONS
         );
         assert_eq!(onscreen_pad_capabilities(true), STEAM_CONTROLS_CAPABILITIES);
+        assert_ne!(
+            STEAM_CONTROLS_CAPABILITIES & sc::LI_CCAP_STEAM_HAPTIC,
+            0
+        );
         assert!(carries_steam_controls(true, false, 0));
         assert!(!carries_steam_controls(true, true, 0));
         assert!(!carries_steam_controls(true, false, 1));
+
+        // Automatic and Steam keep LI_CCAP_STEAM_HAPTIC; forced Xbox/PS/Nintendo omit it.
+        assert_ne!(
+            with_steam_controls_capabilities(true, false, 0, 0, controller_type::UNKNOWN)
+                & sc::LI_CCAP_STEAM_HAPTIC,
+            0
+        );
+        assert_ne!(
+            with_steam_controls_capabilities(true, false, 0, 0, controller_type::STEAM)
+                & sc::LI_CCAP_STEAM_HAPTIC,
+            0
+        );
+        for forced in [
+            controller_type::XBOX,
+            controller_type::PS,
+            controller_type::NINTENDO,
+        ] {
+            assert_eq!(
+                with_steam_controls_capabilities(true, false, 0, 0, forced)
+                    & sc::LI_CCAP_STEAM_HAPTIC,
+                0,
+                "forced non-Steam {forced} must not advertise LI_CCAP_STEAM_HAPTIC"
+            );
+        }
 
         // Pinned to Xbox drops touchpad & motion, keeps non-touchpad Steam caps.
         let caps = arrival_capabilities(
@@ -695,5 +787,128 @@ mod tests {
         assert_ne!(adt1.quirk_flags & quirk::MODE_IS_SELECT, 0);
         assert!((adt1.trigger_deadzone - QUIRK_TRIGGER_DEADZONE).abs() < 1e-6);
         assert!(adt1.has_select && !adt1.has_mode);
+    }
+
+    #[test]
+    fn steam_connect_as_keeps_motion_and_touchpad_without_reinterpreting_ps_speaker_bit() {
+        assert_eq!(
+            arrival_type(controller_type::XBOX, controller_type::STEAM, 0),
+            controller_type::STEAM
+        );
+        assert_eq!(
+            arrival_type(controller_type::PS, controller_type::STEAM, button::TOUCHPAD),
+            controller_type::STEAM
+        );
+        // Unrecognized connect_as falls back to Automatic (detected / touchpad).
+        assert_eq!(
+            arrival_type(controller_type::NINTENDO, 99, 0),
+            controller_type::NINTENDO
+        );
+        assert!(!drops_motion_and_touchpad(controller_type::STEAM));
+        assert!(!motion_overrides_type(
+            controller_type::XBOX,
+            true,
+            controller_type::STEAM
+        ));
+        assert_eq!(
+            input_device_arrival_type(controller_type::XBOX, true, controller_type::STEAM, 0),
+            controller_type::STEAM
+        );
+
+        let rich_caps = capability::ACCEL
+            | capability::GYRO
+            | capability::TOUCHPAD
+            | capability::DUAL_TOUCHPAD
+            | capability::RUMBLE
+            | capability::BATTERY_STATE;
+        assert_eq!(
+            arrival_capabilities(rich_caps, controller_type::STEAM),
+            rich_caps
+        );
+
+        // Pinning a DualSense (with PS speaker bit 0x4000) as Steam keeps gyro/touchpad
+        // while clearing 0x4000 so it is not mistaken for LI_CCAP_STEAM_ATTRIBUTES.
+        let ps_pinned = compute_input_device_arrival(
+            controller_type::PS,
+            ONSCREEN_PAD_BUTTONS,
+            rich_caps | sc::LI_CCAP_STEAM_ATTRIBUTES,
+            true,
+            controller_type::STEAM,
+            0,
+            true,
+            false,
+            false,
+            0,
+        );
+        assert_eq!(ps_pinned.reported_type, controller_type::STEAM);
+        assert_eq!(
+            ps_pinned.reported_capabilities,
+            rich_caps | sc::LI_CCAP_STEAM_HAPTIC
+        );
+        assert!(!ps_pinned.motion_overrides);
+
+        // A real Steam Controller keeps LI_CCAP_STEAM_ATTRIBUTES and LI_CCAP_STEAM_HAPTIC when connect_as == STEAM.
+        let real_steam = compute_input_device_arrival(
+            controller_type::STEAM,
+            ONSCREEN_PAD_BUTTONS,
+            rich_caps | sc::LI_CCAP_STEAM_ATTRIBUTES,
+            true,
+            controller_type::STEAM,
+            0,
+            false,
+            false,
+            false,
+            0,
+        );
+        assert_eq!(real_steam.reported_type, controller_type::STEAM);
+        assert_eq!(
+            real_steam.reported_capabilities,
+            rich_caps | sc::LI_CCAP_STEAM_ATTRIBUTES | sc::LI_CCAP_STEAM_HAPTIC
+        );
+    }
+
+    #[test]
+    fn resolve_emulated_controller_maps_every_profile_and_fallback_family() {
+        let cases: &[(&str, Option<&str>, u8)] = &[
+            ("auto", None, controller_type::UNKNOWN),
+            ("", None, controller_type::UNKNOWN),
+            ("  AUTO  ", None, controller_type::UNKNOWN),
+            ("xbox", Some("vhf_xbox"), controller_type::XBOX),
+            ("vhf_xbox", Some("vhf_xbox"), controller_type::XBOX),
+            ("vhf_xbox_one", Some("vhf_xbox_one"), controller_type::XBOX),
+            ("vigem_x360", Some("vigem_x360"), controller_type::XBOX),
+            ("playstation", Some("vhf_ds5"), controller_type::PS),
+            ("vhf_ds5", Some("vhf_ds5"), controller_type::PS),
+            ("vhf_ds4", Some("vhf_ds4"), controller_type::PS),
+            ("usbip_ds5", Some("usbip_ds5"), controller_type::PS),
+            ("vigem_ds4", Some("vigem_ds4"), controller_type::PS),
+            ("nintendo", Some("vhf_switch"), controller_type::NINTENDO),
+            ("vhf_switch", Some("vhf_switch"), controller_type::NINTENDO),
+            ("usbip_switch2", Some("usbip_switch2"), controller_type::NINTENDO),
+            ("steam", Some("vhf_steam"), controller_type::STEAM),
+            ("vhf_steam", Some("vhf_steam"), controller_type::STEAM),
+            ("  VHF_STEAM ", Some("vhf_steam"), controller_type::STEAM),
+            ("bogus", None, controller_type::UNKNOWN),
+        ];
+        for &(input, expected_param, expected_ctype) in cases {
+            assert_eq!(
+                resolve_emulated_controller(input, true),
+                (expected_param, expected_ctype),
+                "supports=true input={input:?}"
+            );
+            assert_eq!(
+                resolve_emulated_controller(input, false),
+                (None, expected_ctype),
+                "supports=false input={input:?}"
+            );
+            assert!(crate::controller::maps::valid_connect_as(expected_ctype));
+            if let Some(profile) = expected_param {
+                assert_eq!(
+                    rubylight_protocol::gamepad_override::parse_gamepad_choice(Some(profile)),
+                    Some(profile),
+                    "protocol allowlist must accept {profile}"
+                );
+            }
+        }
     }
 }

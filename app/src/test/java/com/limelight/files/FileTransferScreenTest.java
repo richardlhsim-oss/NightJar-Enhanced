@@ -135,6 +135,19 @@ public class FileTransferScreenTest {
         // Other apps' files go as before.
         assertTrue(FileTransferActivity.sendable(Uri.parse("content://media/external/1"), own,
                 "com.android.providers.media", report));
+
+        // The report alias may also send Nightjar's latency CSV (nightjar#7) and still refuses all other own files.
+        Uri latencyCsv = Uri.parse("content://com.butterpollo.client.reports/reports/nightjar-latency.csv");
+        Uri[] allowed = new Uri[] {report, latencyCsv};
+        assertTrue(FileTransferActivity.sendable(report, own, own, allowed));
+        assertTrue(FileTransferActivity.sendable(latencyCsv, own, own, allowed));
+        assertFalse(FileTransferActivity.sendable(latencyCsv, own, own, (Uri[]) null));
+        assertFalse(FileTransferActivity.sendable(
+                Uri.parse("content://com.butterpollo.client.reports/clipboard/image.png"), own, own, allowed));
+        assertFalse(FileTransferActivity.sendable(
+                Uri.parse("content://com.butterpollo.client.reports/reports/other.csv"), own, own, allowed));
+        assertFalse(FileTransferActivity.sendable(
+                Uri.parse("content://0@com.butterpollo.client.reports/reports/nightjar-latency.csv"), own, null, allowed));
     }
 
     @Test

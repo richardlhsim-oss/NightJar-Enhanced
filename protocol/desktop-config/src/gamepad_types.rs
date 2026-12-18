@@ -12,6 +12,7 @@ pub const CTYPE_UNKNOWN: u8 = 0;
 pub const CTYPE_XBOX: u8 = 1;
 pub const CTYPE_PS: u8 = 2;
 pub const CTYPE_NINTENDO: u8 = 3;
+pub const CTYPE_STEAM: u8 = nightjar_policy::controller::controller_type::STEAM;
 
 /// `LI_BATTERY_STATE_*`.
 pub const BATTERY_UNKNOWN: u8 = 0x00;
@@ -73,8 +74,12 @@ pub const AXIS_NAMES: [&str; 6] = [en("Left stick X"), en("Left stick Y"), en("R
 
 /// The "Connect as" choices: Automatic (zero) keeps the type SDL detects, the others are the
 /// `LI_CTYPE_*` the host is told instead.
-pub const CONNECT_AS: [(u8, &str); 4] = [
-    (CTYPE_UNKNOWN, en("Automatic")), (CTYPE_XBOX, en("Xbox")), (CTYPE_PS, en("PlayStation")), (CTYPE_NINTENDO, en("Nintendo")),
+pub const CONNECT_AS: [(u8, &str); 5] = [
+    (CTYPE_UNKNOWN, en("Automatic")),
+    (CTYPE_XBOX, en("Xbox")),
+    (CTYPE_PS, en("PlayStation")),
+    (CTYPE_NINTENDO, en("Nintendo")),
+    (CTYPE_STEAM, en("Steam Controller")),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +119,33 @@ fn lenient_connect_as<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resu
     Ok(value
         .as_u64()
         .and_then(|v| u8::try_from(v).ok())
-        .filter(|v| CONNECT_AS.iter().any(|(kind, _)| kind == v))
+        .map(nightjar_policy::controller::maps::lenient_connect_as)
         .unwrap_or(CTYPE_UNKNOWN))
+}
+
+/// Resolves the effective `LI_CTYPE_*` override for a stream: a non-zero stream-level
+/// `forced_ctype` (from the layered `emulated_controller` setting) overrides a controller's
+/// individual `mapping_connect_as`; zero falls back to `mapping_connect_as` (or Automatic).
+pub fn effective_connect_as(mapping_connect_as: u8, forced_ctype: u8) -> u8 {
+    let forced = nightjar_policy::controller::maps::lenient_connect_as(forced_ctype);
+    if forced != CTYPE_UNKNOWN {
+        forced
+    } else {
+        nightjar_policy::controller::maps::lenient_connect_as(mapping_connect_as)
+    }
+}
+
+/// Whether an effective `connect_as` override drops motion and touchpad capabilities (Xbox).
+pub fn drops_motion_and_touchpad_for(connect_as: u8) -> bool {
+    connect_as == CTYPE_XBOX
+}
+
+/// Filters arrival capability bits for an effective `connect_as` override.
+pub fn arrival_capabilities_for(caps: u16, connect_as: u8) -> u16 {
+    if !drops_motion_and_touchpad_for(connect_as) {
+        return caps;
+    }
+    caps & !(capability::ACCEL | capability::GYRO | capability::TOUCHPAD | capability::DUAL_TOUCHPAD)
 }
 
 impl Default for Mapping {
@@ -248,11 +278,22 @@ impl Mapping {
             && (MIN_GYRO_SPEED..=MAX_GYRO_SPEED).contains(&self.gyro_pitch)
     }
 
+    /// Effective `connect_as` for a stream with optional `forced_ctype` override.
+    pub fn effective_connect_as(&self, forced_ctype: u8) -> u8 {
+        effective_connect_as(self.connect_as, forced_ctype)
+    }
+
     /// The type the pad arrives as: the pinned one, else `detected`. A value this version does
     /// not know counts as Automatic, so a newer Nightjar's choice never drops the mapping.
     pub fn arrival_type(&self, detected: u8) -> u8 {
-        if self.connect_as != CTYPE_UNKNOWN && CONNECT_AS.iter().any(|(kind, _)| *kind == self.connect_as) {
-            self.connect_as
+        self.arrival_type_with_override(detected, CTYPE_UNKNOWN)
+    }
+
+    /// Like [`Self::arrival_type`], applying a non-zero stream-level `forced_ctype` first.
+    pub fn arrival_type_with_override(&self, detected: u8, forced_ctype: u8) -> u8 {
+        let chosen = self.effective_connect_as(forced_ctype);
+        if chosen != CTYPE_UNKNOWN {
+            chosen
         } else {
             detected
         }
@@ -261,21 +302,23 @@ impl Mapping {
     /// Whether the pad is pinned as Xbox, which leaves out motion and the touchpad: an Xbox pad has
     /// neither, and hosts such as Rubylight turn any pad that reports them into a DualSense.
     pub fn drops_motion_and_touchpad(&self) -> bool {
-        self.connect_as == CTYPE_XBOX
+        drops_motion_and_touchpad_for(self.connect_as)
     }
 
     /// The capabilities the pad arrives with.
     pub fn arrival_capabilities(&self, caps: u16) -> u16 {
-        if !self.drops_motion_and_touchpad() {
-            return caps;
-        }
-        caps & !(capability::ACCEL | capability::GYRO | capability::TOUCHPAD | capability::DUAL_TOUCHPAD)
+        arrival_capabilities_for(caps, self.connect_as)
     }
 
     /// Whether Select+LB clicks the touchpad: pinned as PlayStation on a pad without a touchpad
     /// click, unless a button is already mapped to it.
     pub fn emulates_clickpad(&self, has_touchpad_click: bool) -> bool {
-        self.connect_as == CTYPE_PS && !has_touchpad_click && !self.buttons.contains(&Some(button::TOUCHPAD))
+        self.emulates_clickpad_for(has_touchpad_click, self.connect_as)
+    }
+
+    /// Like [`Self::emulates_clickpad`], using an effective `connect_as` value.
+    pub fn emulates_clickpad_for(&self, has_touchpad_click: bool, connect_as: u8) -> bool {
+        connect_as == CTYPE_PS && !has_touchpad_click && !self.buttons.contains(&Some(button::TOUCHPAD))
     }
 
     pub fn map_buttons(&self, raw: u32, swap: bool) -> u32 {
@@ -450,5 +493,45 @@ mod menu_combo_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn steam_controller_is_offered_in_connect_as_and_stream_override_takes_precedence() {
+        assert_eq!(CTYPE_STEAM, 4);
+        assert_eq!(
+            CONNECT_AS.map(|(kind, _)| kind),
+            [CTYPE_UNKNOWN, CTYPE_XBOX, CTYPE_PS, CTYPE_NINTENDO, CTYPE_STEAM]
+        );
+        assert_eq!(CONNECT_AS[4].1, "Steam Controller");
+
+        let steam: Mapping = serde_json::from_str(r#"{"connect_as":4}"#).unwrap();
+        assert_eq!(steam.connect_as, CTYPE_STEAM);
+        assert_eq!(steam.arrival_type(CTYPE_XBOX), CTYPE_STEAM);
+        assert!(!steam.drops_motion_and_touchpad());
+
+        let unknown: Mapping = serde_json::from_str(r#"{"connect_as":5}"#).unwrap();
+        assert_eq!(unknown.connect_as, CTYPE_UNKNOWN);
+
+        let ps = Mapping { connect_as: CTYPE_PS, ..Default::default() };
+        // Forced stream override wins over per-controller connect_as; 0 keeps per-controller.
+        assert_eq!(ps.arrival_type_with_override(CTYPE_XBOX, CTYPE_UNKNOWN), CTYPE_PS);
+        assert_eq!(ps.arrival_type_with_override(CTYPE_XBOX, CTYPE_STEAM), CTYPE_STEAM);
+        assert_eq!(ps.arrival_type_with_override(CTYPE_XBOX, CTYPE_XBOX), CTYPE_XBOX);
+        // Invalid forced_ctype is ignored leniently.
+        assert_eq!(ps.arrival_type_with_override(CTYPE_XBOX, 99), CTYPE_PS);
+
+        let all = capability::RUMBLE
+            | capability::ACCEL
+            | capability::GYRO
+            | capability::TOUCHPAD
+            | capability::DUAL_TOUCHPAD;
+        assert_eq!(arrival_capabilities_for(all, CTYPE_XBOX), capability::RUMBLE);
+        assert_eq!(arrival_capabilities_for(all, CTYPE_STEAM), all);
+        assert_eq!(arrival_capabilities_for(all, CTYPE_PS), all);
+
+        let auto = Mapping::default();
+        assert!(auto.emulates_clickpad_for(false, CTYPE_PS));
+        assert!(!auto.emulates_clickpad_for(false, CTYPE_STEAM));
+        assert!(!ps.emulates_clickpad_for(false, CTYPE_XBOX));
     }
 }

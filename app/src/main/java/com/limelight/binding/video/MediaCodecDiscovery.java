@@ -209,24 +209,6 @@ final class MediaCodecDiscovery {
         return null;
     }
 
-    /** Highest advertised {@link CodecProfileLevel#level} for {@code profile} on {@code codecInfo}, or 0 if unknown. */
-    static int maxDolbyVisionLevel(MediaCodecInfo codecInfo, int profile) {
-        if (codecInfo == null) {
-            return 0;
-        }
-        try {
-            int maxLevel = 0;
-            for (CodecProfileLevel level : codecInfo.getCapabilitiesForType(HdrFormatPolicy.MIME_DOLBY_VISION).profileLevels) {
-                if (level.profile == profile && level.level > maxLevel) {
-                    maxLevel = level.level;
-                }
-            }
-            return maxLevel;
-        } catch (IllegalArgumentException e) {
-            return 0;
-        }
-    }
-
     /** "8" for DvheSt, "10" for Dvav110: the Dolby Vision profile findDolbyVisionDecoder looks for, for logs. */
     static String dolbyVisionProfileName(int profile) {
         return profile == CodecProfileLevel.DolbyVisionProfileDvav110 ? "10" :
@@ -351,7 +333,7 @@ final class MediaCodecDiscovery {
                 return true;
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            LimeLog.severe("Exynos 4 probe failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
 
         try {
@@ -366,7 +348,7 @@ final class MediaCodecDiscovery {
                 }
             }
         } catch (Exception e) {
-            e.printStackTrace();
+            LimeLog.severe("Exynos 4 probe failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
 
         return false;

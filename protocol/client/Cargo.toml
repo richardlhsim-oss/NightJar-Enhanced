@@ -10,6 +10,8 @@ rust-version.workspace = true
 nightjar-policy = { path = "../policy" }
 rubylight-protocol = { path = "../core" }
 rubylight-wire = { path = "../wire" }
+# GF(2^16) Leopard-RS video FEC for streams that negotiate it (fec_gf16.rs).
+reed-solomon-simd = "3.1"
 aes = "0.8"
 aes-gcm = "0.10"
 cbc = { version = "0.1", features = ["alloc"] }

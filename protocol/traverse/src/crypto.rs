@@ -123,6 +123,22 @@ impl Aead {
             .expect("a message within ChaCha20-Poly1305's limit");
         out.extend_from_slice(tag.as_ref());
     }
+    /// Encrypts `buf[aad_bytes..aad_bytes + payload_len]` in place under the AAD
+    /// `buf[..aad_bytes]`, writing the 16-byte tag immediately after at
+    /// `buf[aad_bytes + payload_len..aad_bytes + payload_len + TAG_BYTES]`.
+    pub fn seal_slice(&self, nonce: [u8; 12], buf: &mut [u8], aad_bytes: usize, payload_len: usize) {
+        let (aad, rest) = buf.split_at_mut(aad_bytes);
+        let (body, tag_slot) = rest.split_at_mut(payload_len);
+        let tag = self
+            .0
+            .seal_in_place_separate_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(&*aad),
+                body,
+            )
+            .expect("a message within ChaCha20-Poly1305's limit");
+        tag_slot[..TAG_BYTES].copy_from_slice(tag.as_ref());
+    }
     /// Decrypts `data` (ciphertext and tag) in place, leaving the plaintext; false when it
     /// does not authenticate.
     pub fn open(&self, nonce: [u8; 12], aad: &[u8], data: &mut Vec<u8>) -> bool {

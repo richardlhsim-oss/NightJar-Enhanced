@@ -19,6 +19,7 @@ pub struct CoverJob {
 /// What a cover worker needs to fill a gap the PC left with SteamGridDB's cover.
 pub(super) struct CoverFallback {
     info: crate::game_info::Shared,
+    offline: bool,
     worker: Sender<CoverJob>,
     events: Sender<Event>,
     waker: Waker,
@@ -36,6 +37,9 @@ impl CoverFallback {
                 return Some(Event::Art { id, app, version, image, ambient, prepared, sized });
             }
         }
+        if self.offline {
+            return Some(Event::ArtAway { id, app, version });
+        }
         let (image, ambient, prepared, sized) = super::covers::art_and_ambient(pc, scale);
         if self.events.send(Event::Art { id, app, version: version.clone(), image, ambient, prepared, sized }).is_ok() {
             (self.waker)();
@@ -46,7 +50,9 @@ impl CoverFallback {
 
     /// Asks the SteamGridDB worker for the cover again, sized for `scale`.
     pub(super) fn sharpen(self, id: u64, app: i32, version: String, scale: f32) {
-        let _ = self.worker.send(CoverJob { id, app, version, game: self.game, scale });
+        if !self.offline {
+            let _ = self.worker.send(CoverJob { id, app, version, game: self.game, scale });
+        }
     }
 }
 
@@ -113,12 +119,19 @@ impl Hosts {
         }
         for host in &mut self.list {
             Arc::make_mut(&mut host.art).retain(|_, art| !matches!(art, Art::Missing));
+            Arc::make_mut(&mut host.hero_art).retain(|_, art| !matches!(art, Art::Missing));
+            Arc::make_mut(&mut host.hero_art_retry).clear();
         }
     }
 
     /// Whether facts can be looked up: IGDB has its keys.
     pub fn facts_offered(&self) -> bool {
         self.game_info.as_ref().is_some_and(|i| i.keys().info())
+    }
+
+    /// Whether SteamGridDB artwork (covers & cached hero banners) is enabled.
+    pub fn art_offered(&self) -> bool {
+        self.game_info.as_ref().is_some_and(|i| i.keys().art())
     }
 
     /// Asks for the facts of `games` that were not asked for yet: from disk when kept, else from
@@ -161,6 +174,13 @@ impl Hosts {
         let worker = self.cover_worker.clone()?;
         let game = host.library()?.games.iter().find(|g| g.app_id as i32 == app)?;
         let store = game.store.as_ref().map(|s| (s.source.as_str(), s.id.as_str()));
-        Some(CoverFallback { info, worker, events: self.sender.clone(), waker: self.waker.clone(), game: crate::game_info::game_of(&game.title, game.game_id.as_deref(), store) })
+        Some(CoverFallback {
+            info,
+            offline: host.reach != Reach::Online,
+            worker,
+            events: self.sender.clone(),
+            waker: self.waker.clone(),
+            game: crate::game_info::game_of(&game.title, game.game_id.as_deref(), store),
+        })
     }
 }

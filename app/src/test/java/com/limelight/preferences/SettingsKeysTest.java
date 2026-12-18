@@ -53,22 +53,24 @@ public class SettingsKeysTest {
             "checkbox_enable_pip", "list_languages", "checkbox_small_icon_mode", "help", "latency_benchmark",
             "report_problem", "about_app", "reset_all", "frame_pacing",
             "checkbox_phone_performance_hints",
-            "checkbox_fractional_vsync", "checkbox_unlock_fps",
+            "checkbox_fractional_vsync", "checkbox_phase_lock", "checkbox_unlock_fps",
             "checkbox_reduce_refresh_rate", "checkbox_full_range", "checkbox_usb_driver", "checkbox_usb_dualsense",
             "checkbox_usb_dualsense_haptics", "checkbox_usb_bind_all",
-            "checkbox_disable_warnings", "export_latency_csv", "checkbox_quick_resume",
+            "checkbox_disable_warnings", "export_latency_csv", "checkbox_quick_resume", "checkbox_ui_sounds",
             com.limelight.console.HomeSettings.PREF_KEY,
-            "list_virtual_display_dpi", "checkbox_mute_audio", "checkbox_dual_screen", "list_resolution_screen2",
+            "list_virtual_display_dpi", "checkbox_mute_audio", "checkbox_mute_on_focus_loss", "checkbox_dual_screen", "list_resolution_screen2",
             "automatic_bitrate", "checkbox_system_keys_fullscreen_only",
     };
     // Rows that open a screen or a dialog and store nothing under their key.
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "gpu_driver", "keyboard_shortcuts_editor", "stream_hotkeys", "controller_button_mapping",
-            "controller_test", "gyro_mapping_profiles", "stream_profiles", "reset_osc", "check_updates_now", "help", "latency_benchmark", "report_problem", "about_app", "reset_all", "export_latency_csv",
+            "gpu_driver", "color_lut", "keyboard_shortcuts_editor", "stream_hotkeys", "controller_button_mapping",
+            "controller_test", "controller_stick_calibration", "gyro_mapping_profiles", "stream_profiles", "performance_overlay_customize", "reset_osc", "check_updates_now", "help", "latency_benchmark", "report_problem", "about_app", "reset_all", "export_latency_csv",
             "pin_lock",
+            "backup_and_sync",
             "game_info_steamgriddb", "game_info_igdb_client_id", "game_info_igdb_client_secret",
             "network_tests", "edge_swipe_preview",
             StreamSettings.PACE_CALIBRATION_KEY,
+            StreamSettings.HDR_CALIBRATION_KEY,
             StreamSettings.SHARP_COLOR_KEY, StreamSettings.CONTROLLERS_KEY,
             "simple_screen", "simple_back_to_recommended",
             StreamSettings.AUTOMATIC_BITRATE_KEY,
@@ -99,6 +101,7 @@ public class SettingsKeysTest {
             com.limelight.console.OpenPlay.SETTING,
             com.limelight.ui.AppTheme.THEME,
             com.limelight.ui.AppTheme.HIGH_CONTRAST,
+            com.limelight.ui.AppTheme.HOME_ARTWORK,
             com.limelight.binding.input.GyroDiagnosticOverlay.PREF_SHOW_DIAGNOSTICS,
             com.limelight.ui.AppTheme.UI_SCALE,
             com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE,
@@ -135,8 +138,6 @@ public class SettingsKeysTest {
             "checkbox_codec_low_latency",
             "checkbox_vendor_low_latency",
             "checkbox_codec_performance",
-            "list_hevc_low_latency_mode",
-            "checkbox_disable_hevc_low_latency",
             "checkbox_submit_hint",
             "checkbox_codec_direct",
             "checkbox_receive_decode_priority",
@@ -234,13 +235,15 @@ public class SettingsKeysTest {
         Map<String, String> keys = keysInXml();
         for (String key : new String[] {com.limelight.ui.AppTheme.UI_SCALE, com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE,
                 com.limelight.ui.AppTheme.UI_MODE, com.limelight.ui.AppTheme.HIGH_CONTRAST,
-                com.limelight.ui.Motion.REDUCE_MOTION}) {
+                com.limelight.ui.AppTheme.HOME_ARTWORK, com.limelight.ui.Motion.REDUCE_MOTION}) {
             assertTrue("Missing: " + key, keys.containsKey(key));
         }
         assertEquals("list_ui_scale", com.limelight.ui.AppTheme.UI_SCALE);
         assertEquals("list_control_center_scale", com.limelight.ui.AppTheme.CONTROL_CENTER_SCALE);
         assertEquals("list_ui_mode", com.limelight.ui.AppTheme.UI_MODE);
         assertEquals("checkbox_high_contrast", com.limelight.ui.AppTheme.HIGH_CONTRAST);
+        assertEquals("checkbox_home_artwork", com.limelight.ui.AppTheme.HOME_ARTWORK);
+        assertTrue(com.limelight.ui.AppTheme.isHomeArtworkEnabled(RuntimeEnvironment.getApplication()));
         assertEquals("list_reduce_motion", com.limelight.ui.Motion.REDUCE_MOTION);
     }
 
@@ -292,6 +295,7 @@ public class SettingsKeysTest {
         reads.put("checkbox_thermal_protection", new Read(false, true, c -> c.thermalProtection));
         reads.put(AutoBitrateChoice.SETTINGS_KEY, new Read("pc", "keep", c -> c.keepBitrate));
         reads.put("checkbox_enable_hdr", new Read(false, true, c -> c.enableHdr));
+        reads.put("checkbox_hdr_max_brightness", new Read(false, true, c -> c.hdrMaxBrightness));
         reads.put("checkbox_enable_sdr_10bit", new Read(false, true, c -> c.enableSdr10Bit));
         reads.put("checkbox_vrr", new Read(false, true, c -> c.vrr));
         reads.put("checkbox_content_rate_frame_rate", new Read(false, true, c -> c.contentRateFrameRate));
@@ -315,6 +319,7 @@ public class SettingsKeysTest {
         reads.put("seekbar_trigger_deadzone", new Read(2, 10, c -> c.triggerDeadzonePercentage));
         reads.put("checkbox_flip_face_buttons", new Read(false, true, c -> c.flipFaceButtons));
         reads.put("checkbox_mouse_emulation", new Read(true, false, c -> c.mouseEmulation));
+        reads.put("gamepad_radial_wheel", new Read(false, true, c -> c.gamepadRadialWheel));
         reads.put("analog_scrolling", new Read("right", "left", c -> c.analogStickForScrolling));
         reads.put("checkbox_mouse_emulation_fixed_step", new Read(false, true, c -> c.mouseEmulationFixedStep));
         reads.put("seekbar_mouse_emulation_sensitivity", new Read(100, 150, c -> c.mouseEmulationSensitivity));
@@ -336,10 +341,13 @@ public class SettingsKeysTest {
         reads.put("checkbox_report_device_battery", new Read(false, true, c -> c.reportDeviceBattery));
         reads.put("checkbox_vibrate_fallback", new Read(false, true, c -> c.vibrateFallbackToDevice));
         reads.put("seekbar_vibrate_fallback_strength", new Read(100, 150, c -> c.vibrateFallbackToDeviceStrength));
+        reads.put("list_steam_haptics_target", new Read("controller", "device", c -> c.steamHapticsTarget));
+        reads.put("list_emulated_controller", new Read("auto", "steam", c -> c.emulatedController));
         reads.put("checkbox_usb_driver", new Read(true, false, c -> c.usbDriver));
         reads.put("checkbox_usb_bind_all", new Read(false, true, c -> c.bindAllUsb));
         reads.put("checkbox_usb_dualsense", new Read(false, true, c -> c.usbDualSense));
         reads.put("checkbox_usb_dualsense_haptics", new Read(false, true, c -> c.usbDualSenseHaptics));
+        reads.put("checkbox_waveform_rumble_fallback", new Read(false, true, c -> c.waveformRumbleFallback));
         reads.put("checkbox_usb_switch_pro", new Read(false, true, c -> c.usbSwitchPro));
         reads.put("checkbox_usb_forwarding", new Read(false, true, c -> c.usbForwarding));
         reads.put("checkbox_touchscreen_trackpad", new Read(true, false, c -> c.touchscreenTrackpad));
@@ -363,6 +371,10 @@ public class SettingsKeysTest {
         reads.put("seekbar_trackpad_scroll_speed", new Read(50, 100, c -> c.trackpadScrollSpeed));
         reads.put("checkbox_trackpad_swap_axis", new Read(false, true, c -> c.trackpadSwapAxis));
         reads.put("checkbox_native_touchpad", new Read(false, true, c -> c.nativeTouchpad));
+        reads.put("stylus_button_primary", new Read("default", "key_ctrl_z", c -> c.stylusButtonPrimary));
+        reads.put("stylus_button_secondary", new Read("default", "key_shift", c -> c.stylusButtonSecondary));
+        reads.put("stylus_button_tertiary", new Read("default", "key_space", c -> c.stylusButtonTertiary));
+        reads.put("stylus_button_tail", new Read("default", "control_center", c -> c.stylusButtonTail));
         reads.put("checkbox_mouse_nav_buttons", new Read(false, true, c -> c.mouseNavButtons));
         reads.put("checkbox_local_mouse_cursor", new Read(false, true, c -> c.localMouseCursor));
         reads.put("checkbox_absolute_mouse_mode", new Read(false, true, c -> c.absoluteMouseMode));
@@ -383,6 +395,8 @@ public class SettingsKeysTest {
         reads.put("checkbox_mic_noise_suppression", new Read(true, false, c -> c.micNoiseSuppression));
         reads.put("checkbox_mic_auto_gain", new Read(false, true, c -> c.micAutoGain));
         reads.put("seekbar_mic_gain", new Read(100, 150, c -> c.micGainPercent));
+        reads.put("list_mic_input_device", new Read("auto", "usb", c -> c.micInputDevice));
+        reads.put("checkbox_mic_allow_bluetooth", new Read(false, true, c -> c.micAllowBluetooth));
         reads.put("checkbox_mic_button", new Read(true, false, c -> c.micButton));
         reads.put("list_rtx_hdr", new Read("host", "on", c -> c.rtxHdr));
         reads.put("list_rtx_video", new Read("host", "on", c -> c.rtxVideo));
@@ -391,7 +405,14 @@ public class SettingsKeysTest {
         reads.put("seekbar_osc_stick_deadzone", new Read(8, 15, c -> c.oscStickDeadzone));
         reads.put("checkbox_enable_audiofx", new Read(false, true, c -> c.enableAudioFx));
         reads.put("checkbox_audio_passthrough", new Read(false, true, c -> c.audioPassthrough));
+        reads.put("checkbox_audio_haptics", new Read(false, true, c -> c.audioHaptics));
+        reads.put("list_audio_haptics_scene", new Read("auto", "music", c -> c.audioHapticsScene));
+        reads.put("list_audio_haptics_target", new Read("device", "both", c -> c.audioHapticsTarget));
+        reads.put("seekbar_audio_haptics_intensity", new Read(100, 150, c -> c.audioHapticsIntensity));
+        reads.put("seekbar_audio_haptics_noise_gate", new Read(15, 40, c -> c.audioHapticsNoiseGate));
+        reads.put("audio_output_device", new Read("auto", "hdmi", c -> c.audioOutputDevice));
         reads.put("checkbox_mute_audio", new Read(false, true, c -> c.muteAudio));
+        reads.put("checkbox_mute_on_focus_loss", new Read(false, true, c -> c.muteOnFocusLoss));
         reads.put("checkbox_dual_screen", new Read(false, true, c -> c.dualScreen));
         reads.put("list_resolution_screen2", new Read("native", "1920x1080", c -> c.secondScreenResolution));
         reads.put("checkbox_enable_perf_overlay", new Read(false, true, c -> c.enablePerfOverlay));
@@ -400,6 +421,7 @@ public class SettingsKeysTest {
         reads.put("checkbox_compact_overlay_device_info", new Read(false, true, c -> c.compactOverlayDeviceInfo));
         reads.put("checkbox_enable_pip", new Read(false, true, c -> c.enablePip));
         reads.put("checkbox_auto_reconnect", new Read(false, true, c -> c.autoReconnect));
+        reads.put("checkbox_auto_quick_suspend", new Read(false, true, c -> c.autoQuickSuspend));
         reads.put("list_network_grace", new Read("0", "30", c -> c.networkGraceSeconds));
         reads.put("list_hdr_format", new Read("auto", "hdr10", c -> c.hdrFormat));
         reads.put("list_fec_choice", new Read("host", "20", c -> c.fecChoice));
@@ -407,14 +429,22 @@ public class SettingsKeysTest {
         reads.put("list_languages", new Read("default", "de", c -> c.language));
         reads.put("checkbox_small_icon_mode", new Read(false, true, c -> c.smallIconMode));
         reads.put("checkbox_quick_resume", new Read(false, true, c -> c.quickResume));
+        reads.put("checkbox_ui_sounds", new Read(true, false, c -> c.uiSounds));
+        reads.put("list_hevc_low_latency_mode", new Read("auto", "on", c -> c.hevcLowLatencyMode));
         reads.put("checkbox_phone_performance_hints", new Read(true, false, c -> c.phonePerformanceHints));
+        reads.put("list_decoder_cpu_warmup", new Read("off", "strong", c -> c.decoderCpuWarmup));
         reads.put("checkbox_fractional_vsync", new Read(true, false, c -> c.fractionalVsync));
+        reads.put("checkbox_phase_lock", new Read(true, false, c -> c.phaseLock));
         reads.put("checkbox_vulkan_render", new Read(false, true, c -> c.vulkanRender));
+        reads.put("checkbox_vulkan_front_buffer", new Read(false, true, c -> c.vulkanFrontBuffer));
         reads.put("checkbox_unlock_fps", new Read(false, true, c -> c.unlockFps));
         reads.put("checkbox_client_roaming", new Read(true, false, c -> c.clientRoaming));
         reads.put("checkbox_roaming_metered", new Read(false, true, c -> c.roamingMetered));
         reads.put("jumbo_frames", new Read(false, true, c -> c.jumboFrames));
+        reads.put("checkbox_wifi_keepawake", new Read(false, true, c -> c.wifiKeepAwake));
         reads.put("checkbox_internet_play", new Read(true, false, c -> c.internetPlay));
+        reads.put("conntest_auto", new Read(true, false, c -> c.conntestAuto));
+        reads.put("checkbox_wake_on_lan", new Read(true, false, c -> c.wakeOnLan));
         reads.put("checkbox_frame_warp", new Read(false, true, c -> c.frameWarp));
         return reads;
     }
@@ -552,5 +582,51 @@ public class SettingsKeysTest {
         assertEquals("list_mobile_bitrate_kbps", PreferenceConfiguration.MOBILE_BITRATE_PREF_STRING);
         assertEquals("pc1/uuid:game", AppStreamSettings.lookupKey("pc1", "game", 3));
         assertEquals("pc1/id:3", AppStreamSettings.lookupKey("pc1", null, 3));
+    }
+
+    @Test
+    public void steamHapticsTargetDefaultsToControllerAndNormalizesUnknownValues() {
+        Application app = RuntimeEnvironment.getApplication();
+        assertEquals("controller", PreferenceConfiguration.readPreferences(app).steamHapticsTarget);
+        for (String value : new String[] {"controller", "device", "both"}) {
+            prefs().edit().putString(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING, value).commit();
+            assertEquals(value, PreferenceConfiguration.readPreferences(app).steamHapticsTarget);
+        }
+        prefs().edit().putString(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING, "bogus").commit();
+        assertEquals("controller", PreferenceConfiguration.readPreferences(app).steamHapticsTarget);
+    }
+
+    @Test
+    public void emulatedControllerDefaultsToAutoAndNormalizesAliasesAndUnknownValues() {
+        Application app = RuntimeEnvironment.getApplication();
+        String[] values = app.getResources().getStringArray(R.array.emulated_controller_values);
+        String[] names = app.getResources().getStringArray(R.array.emulated_controller_names);
+        assertArrayEquals(EmulatedControllerPolicy.ALL_VALUES, values);
+        assertEquals(values.length, names.length);
+        assertEquals("auto", PreferenceConfiguration.readPreferences(app).emulatedController);
+        for (String value : values) {
+            prefs().edit().putString(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING, value).commit();
+            assertEquals(value, PreferenceConfiguration.readPreferences(app).emulatedController);
+        }
+        prefs().edit().putString(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING, "vhf_steam").commit();
+        assertEquals("steam", PreferenceConfiguration.readPreferences(app).emulatedController);
+        prefs().edit().putString(PreferenceConfiguration.EMULATED_CONTROLLER_PREF_STRING, "bogus").commit();
+        assertEquals("auto", PreferenceConfiguration.readPreferences(app).emulatedController);
+    }
+
+    @Test
+    public void disabledWakeOnLanPreventsSendingPackets() {
+        Application app = RuntimeEnvironment.getApplication();
+        assertTrue(com.limelight.nvstream.wol.WakeOnLanSender.isEnabled(app));
+
+        prefs().edit().putBoolean(PreferenceConfiguration.WAKE_ON_LAN_PREF_STRING, false).commit();
+        assertFalse(com.limelight.nvstream.wol.WakeOnLanSender.isEnabled(app));
+
+        com.limelight.nvstream.http.ComputerDetails pc = new com.limelight.nvstream.http.ComputerDetails();
+        pc.uuid = "pc";
+        pc.macAddress = "02:7c:16:b4:13:4f";
+        pc.localAddress = new com.limelight.nvstream.http.ComputerDetails.AddressTuple("192.168.4.20", 47989);
+        assertThrows(com.limelight.nvstream.wol.WakeOnLanSender.DisabledException.class,
+                () -> com.limelight.nvstream.wol.WakeOnLanSender.sendWolPacket(app, pc));
     }
 }

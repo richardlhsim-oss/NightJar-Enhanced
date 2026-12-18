@@ -7,20 +7,34 @@ impl Streaming {
     /// controllers are applied to `pads`.
     /// `away`: the window is minimized or hidden.
     pub fn drain_notices(&mut self, pads: &mut Gamepads, away: bool) {
+        #[cfg(windows)]
+        let mut notices = std::mem::take(&mut *lock(&self.shared.notices));
+        #[cfg(not(windows))]
         let notices = std::mem::take(&mut *lock(&self.shared.notices));
+        // The direct pass queued an HDR histogram notice while drawing; it has no
+        // notice path of its own, so it joins the queue here.
+        #[cfg(windows)]
+        {
+            if let Some(text) = self.texture.take_histogram_failed() {
+                notices.push(Notice::HistogramFailed(text));
+            }
+        }
         for notice in notices {
             match notice {
                 Notice::Terminated(code) => {
                     self.exit.get_or_insert(Exit::Terminated(code));
                 }
                 Notice::DecoderFallback(text) => self.show_toast(text),
+                Notice::HistogramFailed(text) => self.show_toast(text),
                 Notice::EchoCancelOff(text) => self.show_toast(text),
                 Notice::PassthroughOpus => self.show_toast(tr("The PC did not offer PCM audio. This stream plays Opus.")),
                 Notice::LaunchWarning(warning) => {
                     if let Some(text) = launch_warning_text(&warning) {
-                        // The toast goes; the Control Center keeps saying it while the stream runs.
-                        self.launch_notice = Some(text.clone());
-                        self.show_toast(text);
+                        // One surface per warning: the Control Center line only, no toast beside
+                        // it. The protocol carries no severity and the two known codes are
+                        // continuations, not failures, so there is no known-severe set to toast
+                        // for; a severity field would be a separate protocol decision.
+                        self.launch_notice = Some(text);
                     }
                 }
                 Notice::DecoderFailed(text) => {
@@ -34,20 +48,23 @@ impl Streaming {
                     self.microphone_muted = true;
                     // Microphone only says so where it says "Microphone on", not as muted.
                     self.microphone_unavailable = self.plan.mic_only;
-                    self.show_toast(text);
+                    // One toast per stream, like EchoCancelOff: the failure state above is
+                    // reapplied per notice, the words only once.
+                    if !self.shared.mic_failed_noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        self.show_toast(text);
+                    }
                 }
                 Notice::Clipboard(result) => {
                     self.clipboard_busy = false;
                     match result {
                         Ok(Some(text)) => {
                             let text = std::ffi::CString::new(text);
-                            if text.as_ref().is_ok_and(|text| unsafe { SDL_SetClipboardText(text.as_ptr()) }) {
-                                self.show_toast(tr("PC clipboard copied to this device."));
-                            } else {
+                            if !text.as_ref().is_ok_and(|text| unsafe { SDL_SetClipboardText(text.as_ptr()) }) {
                                 self.show_toast(tr("Could not copy the PC clipboard to this device."));
                             }
                         }
-                        Ok(None) => self.show_toast(tr("Clipboard sent to the PC.")),
+                        // Sent: the PC's clipboard changed; nothing here needs saying.
+                        Ok(None) => {}
                         Err(error) => self.show_toast(error),
                     }
                 }
@@ -55,19 +72,30 @@ impl Streaming {
                     self.clipboard_busy = false;
                     match result {
                         Ok(Some(image)) => match crate::clipboard::write(image) {
-                            Ok(()) => self.show_toast(tr("PC image copied to this device.")),
+                            Ok(()) => {}
                             Err(error) => self.show_toast(trf("Could not put the PC’s image on this device’s clipboard: {}", &[&error])),
                         },
-                        Ok(None) => self.show_toast(tr("Image sent to the PC.")),
+                        Ok(None) => {}
                         Err(error) => self.show_toast(error),
                     }
+                }
+                Notice::ClipboardSyncAsync(done) => {
+                    if let Some(step) = self.clipboard_sync.as_mut().map(|sync| sync.async_done(done, Instant::now())) {
+                        self.clipboard_sync_step(step);
+                    }
+                }
+                Notice::KeyboardLayout(layout) => {
+                    #[cfg(target_os = "linux")]
+                    self.on_keyboard_layout_probe(layout);
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = layout;
                 }
                 Notice::Control(event) => self.control_event(event, pads),
                 Notice::ServerCommand(result) => {
                     self.command_busy = false;
                     match result {
                         Ok(payload) => match self.session.send(ClientMessage::ServerCommand(payload)) {
-                            Ok(()) => self.show_toast(tr("Command sent to the PC.")),
+                            Ok(()) => {}
                             Err(error) => self.show_toast(trf("Could not send the command: {}", &[&error])),
                         },
                         Err(error) => self.show_toast(error),
@@ -93,7 +121,7 @@ impl Streaming {
                     }
                     self.needs_redraw = true;
                 }
-                Notice::PartyAudio(result) => self.party_audio_answered(result),
+                Notice::PartyAudio(answer) => self.party_audio_answered(answer),
                 Notice::NetworkChanged(hint, after_loss) => {
                     // A session without roaming (off, or a host that does not roam) never roams,
                     // but still says whether its connection carries on.
@@ -156,9 +184,9 @@ impl Streaming {
                                 policy.applied(requested, kbps, self.started.elapsed().as_millis() as u64);
                             } else {
                                 // A manual change replaces the doctor's trial, and a reconnect keeps it.
+                                // The set bitrate shows in the overlay and menu; no toast.
                                 self.keep_manual_bitrate(kbps);
                                 self.doctor.trial.clear();
-                                self.show_toast(trf("Bitrate set to {} kbps.", &[&kbps]));
                             }
                         }
                         Err(error) => {
@@ -215,15 +243,35 @@ impl Streaming {
             Some(Action::Menu) => self.guide_menu = true,
             _ => {}
         }
+        if let Some(notice) = pads.take_sc26_permission_notice() {
+            self.add_toast(notice);
+        }
         self.route_microphones(pads);
-        *lock(&self.shared.controller_audio) = pads.pads.iter().filter_map(|p| p.audio.as_ref().map(|audio| Arc::downgrade(&audio.playback))).collect();
-        self.controller_mouse_active = false;
-        if self.settings.controllers && self.facts.role != AppRole::RemoteMonitor && !self.menu_visible && (self.focused || self.settings.background_controllers) {
-            // Only while a controller drives the mouse: a pad's mouse sends nothing otherwise, and
-            // each input lock wakes the control thread.
-            if pads.mouse_active() {
-                self.session.input(|q| self.controller_mouse_active = pads.update_mouse(q));
+        let audio_count = pads.pads.iter().filter(|p| p.audio.is_some()).count();
+        if audio_count == 0 {
+            if self.shared.controller_audio.has_any() {
+                lock(&self.shared.controller_audio).clear();
             }
+        } else {
+            let mut sinks = lock(&self.shared.controller_audio);
+            let same = sinks.len() == audio_count
+                && sinks
+                    .iter()
+                    .zip(pads.pads.iter().filter_map(|p| p.audio.as_ref()))
+                    .all(|(existing, audio)| {
+                        std::ptr::eq(std::sync::Weak::as_ptr(existing), Arc::as_ptr(&audio.playback))
+                    });
+            if !same {
+                sinks.clear();
+                sinks.extend(
+                    pads.pads
+                        .iter()
+                        .filter_map(|p| p.audio.as_ref().map(|audio| Arc::downgrade(&audio.playback))),
+                );
+            }
+        }
+        self.tick_controller_mouse(pads);
+        if self.settings.controllers && self.facts.role != AppRole::RemoteMonitor && !self.menu_visible && (self.focused || self.settings.background_controllers) {
             // Only while a Guide press is pending: otherwise no input lock or control-thread wake per loop.
             if pads.guide_waiting() {
                 let now = Instant::now();
@@ -255,6 +303,24 @@ impl Streaming {
         }
     }
 
+    /// Services due 250 Hz controller-mouse ticks and updates the next wake deadline. Called both
+    /// in `drain_notices` and immediately after `wait_stream_events` so ticks transmit before any
+    /// blocking present pass.
+    pub fn tick_controller_mouse(&mut self, pads: &mut Gamepads) {
+        self.controller_mouse_active = false;
+        self.controller_mouse_next_tick = None;
+        if self.settings.controllers
+            && self.facts.role != AppRole::RemoteMonitor
+            && !self.menu_visible
+            && (self.focused || self.settings.background_controllers)
+            && pads.mouse_active()
+        {
+            self.session.input(|q| self.controller_mouse_active = pads.update_mouse(q));
+            let now = Instant::now();
+            self.controller_mouse_next_tick = pads.mouse_next_tick_in(now).map(|due| now + due);
+        }
+    }
+
     pub(super) fn control_event(&mut self, event: ControlEvent, pads: &mut Gamepads) {
         match event {
             ControlEvent::ControllerHaptics(pcm) if self.controller_audio_available() => pads.pcm(pcm, false),
@@ -273,6 +339,19 @@ impl Streaming {
             } => {
                 if self.rumble_allowed() || (low_frequency == 0 && high_frequency == 0) {
                     pads.rumble(controller, low_frequency, high_frequency);
+                    let now_ms = self.started.elapsed().as_millis() as u64;
+                    let combined = low_frequency.max(high_frequency);
+                    let dev_amp = (combined >> 8) as u8;
+                    self.mobile
+                        .rumble_mixer
+                        .set_device_host_amplitude(dev_amp, now_ms);
+                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+                    if self.settings.device_haptics_fallback && pads.pads.is_empty() {
+                        crate::ios_bridge::set_haptics_rumble(
+                            f32::from(low_frequency) / 65535.0,
+                            f32::from(high_frequency) / 65535.0,
+                        );
+                    }
                 }
             }
             ControlEvent::RumbleTriggers { controller, left, right } => {
@@ -339,6 +418,11 @@ impl Streaming {
             ControlEvent::ClockSync { reply, received } => {
                 let receive_us = session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
                 self.offset.add(&reply, receive_us);
+                self.capture_clock.accept_clock_sync_reply(&reply, receive_us);
+            }
+            ControlEvent::CaptureClock { reply, received } => {
+                let receive_us = session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
+                self.capture_clock.accept_capture_reply(&reply, receive_us);
             }
             ControlEvent::HdrMode { enabled, metadata } => {
                 self.texture.set_hdr_mode(enabled, metadata);
@@ -378,6 +462,7 @@ impl Streaming {
                 );
             }
             ControlEvent::Roam(event) => eprintln!("nightjar: {event}"),
+            ControlEvent::TextInput(notice) if crate::ios_bridge::known_foldable() => self.text_field.notice_on_duo(&notice),
             ControlEvent::TextInput(notice) => self.text_field.notice(&notice),
             ControlEvent::ClipboardSync(frame) => {
                 if let Some(step) = self.clipboard_sync.as_mut().map(|sync| sync.received(frame, Instant::now())) {

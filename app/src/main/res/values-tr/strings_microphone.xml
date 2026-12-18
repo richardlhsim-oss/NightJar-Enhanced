@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Bu cihazda yok: %1$s. Mikrofon bu işlem olmadan gönderilir.</string>
     <string name="mic_effect_not_on_device">Bu cihazda yok</string>
     <string name="mic_failed">Mikrofon çalışmayı durdurdu, bu yüzden sessize alındı. Yeniden denemek için sesini açın.</string>
+    <string name="title_list_mic_input_device">Mikrofon girişi</string>
+    <string name="summary_list_mic_input_device">Gönderilecek Android mikrofon girişini seçin. Otomatik mod, dahili mikrofonu kullanarak klasik Bluetooth kulaklıkları stereo kalitesinde tutar.</string>
+    <string name="mic_input_auto">Otomatik</string>
+    <string name="mic_input_builtin">Dahili mikrofon</string>
+    <string name="mic_input_wired">Kablolu kulaklık</string>
+    <string name="mic_input_usb">USB mikrofon</string>
+    <string name="mic_input_bluetooth">Bluetooth kulaklık</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Bluetooth kulaklık mikrofonuna izin ver</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Klasik Bluetooth kulaklıklardan (HFP/SCO) ses yakalar. Etkin durumdayken klasik Bluetooth oyun sesi stereodan mono eller serbest kalitesine düşer; LE Audio kulaklıklar stereo kalır.</string>
+    <string name="stream_mic_input_menu">Mikrofon girişi</string>
+    <string name="mic_input_sheet_active">Etkin giriş: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Bağlı değil</string>
+    <string name="mic_input_sheet_a2dp_protected">Klasik Bluetooth kulaklıklar stereo kalitesinde tutuluyor (dahili mikrofon kullanılıyor).</string>
+    <string name="mic_input_sheet_bt_sco_active">Klasik Bluetooth kulaklık mikrofonu etkin (oyun sesi mono eller serbest profilini kullanıyor).</string>
+    <string name="mic_input_sheet_bt_blocked">Klasik Bluetooth kulaklıktan ses almak için aşağıdaki \"Bluetooth kulaklık mikrofonuna izin ver\" seçeneğini açın.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Bunu açmak klasik Bluetooth kulaklıktan ses yakalamaya izin verir; mikrofon açıkken klasik Bluetooth sesini stereodan (A2DP) monoya (HFP) düşürür. LE Audio stereo kalır.</string>
 </resources>

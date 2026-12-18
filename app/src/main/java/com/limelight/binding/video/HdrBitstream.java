@@ -4,10 +4,11 @@ import com.limelight.nvstream.jni.MoonBridge;
 
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import java.util.Locale;
 
 /**
- * HDR fixes to an HEVC access unit on its way to the decoder, apart from MediaCodec so they can be
- * tested with made-up bytes.
+ * HDR fixes and bitstream inspections for HEVC access units and AV1 temporal units on their way to
+ * the decoder, apart from MediaCodec so they can be tested with made-up bytes.
  */
 public final class HdrBitstream {
     private HdrBitstream() {}
@@ -294,5 +295,235 @@ public final class HdrBitstream {
             hex.append(String.format("%02x", data.get(i) & 0xff));
         }
         return hex.toString();
+    }
+
+    private static final int OBU_SEQUENCE_HEADER = 1;
+    private static final int OBU_TEMPORAL_DELIMITER = 2;
+    private static final int OBU_FRAME_HEADER = 3;
+    private static final int OBU_TILE_GROUP = 4;
+    private static final int OBU_METADATA = 5;
+    private static final int OBU_FRAME = 6;
+    private static final int OBU_REDUNDANT_FRAME_HEADER = 7;
+    private static final int OBU_TILE_LIST = 8;
+    private static final int OBU_PADDING = 15;
+    private static final int METADATA_TYPE_ITUT_T35 = 4;
+    private static final int MAX_INSPECTED_OBUS = 64;
+    private static final int MAX_SUMMARY_OBUS = 8;
+
+    /** Leading AV1 OBU summary and Dolby Vision T.35 RPU presence check. */
+    public static final class Av1ObuSummary {
+        public final String obuTypes;
+        public final boolean hasDolbyVisionRpu;
+        public final int leadingTdBytes;
+
+        Av1ObuSummary(String obuTypes, boolean hasDolbyVisionRpu, int leadingTdBytes) {
+            this.obuTypes = obuTypes;
+            this.hasDolbyVisionRpu = hasDolbyVisionRpu;
+            this.leadingTdBytes = leadingTdBytes;
+        }
+    }
+
+    /**
+     * Byte offset past any leading AV1 {@code OBU_TEMPORAL_DELIMITER} OBUs ({@code obu_type == 2},
+     * with or without {@code obu_has_size_field}), or 0 when the frame does not start with one.
+     * <p>
+     * AV1-ISOBMFF and Dolby's Media3 {@code c2.dolby.vision.decoder} sample framing forbid
+     * temporal delimiter OBUs inside submitted samples (nightjar#249).
+     */
+    public static int av1TemporalDelimiterEnd(byte[] data, int length) {
+        if (data == null || length <= 0) return 0;
+        int end = Math.min(length, data.length);
+        int pos = 0;
+        while (pos < end) {
+            int next = skipAv1TemporalDelimiter(data, pos, end);
+            if (next <= pos) break;
+            pos = next;
+        }
+        return pos;
+    }
+
+    /** {@link #av1TemporalDelimiterEnd(byte[], int)} for a frame handed over in place. */
+    public static int av1TemporalDelimiterEnd(ByteBuffer data, int length) {
+        if (data == null || length <= 0) return 0;
+        int end = Math.min(length, data.capacity());
+        int pos = 0;
+        while (pos < end) {
+            int next = skipAv1TemporalDelimiter(data, pos, end);
+            if (next <= pos) break;
+            pos = next;
+        }
+        return pos;
+    }
+
+    private static int skipAv1TemporalDelimiter(byte[] data, int pos, int length) {
+        int header = data[pos] & 0xFF;
+        if ((header & 0x80) != 0) return pos;
+        if (((header >> 3) & 0x0F) != OBU_TEMPORAL_DELIMITER) return pos;
+        int next = pos + ((header & 0x04) != 0 ? 2 : 1);
+        if (next > length) return pos;
+        if ((header & 0x02) == 0) {
+            // Per AV1 §5.6, temporal_delimiter_obu() has an empty payload (0 bytes).
+            return next;
+        }
+        long size = 0;
+        for (int i = 0; i < 8; i++) {
+            if (next >= length) return pos;
+            int b = data[next++] & 0xFF;
+            size |= (long) (b & 0x7F) << (7 * i);
+            if ((b & 0x80) == 0) {
+                return size == 0 ? next : pos;
+            }
+        }
+        return pos;
+    }
+
+    private static int skipAv1TemporalDelimiter(ByteBuffer data, int pos, int length) {
+        int header = data.get(pos) & 0xFF;
+        if ((header & 0x80) != 0) return pos;
+        if (((header >> 3) & 0x0F) != OBU_TEMPORAL_DELIMITER) return pos;
+        int next = pos + ((header & 0x04) != 0 ? 2 : 1);
+        if (next > length) return pos;
+        if ((header & 0x02) == 0) {
+            return next;
+        }
+        long size = 0;
+        for (int i = 0; i < 8; i++) {
+            if (next >= length) return pos;
+            int b = data.get(next++) & 0xFF;
+            size |= (long) (b & 0x7F) << (7 * i);
+            if ((b & 0x80) == 0) {
+                return size == 0 ? next : pos;
+            }
+        }
+        return pos;
+    }
+
+    /**
+     * Inspects an AV1 temporal unit's OBUs, returning a compact summary of leading OBU types,
+     * whether a Dolby Vision T.35 RPU metadata OBU ({@code 0xB5 0x00 0x3B}) is present, and the
+     * byte count of any leading {@code OBU_TEMPORAL_DELIMITER} OBUs.
+     */
+    public static Av1ObuSummary inspectAv1(byte[] data, int length) {
+        int clamped = Math.max(0, Math.min(length, data.length));
+        return inspectAv1(ByteBuffer.wrap(data, 0, clamped), clamped);
+    }
+
+    /** {@link #inspectAv1(byte[], int)} for a frame handed over in place. */
+    public static Av1ObuSummary inspectAv1(ByteBuffer data, int length) {
+        int clamped = Math.max(0, Math.min(length, data.capacity()));
+        int leadingTdBytes = av1TemporalDelimiterEnd(data, clamped);
+        StringBuilder types = new StringBuilder();
+        boolean hasDolbyVisionRpu = false;
+        int pos = 0;
+        int count = 0;
+        int extra = 0;
+        int[] cursor = new int[1];
+
+        while (pos < clamped && count < MAX_INSPECTED_OBUS) {
+            int header = data.get(pos) & 0xFF;
+            if ((header & 0x80) != 0) {
+                appendObuLabel(types, "BAD", count);
+                break;
+            }
+            int type = (header >> 3) & 0x0F;
+            int payloadStart = pos + ((header & 0x04) != 0 ? 2 : 1);
+            if (payloadStart > clamped) {
+                appendObuLabel(types, "TRUNC", count);
+                break;
+            }
+            int obuEnd;
+            if ((header & 0x02) != 0) {
+                cursor[0] = payloadStart;
+                long size = readLeb128(data, cursor, clamped);
+                payloadStart = cursor[0];
+                if (size < 0 || size > clamped - payloadStart) {
+                    appendObuLabel(types, "TRUNC", count);
+                    break;
+                }
+                obuEnd = payloadStart + (int) size;
+            } else if (type == OBU_TEMPORAL_DELIMITER) {
+                obuEnd = payloadStart;
+            } else {
+                obuEnd = clamped;
+            }
+
+            String label;
+            if (type == OBU_METADATA) {
+                cursor[0] = payloadStart;
+                long metaType = readLeb128(data, cursor, obuEnd);
+                int t35Start = cursor[0];
+                if (metaType == METADATA_TYPE_ITUT_T35) {
+                    if (obuEnd - t35Start >= 3) {
+                        int b0 = data.get(t35Start) & 0xFF;
+                        int b1 = data.get(t35Start + 1) & 0xFF;
+                        int b2 = data.get(t35Start + 2) & 0xFF;
+                        if (b0 == 0xB5 && b1 == 0x00 && b2 == 0x3B) {
+                            hasDolbyVisionRpu = true;
+                            label = "META(DV)";
+                        } else if (b0 == 0xB5 && b1 == 0x00 && b2 == 0x3C) {
+                            label = "META(HDR10+)";
+                        } else {
+                            label = String.format(Locale.ROOT, "META(T35:%02x%02x%02x)", b0, b1, b2);
+                        }
+                    } else {
+                        label = "META(T35)";
+                    }
+                } else if (metaType >= 0) {
+                    label = "META(" + metaType + ")";
+                } else {
+                    label = "META(BAD)";
+                }
+            } else {
+                label = av1ObuTypeName(type);
+            }
+
+            if (count < MAX_SUMMARY_OBUS) {
+                appendObuLabel(types, label, count);
+            } else {
+                extra++;
+            }
+            count++;
+            pos = obuEnd;
+        }
+        if (extra > 0) {
+            types.append(",+").append(extra);
+        }
+        return new Av1ObuSummary(types.length() == 0 ? "none" : types.toString(), hasDolbyVisionRpu, leadingTdBytes);
+    }
+
+    private static void appendObuLabel(StringBuilder types, String label, int count) {
+        if (count >= MAX_SUMMARY_OBUS) return;
+        if (types.length() != 0) types.append(',');
+        types.append(label);
+    }
+
+    private static String av1ObuTypeName(int type) {
+        switch (type) {
+            case OBU_SEQUENCE_HEADER: return "SEQ";
+            case OBU_TEMPORAL_DELIMITER: return "TD";
+            case OBU_FRAME_HEADER: return "FH";
+            case OBU_TILE_GROUP: return "TG";
+            case OBU_METADATA: return "META";
+            case OBU_FRAME: return "FRAME";
+            case OBU_REDUNDANT_FRAME_HEADER: return "RFH";
+            case OBU_TILE_LIST: return "TL";
+            case OBU_PADDING: return "PAD";
+            default: return "OBU" + type;
+        }
+    }
+
+    private static long readLeb128(ByteBuffer data, int[] cursor, int end) {
+        long value = 0;
+        int pos = cursor[0];
+        for (int i = 0; i < 8; i++) {
+            if (pos >= end) return -1;
+            int b = data.get(pos++) & 0xFF;
+            value |= (long) (b & 0x7F) << (7 * i);
+            if ((b & 0x80) == 0) {
+                cursor[0] = pos;
+                return value;
+            }
+        }
+        return -1;
     }
 }

@@ -17,6 +17,10 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 
+/**
+ * Container hosting the stream {@link SurfaceView} or {@link TextureView}, managing video
+ * scaling, picture offset, keyboard pan, and soft-keyboard IME input.
+ */
 public class StreamView extends FrameLayout {
     private final VideoScaling scaling = new VideoScaling();
     private int scalingMode = VideoScaling.STRETCH, alignment = VideoScaling.CENTER;
@@ -26,6 +30,7 @@ public class StreamView extends FrameLayout {
     private float paddedScaleX = 1, paddedScaleY = 1;
     private InputCallbacks inputCallbacks;
     private HostTextField hostTextField;
+    private boolean textInputEnabled;
     private boolean pressPosted;
     private boolean voiceTyping;
     private HostTextField voiceField;
@@ -35,9 +40,11 @@ public class StreamView extends FrameLayout {
     public void initializeSurface(boolean useTextureView) {
         if (useTextureView) {
             textureView = new TextureView(getContext());
+            disableAutoHandwriting(textureView);
             addView(textureView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         } else {
             surfaceView = new SurfaceView(getContext());
+            disableAutoHandwriting(surfaceView);
             addView(surfaceView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         }
     }
@@ -138,16 +145,40 @@ public class StreamView extends FrameLayout {
     }
 
     /**
+     * Temporarily enables or revokes soft-keyboard text input on the stream view. Keeping the
+     * stream view out of text-editor mode while the soft keyboard is closed prevents Android 13+
+     * and OEM handwriting IMEs (e.g. Samsung S Pen, Xiaomi) from hijacking stylus strokes over
+     * the stream (adapted from Moonlight V+, PR #863).
+     */
+    public void setTextInputEnabled(boolean enabled) {
+        if (textInputEnabled == enabled) return;
+        textInputEnabled = enabled;
+        if (!enabled && hostTextField != null) {
+            hostTextField.finishComposing();
+        }
+        InputMethodManager inputManager = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (inputManager != null) inputManager.restartInput(this);
+    }
+
+    /** Returns whether the stream view currently exposes an active IME {@link InputConnection}. */
+    public boolean isTextInputEnabled() {
+        return textInputEnabled;
+    }
+
+    /**
      * The host's focused text field the soft keyboard types into, or null to send raw keys
-     * (TYPE_NULL), as without text field notices. Restarts the IME's input with the field's type.
+     * (TYPE_NULL), as without text field notices. Restarts the IME's input with the field's type
+     * only while text input is active so stylus strokes remain isolated when the IME is hidden.
      */
     public void setHostTextField(HostTextField field) {
         if (field == hostTextField) return;
         // What the old field composed is already on the host: the IME starts over with the new one.
         if (hostTextField != null) hostTextField.finishComposing();
         hostTextField = field;
-        InputMethodManager inputManager = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-        if (inputManager != null) inputManager.restartInput(this);
+        if (textInputEnabled) {
+            InputMethodManager inputManager = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (inputManager != null) inputManager.restartInput(this);
+        }
     }
 
     /**
@@ -217,15 +248,28 @@ public class StreamView extends FrameLayout {
     private void init() {
         setClipChildren(false);
         setClipToPadding(false);
+        // Stylus strokes over the video belong to the remote host; opt out of Android 13+
+        // automatic stylus handwriting initiation so OEM IMEs never hijack pen gestures.
+        disableAutoHandwriting(this);
+    }
+
+    /** Disables Android 13+ automatic stylus handwriting initiation on {@code view}. */
+    static void disableAutoHandwriting(android.view.View view) {
+        if (view != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            view.setAutoHandwritingEnabled(false);
+        }
     }
 
     @Override
     public boolean onCheckIsTextEditor() {
-        return true;
+        return textInputEnabled;
     }
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        if (!textInputEnabled) {
+            return null;
+        }
         HostTextField field = hostTextField;
         if (field == null && voiceTyping) {
             field = voiceField = new HostTextField(HostTextField.TYPE_TEXT, HostTextField.FLAG_ENTER_ACTION);
@@ -244,11 +288,13 @@ public class StreamView extends FrameLayout {
             @Override
             public boolean commitText(CharSequence text, int newCursorPosition) {
                 getEditable().clear();
+                if (!textInputEnabled) return true;
                 return inputCallbacks != null && inputCallbacks.handleTextInput(text);
             }
 
             @Override
             public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                if (!textInputEnabled) return true;
                 // Some IMEs use deletion calls even with TYPE_NULL. The text lives on the host.
                 for (int i = 0; i < beforeLength; i++) {
                     sendKeyPress(KeyEvent.KEYCODE_DEL);
@@ -262,6 +308,12 @@ public class StreamView extends FrameLayout {
             @Override
             public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
                 return deleteSurroundingText(beforeLength, afterLength);
+            }
+
+            @Override
+            public boolean sendKeyEvent(KeyEvent event) {
+                if (!textInputEnabled) return false;
+                return super.sendKeyEvent(event);
             }
 
             private void sendKeyPress(int keyCode) {
@@ -297,6 +349,7 @@ public class StreamView extends FrameLayout {
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
+            if (!textInputEnabled) return false;
             if (event != null && event.getAction() == KeyEvent.ACTION_DOWN
                     && event.getKeyCode() == KeyEvent.KEYCODE_DEL
                     && (event.getMetaState() & KeyEvent.getModifierMetaStateMask()) == 0) {
@@ -308,27 +361,32 @@ public class StreamView extends FrameLayout {
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            if (!textInputEnabled) return true;
             return updated(field.compose(text, sink));
         }
 
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
+            if (!textInputEnabled) return true;
             return updated(field.commit(text, sink));
         }
 
         @Override
         public boolean finishComposingText() {
+            if (!textInputEnabled) return true;
             field.finishComposing();
             return updated(true);
         }
 
         @Override
         public boolean setComposingRegion(int start, int end) {
+            if (!textInputEnabled) return true;
             return updated(field.recompose(start, end));
         }
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+            if (!textInputEnabled) return true;
             boolean sent = field.deleteBefore(beforeLength, sink);
             forwardDelete(afterLength);
             return updated(sent);
@@ -336,6 +394,7 @@ public class StreamView extends FrameLayout {
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
+            if (!textInputEnabled) return true;
             boolean sent = field.deleteBeforeInCodePoints(beforeLength, sink);
             forwardDelete(afterLength);
             return updated(sent);

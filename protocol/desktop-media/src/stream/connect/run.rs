@@ -37,6 +37,10 @@ pub(crate) fn connect(
     let key_id_bytes: [u8; 4] = random_bytes();
     let ri_key_id = i32::from_be_bytes(key_id_bytes) & 0x7FFF_FFFF;
     let refresh_x100 = (plan.display.refresh_hz * 100.0).round() as u32;
+    let (rl_gamepad, _) = nightjar_policy::controller::resolve_emulated_controller(
+        &settings.emulated_controller,
+        plan.info.capabilities.has(Feature::GamepadOverride),
+    );
     let mut request = LaunchRequest {
         app_id: plan.app.id,
         app_uuid: plan.app.uuid.clone(),
@@ -73,9 +77,14 @@ pub(crate) fn connect(
         rate_change: rate_change::asked_at_launch(role),
         clipboard_sync: settings.clipboard_sync && role != AppRole::RemoteMonitor,
         display_luminance: plan.display_luminance,
+        hdr_calibration: plan.hdr_calibration,
         rtx_hdr: settings.rtx_hdr,
         rtx_video: settings.rtx_video,
         hdr_static_only: settings.hdr_format.static_metadata_only(),
+        gamepad: (settings.controllers && !plan.mic_only && role != AppRole::RemoteMonitor)
+            .then_some(rl_gamepad)
+            .flatten()
+            .map(str::to_owned),
         // Asked only of a host that follows a game's start, for a stream with a picture; its own
         // setting decides whether the stream's DESCRIBE offers the curtain. Dual screen's second
         // screen shows the same start without one: the curtain is the main screen's.
@@ -113,6 +122,14 @@ pub(crate) fn connect(
         check_resume(plan.join, plan.info.paired, running, offered, || {
             client.stream_move()
         })?;
+        let (rl_gamepad, _) = nightjar_policy::controller::resolve_emulated_controller(
+            &settings.emulated_controller,
+            plan.info.capabilities.has(Feature::GamepadOverride),
+        );
+        request.gamepad = (settings.controllers && !plan.mic_only && role != AppRole::RemoteMonitor)
+            .then_some(rl_gamepad)
+            .flatten()
+            .map(str::to_owned);
     }
     let scm = plan
         .info
@@ -130,11 +147,11 @@ pub(crate) fn connect(
     let route = crate::network::route(&plan.record.address);
     let toward = route.toward;
     let network = plan.network.toward(toward);
-    let family = plan.info.capabilities.family();
-    let client_wireless = tells_host_wireless(true, family, network.wireless());
+    let supports_wireless_hint = plan.info.capabilities.supports_client_wireless_hint();
+    let client_wireless = tells_host_wireless(true, supports_wireless_hint, network.wireless());
     let routed_link_mbps = network.wired_link_mbps();
     if network.wireless() && !client_wireless {
-        eprintln!("nightjar: not telling the PC the route is wireless: the PC is not a Rubylight host");
+        eprintln!("nightjar: not telling the PC the route is wireless: the PC does not support the wireless-route hint");
     }
     eprintln!(
         "nightjar: route to the PC: {}",
@@ -161,9 +178,13 @@ pub(crate) fn connect(
         hint_env("NIGHTJAR_PYROWAVE_PACE_MBPS"),
     );
     let pyrowave = offers_pyrowave(offer.formats, scm);
-    let bitrate = capped_bitrate(
-        start_bitrate(settings, width, height, fps, pyrowave, link_mbps),
-        plan.bitrate_limit_kbps,
+    let bitrate = super::super::mobile_runtime::cap_mobile_bitrate(
+        capped_bitrate(
+            start_bitrate(settings, width, height, fps, pyrowave, link_mbps),
+            plan.bitrate_limit_kbps,
+        ),
+        settings.mobile_bitrate_kbps,
+        network.cellular || network.metered,
     );
     if pyrowave && settings.bitrate_kbps == 0 {
         eprintln!(
@@ -346,15 +367,18 @@ pub(crate) fn connect(
             settings.audio_passthrough,
             settings.mute_audio,
         ),
-        haptics_pcm: settings.controllers
+        haptics_pcm: !cfg!(any(target_os = "ios", target_os = "tvos"))
+            && settings.controllers
             && settings.controller_audio
             && role != AppRole::RemoteMonitor,
-        ps_speaker_pcm: settings.controllers
+        ps_speaker_pcm: !cfg!(any(target_os = "ios", target_os = "tvos"))
+            && settings.controllers
             && settings.controller_audio
             && role != AppRole::RemoteMonitor,
         pyrowave_link_mbps: sent_link_mbps as i32,
         pyrowave_pace_mbps: pace_mbps as i32,
         client_wireless,
+        wifi_keepawake: settings.wifi_keepawake && network.wifi && role != AppRole::InputOnly,
         pyrowave_records_supported: plan.info.capabilities.has(Feature::PyroWaveRecords),
         pyrowave_row_order: false,
         encryption_flags: ENCFLG_ALL,
@@ -426,36 +450,48 @@ pub(crate) fn connect(
         Box::new(
             pipeline::Decoder::new(shared.clone(), plan.hardware)
                 .with_early_decode(early)
+                .with_native_decoders(plan.settings.native_decoders)
                 .with_gpu_decoder(plan.gpu_decoder)
                 .with_dmabuf(plan.dmabuf)
                 .with_kms_planes(plan.kms_planes)
                 .with_metal_renderer(plan.metal_renderer)
+                .with_gpu_renderer(plan.gpu_renderer)
                 .with_device(plan.device.clone()),
         ),
         pipeline::audio_renderer(shared.clone(), passthrough, settings.mute_audio, settings.audio_output_device.clone()),
         Arc::new(pipeline::Events::new(shared.clone())),
         interrupt,
     )
-    .map_err(|e| ConnectError {
-        retryable: recovery::transient_start(e.stage, e.code),
-        cause: start_cause(e.stage),
-        message: start_failure_text(format!("Could not start the stream: {e}"), e.stage, || {
-            plan.recovery
-                .is_none()
-                .then(|| {
-                    client
-                        .server_info(false)
-                        .ok()
-                        .and_then(|info| info.last_failure)
-                })
-                .flatten()
-        }),
-        asks_replace: false,
-        moved_to: None,
-        packed_refused: nightjar_core::full_chroma::restarts_without(
-            packed444,
-            e.code,
-        ),
+    .map_err(|e| {
+        if e.video_abandoned {
+            lock(&shared.teardowns).push(crate::stream::Teardown::abandoned());
+        }
+        let host_failure = ((plan.recovery.is_none() || (packed444 && e.code == 400))
+            && nightjar_policy::launch::refused_in_handshake(Some(e.stage.name())))
+        .then(|| {
+            client
+                .server_info(false)
+                .ok()
+                .and_then(|info| info.last_failure)
+        })
+        .flatten();
+        let packed_refused = nightjar_core::full_chroma::restarts_without(packed444, e.code)
+            || packed_refused_by_host_failure(
+                packed444,
+                e.stage,
+                e.code,
+                host_failure.as_deref(),
+            );
+        ConnectError {
+            retryable: !e.video_abandoned && recovery::transient_start(e.stage, e.code),
+            cause: start_cause(e.stage),
+            message: start_failure_text(format!("Could not start the stream: {e}"), e.stage, || {
+                plan.recovery.is_none().then_some(host_failure).flatten()
+            }),
+            asks_replace: false,
+            moved_to: None,
+            packed_refused,
+        }
     })?;
     let outcome = session.outcome();
     let (stream_width, stream_height, stream_fps) = (
@@ -502,6 +538,8 @@ pub(crate) fn connect(
     let mut facts = Facts {
         frame_warp,
         frame_warp_refused,
+        wireless: network.wifi,
+        wifi_keepawake_active: outcome.wifi_keepawake_ms > 0,
         wlan_streaming: wlan::should_enable(network.wireless(), network.error.is_some()),
         role,
         width: outcome.config.width,
@@ -522,6 +560,7 @@ pub(crate) fn connect(
         clock_sync: outcome
             .host_control_messages
             .contains(&CLOCK_SYNC_MESSAGE_TYPE),
+        capture_timing: outcome.capture_timing,
         quick_suspend: outcome
             .host_control_messages
             .contains(&rubylight_protocol::quick_suspend::QUICK_SUSPEND_MESSAGE_TYPE),
@@ -597,9 +636,10 @@ pub(crate) fn connect(
             & nightjar_core::control::negotiation::feature::PEN_TOUCH_EVENTS
             != 0
             && role != AppRole::RemoteMonitor,
-        phase_lock: outcome
-            .host_control_messages
-            .contains(&rubylight_protocol::phase_lock::REPORT_MESSAGE_TYPE),
+        phase_lock: settings.phase_lock
+            && outcome
+                .host_control_messages
+                .contains(&rubylight_protocol::phase_lock::REPORT_MESSAGE_TYPE),
         early_decode: early_state(
             early,
             outcome.negotiated_video_format & VIDEO_FORMAT_MASK_PYROWAVE != 0,
@@ -618,6 +658,7 @@ pub(crate) fn connect(
         codec_fallback: None,
         app_name: plan.app.name.clone(),
         host_name: plan.host_name.clone(),
+        host_platform: plan.info.host_platform,
         host_diagnostics: HostDiagnostics {
             version: plan
                 .native
@@ -683,4 +724,52 @@ pub(crate) fn recent_game(plan: &LaunchPlan) -> Option<config::Recent> {
         title: plan.app.name.clone(),
         at: now,
     })
+}
+
+/// Older Rubylight hosts answered RTSP ANNOUNCE packed 4:4:4 refusals with generic
+/// `400 Bad Request` while recording the packed-encoder reason in `/serverinfo`
+/// `last_failure`. Treat those as packed refusals too so the client retries in 4:2:0.
+pub(super) fn packed_refused_by_host_failure(
+    packed444: bool,
+    stage: Stage,
+    code: i32,
+    host_failure: Option<&str>,
+) -> bool {
+    packed444
+        && stage == Stage::RtspHandshake
+        && code == 400
+        && host_failure.is_some_and(|reason| reason.to_ascii_lowercase().contains("packed"))
+}
+
+#[cfg(test)]
+mod packed_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_legacy_host_400_packed_failure_from_serverinfo() {
+        assert!(packed_refused_by_host_failure(
+            true,
+            Stage::RtspHandshake,
+            400,
+            Some("packed 2560x2880 at 240 fps exceeds AMD encoder throughput"),
+        ));
+        assert!(!packed_refused_by_host_failure(
+            false,
+            Stage::RtspHandshake,
+            400,
+            Some("packed 2560x2880 at 240 fps exceeds AMD encoder throughput"),
+        ));
+        assert!(!packed_refused_by_host_failure(
+            true,
+            Stage::RtspHandshake,
+            400,
+            Some("encoder failed to open"),
+        ));
+        assert!(!packed_refused_by_host_failure(
+            true,
+            Stage::ControlStreamInit,
+            400,
+            Some("packed 2560x2880 at 240 fps exceeds AMD encoder throughput"),
+        ));
+    }
 }

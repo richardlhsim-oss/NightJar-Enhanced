@@ -1,6 +1,9 @@
 //! Producer `send_*` methods on [`InputQueue`]: mouse, keyboard, text, controllers,
 //! scrolling, touch, pen and laptop touchpad input.
 
+use std::time::Instant;
+
+use rubylight_protocol::direct_input::FLAG_ADDITIVE;
 use rubylight_protocol::pen;
 
 use super::{
@@ -9,7 +12,8 @@ use super::{
 use crate::control::negotiation::feature;
 use crate::control::wire::Delivery;
 use crate::input::packets::{
-    InputEvent, MAX_CONTROLLERS, TouchpadContact, button, capability, touch_event, touchpad,
+    InputEvent, MAX_CONTROLLERS, TouchpadContact, button, capability, motion_type, touch_event,
+    touchpad,
 };
 
 impl InputQueue {
@@ -18,12 +22,59 @@ impl InputQueue {
         if dx == 0 && dy == 0 {
             return Ok(());
         }
-        self.relative.0 += i32::from(dx);
-        self.relative.1 += i32::from(dy);
+        if self.direct_input.is_some()
+            && !self.holding
+            && !self.has_mouse_barrier(true)
+        {
+            let now = Instant::now();
+            let interval = self.relative_motion_interval();
+            let due = interval.is_zero()
+                || self
+                    .last_mouse
+                    .is_none_or(|last| now.saturating_duration_since(last) >= interval);
+            let total_x = if self.relative_dirty {
+                self.relative.0 + i32::from(dx)
+            } else {
+                i32::from(dx)
+            };
+            let total_y = if self.relative_dirty {
+                self.relative.1 + i32::from(dy)
+            } else {
+                i32::from(dy)
+            };
+            if due
+                && let (Ok(send_dx), Ok(send_dy)) = (i16::try_from(total_x), i16::try_from(total_y))
+                && (send_dx != 0 || send_dy != 0)
+                && self.try_send_direct(
+                    &InputEvent::MouseMove {
+                        dx: send_dx,
+                        dy: send_dy,
+                    },
+                    FLAG_ADDITIVE,
+                )
+            {
+                if self.relative_dirty {
+                    if let Some(pos) = self
+                        .entries
+                        .iter()
+                        .position(|e| matches!(e, Entry::RelativeMouse))
+                    {
+                        self.entries.remove(pos);
+                    }
+                    self.relative = (0, 0);
+                    self.relative_dirty = false;
+                    self.mouse_timer_armed = false;
+                }
+                self.last_mouse = Some(now);
+                return Ok(());
+            }
+        }
         if !self.relative_dirty {
             self.offer(Entry::RelativeMouse)?;
             self.relative_dirty = true;
         }
+        self.relative.0 += i32::from(dx);
+        self.relative.1 += i32::from(dy);
         Ok(())
     }
 
@@ -36,13 +87,6 @@ impl InputQueue {
         height: i16,
     ) -> Result<(), InputError> {
         self.check()?;
-        self.absolute = (x, y, width, height);
-        let result = if self.absolute_dirty {
-            Ok(())
-        } else {
-            self.offer(Entry::AbsoluteMouse)
-                .inspect(|_| self.absolute_dirty = true)
-        };
         let fraction = |v: i16, size: i16| {
             let span = f32::from(size) - 1.0;
             if span <= 0.0 {
@@ -52,7 +96,45 @@ impl InputQueue {
             }
         };
         self.position = (fraction(x, width), fraction(y, height));
-        result
+        if self.direct_input.is_some()
+            && !self.holding
+            && !self.has_mouse_barrier(false)
+        {
+            let now = Instant::now();
+            let interval = self.motion_interval();
+            let due = self.unbatched
+                || self
+                    .last_mouse
+                    .is_none_or(|last| now.saturating_duration_since(last) >= interval);
+            let event = InputEvent::MousePosition {
+                x,
+                y,
+                width: width.wrapping_sub(1),
+                height: height.wrapping_sub(1),
+            };
+            if due && self.try_send_direct(&event, 0) {
+                if self.absolute_dirty {
+                    if let Some(pos) = self
+                        .entries
+                        .iter()
+                        .position(|e| matches!(e, Entry::AbsoluteMouse))
+                    {
+                        self.entries.remove(pos);
+                    }
+                    self.absolute_dirty = false;
+                    self.mouse_timer_armed = false;
+                }
+                self.last_mouse = Some(now);
+                return Ok(());
+            }
+        }
+        self.absolute = (x, y, width, height);
+        if self.absolute_dirty {
+            Ok(())
+        } else {
+            self.offer(Entry::AbsoluteMouse)
+                .inspect(|_| self.absolute_dirty = true)
+        }
     }
 
     /// Relative motion sent as an absolute position, from the last position sent.
@@ -164,6 +246,7 @@ impl InputQueue {
                     }
                     self.held.clear_speaker_binding(slot);
                     self.held.clear_steam_attributes(slot);
+                    self.controller_direct_state[usize::from(slot)] = None;
                 }
             }
         }
@@ -176,6 +259,29 @@ impl InputQueue {
             left_stick,
             right_stick,
         };
+        let slot = usize::from(number);
+        let axes_mask = u8::from(left_trigger != 0)
+            | (u8::from(right_trigger != 0) << 1)
+            | (u8::from(left_stick != (0, 0)) << 2)
+            | (u8::from(right_stick != (0, 0)) << 3);
+        // Pure analog stick/trigger updates bypass ENet when buttons and active_mask are
+        // unchanged and no prior controller event or same-slot touch/setup barrier is
+        // queued for this slot. Any individual stick or trigger returning to neutral
+        // (`(prev_axes & !axes_mask) != 0`) stays on reliable ENet so a released control
+        // never sticks if a UDP datagram is dropped.
+        if self.direct_input.is_some()
+            && !self.holding
+            && self.controller_batch[slot].is_none()
+            && !self.has_controller_touch_barrier_for(number as u8)
+            && let Some((prev_mask, prev_buttons, prev_axes)) = self.controller_direct_state[slot]
+            && prev_mask == active_mask
+            && prev_buttons == buttons
+            && (prev_axes & !axes_mask) == 0
+            && self.try_send_direct(&event, 0)
+        {
+            self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
+            return Ok(());
+        }
         let sunshine = self.sunshine;
         let same_buttons = |queued: &InputEvent| match queued {
             InputEvent::Controller {
@@ -189,7 +295,7 @@ impl InputQueue {
             }
             _ => false,
         };
-        if let Some(id) = self.controller_batch[usize::from(number)]
+        if let Some(id) = self.controller_batch[slot]
             && let Some(Entry::Controller { state, .. }) = self
                 .entries
                 .iter_mut()
@@ -198,6 +304,7 @@ impl InputQueue {
             && same_buttons(&state.event)
         {
             state.event = event;
+            self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
             return Ok(());
         }
         let id = self.next_id;
@@ -206,7 +313,8 @@ impl InputQueue {
             id,
             state: Pending::new(event),
         })?;
-        self.controller_batch[usize::from(number)] = Some(id);
+        self.controller_batch[slot] = Some(id);
+        self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
         Ok(())
     }
 
@@ -256,6 +364,7 @@ impl InputQueue {
     ) -> Result<(), InputError> {
         self.check()?;
         let number = number % MAX_CONTROLLERS;
+        self.controller_direct_state[usize::from(number)] = None;
         if capabilities & capability::DUAL_TOUCHPAD != 0 {
             capabilities |= capability::TOUCHPAD;
         }
@@ -337,7 +446,7 @@ impl InputQueue {
             return Err(InputError::Unsupported);
         }
         let number = number % MAX_CONTROLLERS;
-        self.offer_event(InputEvent::ControllerTouch {
+        let touch = InputEvent::ControllerTouch {
             number,
             event,
             touchpad,
@@ -345,7 +454,24 @@ impl InputQueue {
             x,
             y,
             pressure,
-        })
+        };
+        if event == touch_event::MOVE
+            && !self.holding
+            && self.direct_input.is_some()
+            && !self.has_controller_touch_barrier_for(number)
+            && self.try_send_direct(&touch, 0)
+        {
+            return Ok(());
+        }
+        // Keep subsequent controller updates ordered behind this touch: do not let a
+        // later send_controller coalesce into an earlier queued Entry::Controller ahead
+        // of this touch, and force the next controller update onto reliable ENet even
+        // if poll() drains this queued touch (including a non-direct MOVE) first on
+        // another thread (nightjar#395).
+        let slot = usize::from(number);
+        self.controller_batch[slot] = None;
+        self.controller_direct_state[slot] = None;
+        self.offer_event(touch)
     }
 
     /// Accelerometer (m/s², gravity included) or gyroscope (deg/s); only the latest value per
@@ -366,6 +492,24 @@ impl InputQueue {
             return Err(InputError::Unsupported);
         }
         let number = number % MAX_CONTROLLERS;
+        let is_gyro_park = kind == motion_type::GYRO && x == 0.0 && y == 0.0 && z == 0.0;
+        let can_direct = !is_gyro_park
+            && !self.sensors[usize::from(number)][usize::from(kind - 1)].dirty
+            && self.direct_input.is_some()
+            && !self.holding
+            && !self.has_controller_setup_for(number);
+        if can_direct {
+            let motion = InputEvent::ControllerMotion {
+                number,
+                motion_type: kind,
+                x,
+                y,
+                z,
+            };
+            if self.try_send_direct(&motion, 0) {
+                return Ok(());
+            }
+        }
         let sensor = &mut self.sensors[usize::from(number)][usize::from(kind - 1)];
         sensor.xyz = [x, y, z];
         if !sensor.dirty {

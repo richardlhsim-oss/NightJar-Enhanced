@@ -26,6 +26,7 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
@@ -44,26 +45,38 @@ pub fn logs_dir() -> io::Result<PathBuf> {
     Ok(if crate::second_screen::this_process() { logs.join("second-screen") } else { logs })
 }
 
-/// Show the logs folder in the system's file manager.
+/// Show the logs folder in the system's file manager (or iOS share sheet for the latest log/report).
 pub fn open_folder() -> Result<(), String> {
     let dir = logs_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let opener = match std::env::consts::OS {
-        "windows" => "explorer",
-        "macos" => "/usr/bin/open",
-        _ => "xdg-open",
-    };
-    // Explorer exits with 1 even when it worked, so the child is not waited for. It must not
-    // inherit our stderr, which is the log pipe: its output would land in the log and the pipe
-    // would stay open after we leave.
-    crate::amd_decode::for_child(&mut std::process::Command::new(opener))
-        .arg(&dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("{opener}: {e}"))
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    {
+        let report = dir.join(REPORT);
+        let target = if report.is_file() { report } else { dir.join(CURRENT) };
+        if crate::ios_bridge::share_file(std::ptr::null_mut(), &target) {
+            return Ok(());
+        }
+        return Err(format!("Could not present iOS share sheet for {}", target.display()));
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+    {
+        let opener = match std::env::consts::OS {
+            "windows" => "explorer",
+            "macos" => "/usr/bin/open",
+            _ => "xdg-open",
+        };
+        // Explorer exits with 1 even when it worked, so the child is not waited for. It must not
+        // inherit our stderr, which is the log pipe: its output would land in the log and the pipe
+        // would stay open after we leave.
+        crate::amd_decode::for_child(&mut std::process::Command::new(opener))
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("{opener}: {e}"))
+    }
 }
 
 /// Settings → App → Report a problem's file, beside the logs (Android's `ProblemReport`).

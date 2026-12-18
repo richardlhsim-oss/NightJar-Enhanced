@@ -1,10 +1,41 @@
 // MetalFX operates independently of SDL. Only IOSurfaces cross the boundary.
+#import <TargetConditionals.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#if !TARGET_OS_SIMULATOR
 #import <MetalFX/MetalFX.h>
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurfaceRef.h>
+#include <stdatomic.h>
+
+#if TARGET_OS_SIMULATOR
+// MetalFX is unavailable on the iOS Simulator; expose no-op stubs so simulator builds link cleanly.
+bool nj_metalfx_supported(void) { return false; }
+void *nj_metalfx_new(void *layer, void *shared_queue, int iw, int ih, int ow, int oh) {
+    (void)layer; (void)shared_queue; (void)iw; (void)ih; (void)ow; (void)oh;
+    return NULL;
+}
+int nj_metalfx_draw(void *context, void *input, const float *parameters, double *gpu_ms) {
+    (void)context; (void)input; (void)parameters; (void)gpu_ms;
+    return -1;
+}
+void *nj_metalfx_slot_buffer(void *context, int slot) {
+    (void)context; (void)slot;
+    return NULL;
+}
+void nj_metalfx_free(void *context) { (void)context; }
+#else
+
+static bool nj_metalfx_os_supported(void) {
+#if TARGET_OS_IPHONE
+    NSOperatingSystemVersion version = { 16, 0, 0 };
+#else
+    NSOperatingSystemVersion version = { 13, 0, 0 };
+#endif
+    return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:version];
+}
 
 // Output images SDL draws. Rust pools one SDL_Texture per ring slot, so slots rotate round-robin
 // without checking IOSurface use counts (pooled textures keep the IOSurface referenced). When SDL's
@@ -23,6 +54,7 @@
     unsigned int frames;
     double lastGpuMs;
     NSLock *gpuMsLock;
+    _Atomic bool gpuError;
 }
 @property id<MTLDevice> device;
 @property id<MTLCommandQueue> queue;
@@ -59,13 +91,17 @@ static bool nj_new_output(NJSpatial *s, CVPixelBufferRef *buffer, id<MTLTexture>
 }
 
 bool nj_metalfx_supported(void) {
-    @autoreleasepool {
-        if (@available(macOS 13.0, *)) {
-            id<MTLDevice> device=MTLCreateSystemDefaultDevice();
-            return device && [MTLFXSpatialScalerDescriptor supportsDevice:device];
+    static bool cached = false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        @autoreleasepool {
+            if (nj_metalfx_os_supported()) {
+                id<MTLDevice> device=MTLCreateSystemDefaultDevice();
+                cached = device && [MTLFXSpatialScalerDescriptor supportsDevice:device];
+            }
         }
-        return false;
-    }
+    });
+    return cached;
 }
 
 // The conversion kernel is the same for every size and scaler, so it is compiled once per device:
@@ -106,12 +142,13 @@ static id<MTLComputePipelineState> nj_conversion_pipeline(id<MTLDevice> device) 
 
 void *nj_metalfx_new(void *layer, void *shared_queue, int iw, int ih, int ow, int oh) {
     @autoreleasepool {
-        if (@available(macOS 13.0, *)) {
+        if (nj_metalfx_os_supported()) {
             if (!layer || iw <= 0 || ih <= 0 || ow < iw || oh < ih) return NULL;
             NJSpatial *s = [NJSpatial new];
             s.device = ((__bridge CAMetalLayer *)layer).device;
             if (!s.device || ![MTLFXSpatialScalerDescriptor supportsDevice:s.device]) return NULL;
             s->gpuMsLock = [NSLock new];
+            atomic_init(&s->gpuError, false);
             if (shared_queue) {
                 s.queue = (__bridge id<MTLCommandQueue>)shared_queue;
                 s->sharedQueue = YES;
@@ -147,8 +184,10 @@ void *nj_metalfx_new(void *layer, void *shared_queue, int iw, int ih, int ow, in
 // Writes into the next ring slot and returns its index (0..NJ_RING-1), or -1 on failure. There is
 // no CPU pixel readback; the wait keeps SDL's queue from reading the image before it is written.
 int nj_metalfx_draw(void *context, void *input, const float *parameters, double *gpu_ms) {
+    if (!context || !parameters) return -1;
     @autoreleasepool {
         NJSpatial *s = (__bridge NJSpatial *)context;
+        if (atomic_load(&s->gpuError)) return -1;
         CVPixelBufferRef buffer = input;
         if (!buffer || CVPixelBufferGetPlaneCount(buffer) != 2) return -1;
         OSType format = CVPixelBufferGetPixelFormatType(buffer);
@@ -182,6 +221,9 @@ int nj_metalfx_draw(void *context, void *input, const float *parameters, double 
                 goto cleanup;
             }
             id<MTLComputeCommandEncoder> e = [command computeCommandEncoder];
+            if (!e) {
+                goto cleanup;
+            }
             [e setComputePipelineState:s.convert];
             [e setTexture:CVMetalTextureGetTexture(planes[0]) atIndex:0];
             [e setTexture:CVMetalTextureGetTexture(planes[1]) atIndex:1];
@@ -196,6 +238,9 @@ int nj_metalfx_draw(void *context, void *input, const float *parameters, double 
             s.scaler.inputContentHeight = s.rgb.height;
             [s.scaler encodeToCommandBuffer:command];
             id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+            if (!blit) {
+                goto cleanup;
+            }
             [blit copyFromTexture:s.scaled toTexture:s->targets[slot]];
             [blit endEncoding];
             if (s->sharedQueue) {
@@ -209,16 +254,17 @@ int nj_metalfx_draw(void *context, void *input, const float *parameters, double 
                     CFRelease(p0);
                     CFRelease(p1);
                     CFRelease(buffer);
+                    NJSpatial *strongSelf = weakSelf;
                     if (cb.status == MTLCommandBufferStatusError) {
                         NSLog(@"Nightjar MetalFX: %@", cb.error);
-                    } else {
-                        NJSpatial *strongSelf = weakSelf;
                         if (strongSelf) {
-                            double ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
-                            [strongSelf->gpuMsLock lock];
-                            strongSelf->lastGpuMs = ms;
-                            [strongSelf->gpuMsLock unlock];
+                            atomic_store(&strongSelf->gpuError, true);
                         }
+                    } else if (strongSelf) {
+                        double ms = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+                        [strongSelf->gpuMsLock lock];
+                        strongSelf->lastGpuMs = ms;
+                        [strongSelf->gpuMsLock unlock];
                     }
                 }];
                 s->inFlight[slot] = command;
@@ -276,3 +322,5 @@ void nj_metalfx_free(void *context) {
         (void)CFBridgingRelease(context);
     }
 }
+
+#endif // !TARGET_OS_SIMULATOR

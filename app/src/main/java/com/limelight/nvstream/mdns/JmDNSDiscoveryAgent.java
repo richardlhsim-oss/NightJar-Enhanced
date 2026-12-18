@@ -20,6 +20,10 @@ import javax.jmdns.impl.NetworkTopologyDiscoveryImpl;
 
 import com.limelight.LimeLog;
 
+/**
+ * {@link MdnsDiscoveryAgent} implementation using JmDNS with a Wi-Fi multicast lock to discover
+ * and resolve {@code _nvstream._tcp.local.} hosts on the LAN.
+ */
 public class JmDNSDiscoveryAgent extends MdnsDiscoveryAgent {
     private static final String SERVICE_TYPE = "_nvstream._tcp.local.";
     static final int MAX_PENDING_RETRIES = 4;
@@ -42,6 +46,7 @@ public class JmDNSDiscoveryAgent extends MdnsDiscoveryAgent {
 
         @Override public void serviceRemoved(ServiceEvent event) {
             String name = event.getInfo().getName();
+            serviceLost(name, generation);
             synchronized (pendingResolution) {
                 pendingResolution.remove(name);
                 pendingRetries.remove(name);
@@ -109,26 +114,24 @@ public class JmDNSDiscoveryAgent extends MdnsDiscoveryAgent {
     };
 
     public static class MyNetworkTopologyDiscovery extends NetworkTopologyDiscoveryImpl {
+        static boolean shouldUseInterface(boolean up, boolean supportsMulticast,
+                                          boolean pointToPoint, boolean loopback) {
+            return up && supportsMulticast && !pointToPoint && !loopback;
+        }
+
         @Override
         public boolean useInetAddress(NetworkInterface networkInterface, InetAddress interfaceAddress) {
-            // This is an copy of jmDNS's implementation, except we omit the multicast check, since
-            // it seems at least some devices lie about interfaces not supporting multicast when they really do.
+            // Skip down, loopback, non-multicast, and point-to-point (e.g. tun0/WireGuard)
+            // interfaces so mDNS never binds or sends traffic over VPN tunnels (Nightjar #299).
             try {
-                if (!networkInterface.isUp()) {
+                if (networkInterface == null) {
                     return false;
                 }
-
-                /*
-                if (!networkInterface.supportsMulticast()) {
-                    return false;
-                }
-                */
-
-                if (networkInterface.isLoopback()) {
-                    return false;
-                }
-
-                return true;
+                return shouldUseInterface(
+                        networkInterface.isUp(),
+                        networkInterface.supportsMulticast(),
+                        networkInterface.isPointToPoint(),
+                        networkInterface.isLoopback());
             } catch (Exception exception) {
                 return false;
             }
@@ -275,6 +278,9 @@ public class JmDNSDiscoveryAgent extends MdnsDiscoveryAgent {
         };
         discoveryThread.setName("mDNS Discovery Thread");
         discoveryThread.start();
+
+        // If multicast hears nothing, fall back to a bounded unicast sweep.
+        armUnicastFallback(session.generation);
     }
     
     public synchronized void stopDiscovery() {

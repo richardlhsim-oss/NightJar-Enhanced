@@ -11,6 +11,7 @@ const UNREACHABLE: i32 = if cfg!(windows) {
 } else if cfg!(any(
     target_os = "macos",
     target_os = "ios",
+    target_os = "tvos",
     target_os = "freebsd"
 )) {
     51
@@ -38,11 +39,13 @@ fn control_socket(
     marking: Option<Marking>,
 ) -> (ControlSocket, Arc<Mutex<Vec<String>>>) {
     let warnings = Arc::new(Mutex::new(Vec::new()));
+    let waiter = ReadinessWaiter::new(&socket);
     let control = ControlSocket {
         host_ip: Some(match socket.local_addr() {
             Ok(SocketAddr::V6(_)) => IpAddr::V6(Ipv6Addr::LOCALHOST),
             _ => IpAddr::V4(Ipv4Addr::LOCALHOST),
         }),
+        waiter,
         socket,
         roam_inbox: VecDeque::new(),
         roaming: false,
@@ -276,6 +279,76 @@ fn an_idle_wait_lasts_its_timeout_and_leaves_the_socket_nonblocking() {
 }
 
 #[test]
+fn waker_interrupts_sub_ms_and_rebound_waits_immediately() {
+    let mut control = nonblocking_control();
+    let waker = Arc::new(Waker::new(control.socket.local_addr().unwrap()).unwrap());
+
+    // 1. Sub-ms wait with a wake datagram already queued returns immediately.
+    waker.wake();
+    std::thread::sleep(Duration::from_millis(10));
+    let start = Instant::now();
+    control.wait(Duration::from_micros(800));
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "queued sub-ms wake stalled"
+    );
+    control.socket.recv(&mut [0; 1]).unwrap();
+    assert_nonblocking(&control);
+
+    // 2. Idle sub-ms wait returns cleanly and leaves the socket non-blocking.
+    let start = Instant::now();
+    control.wait(Duration::from_micros(500));
+    assert!(
+        start.elapsed() < Duration::from_millis(50),
+        "idle sub-ms wait took {:?}",
+        start.elapsed()
+    );
+    assert_nonblocking(&control);
+
+    // 3. Waker interrupts an in-progress wait from another thread without waiting out timeout.
+    let wake_thread = {
+        let waker = Arc::clone(&waker);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            waker.wake();
+        })
+    };
+    let start = Instant::now();
+    control.wait(Duration::from_secs(2));
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "waker did not interrupt wait: {:?}",
+        start.elapsed()
+    );
+    wake_thread.join().unwrap();
+    control.socket.recv(&mut [0; 1]).unwrap();
+
+    // 4. Replacing the socket (roaming) rebinds the readiness waiter to the new socket.
+    let moved = UdpSocket::bind("127.0.0.1:0").unwrap();
+    moved.set_nonblocking(true).unwrap();
+    let moved_addr = moved.local_addr().unwrap();
+    control.replace(moved);
+    waker.retarget(moved_addr);
+    let wake_thread = {
+        let waker = Arc::clone(&waker);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            waker.wake();
+        })
+    };
+    let start = Instant::now();
+    control.wait(Duration::from_secs(2));
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "waker did not interrupt wait after socket replace: {:?}",
+        start.elapsed()
+    );
+    wake_thread.join().unwrap();
+    control.socket.recv(&mut [0; 1]).unwrap();
+    assert_nonblocking(&control);
+}
+
+#[test]
 fn poll_timeouts_round_up_to_whole_milliseconds() {
     assert_eq!(poll_millis(Duration::from_micros(300)), 1);
     assert_eq!(poll_millis(Duration::from_millis(5)), 5);
@@ -397,6 +470,7 @@ fn a_connect_none_of_whose_datagrams_left_fails_with_the_error() {
         encryption_enabled: super::super::negotiation::encryption::CONTROL_V2,
         control_messages: Vec::new(),
         client_roaming: false,
+        direct_input: false,
         cursor_shape_large: false,
         cursor_state: false,
     };
@@ -633,9 +707,10 @@ fn disconnect_datagrams_are_recognized() {
 #[test]
 fn an_idle_control_thread_waits_the_cap() {
     let now = Instant::now();
-    assert_eq!(service_wait(now, None, [None, None]), MAX_IDLE_WAIT);
+    assert_eq!(MAX_IDLE_WAIT, Duration::from_millis(50));
+    assert_eq!(service_wait(now, None, [None, None, None]), MAX_IDLE_WAIT);
     assert_eq!(
-        service_wait(now, Some(Duration::from_millis(250)), [None, None]),
+        service_wait(now, Some(Duration::from_millis(250)), [None, None, None]),
         MAX_IDLE_WAIT
     );
 }
@@ -644,30 +719,41 @@ fn an_idle_control_thread_waits_the_cap() {
 fn enet_sooner_than_the_cap_ends_the_wait() {
     let now = Instant::now();
     assert_eq!(
-        service_wait(now, Some(Duration::from_millis(3)), [None, None]),
+        service_wait(now, Some(Duration::from_millis(3)), [None, None, None]),
         Duration::from_millis(3)
     );
     assert_eq!(
-        service_wait(now, Some(Duration::from_millis(1)), [None, None]),
+        service_wait(now, Some(Duration::from_millis(1)), [None, None, None]),
         Duration::from_millis(1)
     );
 }
 
 #[test]
-fn session_and_roam_timers_end_the_wait_and_a_due_one_gives_zero() {
+fn session_roam_and_held_disconnect_timers_end_the_wait_and_a_due_one_gives_zero() {
     let now = Instant::now();
     let soon = now + Duration::from_millis(4);
+    let disconnect_due = now + Duration::from_millis(12);
     assert_eq!(
-        service_wait(now, None, [Some(soon), None]),
+        service_wait(now, None, [Some(soon), None, None]),
         Duration::from_millis(4)
     );
     assert_eq!(
-        service_wait(now, None, [None, Some(soon)]),
+        service_wait(now, None, [None, Some(soon), None]),
         Duration::from_millis(4)
     );
-    assert_eq!(service_wait(now, None, [Some(now), None]), Duration::ZERO);
+    assert_eq!(
+        service_wait(now, None, [None, None, Some(disconnect_due)]),
+        Duration::from_millis(12)
+    );
+    assert_eq!(
+        service_wait(now, None, [Some(now), None, None]),
+        Duration::ZERO
+    );
     let later = now + Duration::from_millis(7);
-    assert_eq!(service_wait(later, None, [Some(now), None]), Duration::ZERO);
+    assert_eq!(
+        service_wait(later, None, [Some(now), None, None]),
+        Duration::ZERO
+    );
 }
 
 #[test]
@@ -678,13 +764,25 @@ fn the_earliest_of_every_deadline_wins() {
         service_wait(
             now,
             Some(Duration::from_millis(2)),
-            [Some(timer), Some(now + Duration::from_millis(8))]
+            [Some(timer), Some(now + Duration::from_millis(8)), Some(now + Duration::from_millis(20))]
         ),
         Duration::from_millis(2)
     );
     assert_eq!(
-        service_wait(now, Some(Duration::from_millis(9)), [Some(timer), None]),
+        service_wait(
+            now,
+            Some(Duration::from_millis(9)),
+            [Some(timer), None, Some(now + Duration::from_millis(15))]
+        ),
         Duration::from_millis(6)
+    );
+    assert_eq!(
+        service_wait(
+            now,
+            Some(Duration::from_millis(30)),
+            [Some(now + Duration::from_millis(25)), None, Some(now + Duration::from_millis(11))]
+        ),
+        Duration::from_millis(11)
     );
 }
 
@@ -709,6 +807,7 @@ fn datagram_lost_recognizes_network_unreachable_kinds_and_platform_errnos() {
     for code in [10040, 10050, 10051, 10052, 10055, 10064, 10065] {
         assert!(datagram_lost(&io::Error::from_raw_os_error(code)), "WSA {code}");
     }
+    // POSIX/Unix (Linux, Android, macOS, iOS): verify errno loss codes map to datagram_lost.
     #[cfg(unix)]
     for code in [
         libc::EPERM,
@@ -773,6 +872,7 @@ fn control_connect_stops_promptly_on_interrupt() {
         encryption_enabled: super::super::negotiation::encryption::CONTROL_V2,
         control_messages: Vec::new(),
         client_roaming: false,
+        direct_input: false,
         cursor_shape_large: false,
         cursor_state: false,
     };

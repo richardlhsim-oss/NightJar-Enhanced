@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Нет на этом устройстве: %1$s. Микрофон передаётся без этой обработки.</string>
     <string name="mic_effect_not_on_device">Нет на этом устройстве</string>
     <string name="mic_failed">Микрофон перестал работать, поэтому звук выключен. Включите его, чтобы попробовать снова.</string>
+    <string name="title_list_mic_input_device">Микрофонный вход</string>
+    <string name="summary_list_mic_input_device">Выберите микрофонный вход Android для передачи. Автоматически сохраняет стереозвук в классических наушниках Bluetooth за счёт встроенного микрофона.</string>
+    <string name="mic_input_auto">Автоматически</string>
+    <string name="mic_input_builtin">Встроенный микрофон</string>
+    <string name="mic_input_wired">Проводная гарнитура</string>
+    <string name="mic_input_usb">USB-микрофон</string>
+    <string name="mic_input_bluetooth">Bluetooth-гарнитура</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Разрешить микрофон Bluetooth-гарнитуры</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Захват звука с классических Bluetooth-гарнитур (HFP/SCO). Пока микрофон активен, звук в классических Bluetooth-наушниках переключается со стерео на моно; гарнитуры LE Audio сохраняют стерео.</string>
+    <string name="stream_mic_input_menu">Микрофонный вход</string>
+    <string name="mic_input_sheet_active">Активный вход: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Не подключено</string>
+    <string name="mic_input_sheet_a2dp_protected">Классические Bluetooth-наушники сохраняют стерео (используется встроенный микрофон).</string>
+    <string name="mic_input_sheet_bt_sco_active">Активен микрофон классической Bluetooth-гарнитуры (звук игры в моно-режиме HFP).</string>
+    <string name="mic_input_sheet_bt_blocked">Включите ниже \"Разрешить микрофон Bluetooth-гарнитуры\", чтобы записывать с классической Bluetooth-гарнитуры.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Разрешает запись с классических Bluetooth-гарнитур, переключая их звук со стерео (A2DP) на моно (HFP), пока микрофон не выключен. LE Audio остаётся в стерео.</string>
 </resources>

@@ -33,6 +33,8 @@ mod paths;
 #[cfg(target_os = "linux")]
 mod power;
 #[cfg(target_os = "linux")]
+mod quit;
+#[cfg(target_os = "linux")]
 mod sdl;
 #[cfg(target_os = "linux")]
 mod settings;
@@ -111,9 +113,10 @@ fn run() -> i32 {
         ("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true"),
         ("SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true"),
         ("SDL_WEBOS_CURSOR_SLEEP_TIME", "5000"),
-        ("SDL_WEBOS_CURSOR_FREQUENCY", "60"),
+        ("SDL_WEBOS_CURSOR_FREQUENCY", "120"),
         ("SDL_WEBOS_CURSOR_CALIBRATION_DISABLE", "true"),
         ("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1"),
+        ("SDL_VIDEO_ALLOW_SCREENSAVER", "1"),
         ("SDL_VIDEO_EGL_ALLOW_TRANSPARENCY", "1"),
     ] {
         sdl.hint(name, value);

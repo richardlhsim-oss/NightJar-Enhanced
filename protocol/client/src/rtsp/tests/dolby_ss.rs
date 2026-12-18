@@ -9,7 +9,7 @@ const ALL: u8 = CODEC_PCM | CODEC_AC3 | CODEC_EAC3;
 /// A Sunshine-family DESCRIBE without Rubylight's lines, with surround parameters up to 7.1.
 fn stock_describe() -> String {
     DESCRIBE.replace("a=x-rl-control:0x5530,0x5536\r\n", "")
-        + "a=fmtp:97 surround-params=85301456723\r\n"
+        + "a=fmtp:97 surround-params=85301623457\r\n"
 }
 
 fn offering(codec: &str) -> String {

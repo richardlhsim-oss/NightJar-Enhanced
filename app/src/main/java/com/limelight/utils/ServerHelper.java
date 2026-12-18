@@ -40,6 +40,10 @@ import java.net.UnknownHostException;
 import java.security.cert.CertificateEncodingException;
 import java.util.List;
 
+/**
+ * Static helpers for resolving host addresses and web UI URLs, building game launch or shortcut
+ * intents, and quitting running host applications.
+ */
 public class ServerHelper {
     public static final String CONNECTION_TEST_SERVER = "android.conntest.moonlight-stream.org";
 
@@ -233,22 +237,27 @@ public class ServerHelper {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
-        java.util.function.Consumer<android.content.Context> start =
-                from -> startStream(from, parent, app, computer, managerBinder, smallStreamInputOnly, options, source);
+        java.util.function.BiConsumer<android.content.Context, Boolean> start =
+                (from, joinRunning) -> startStream(from, parent, app, computer, managerBinder,
+                        smallStreamInputOnly, joinRunning, options, source);
         if (!ContinueHereGate.handles(parent, app, computer, managerBinder,
                 ContinueHereGate.plainStart(app, smallStreamInputOnly, source), start)) {
-            start.accept(parent);
+            start.accept(parent, false);
         }
     }
 
     /** {@code from} starts it: {@code parent}, or the application's context once {@code parent} is gone. */
-    private static void startStream(android.content.Context from, Activity parent, NvApp app, ComputerDetails computer,
-                                    ComputerManagerService.ComputerManagerBinder managerBinder, boolean smallStreamInputOnly,
-                                    android.os.Bundle options, String source) {
+    @androidx.annotation.VisibleForTesting
+    static void startStream(android.content.Context from, Activity parent, NvApp app, ComputerDetails computer,
+                            ComputerManagerService.ComputerManagerBinder managerBinder, boolean smallStreamInputOnly,
+                            boolean joinRunning, android.os.Bundle options, String source) {
         boolean pin = PinGate.needsPinForStream(parent, computer.uuid);
         Intent intent = createStartIntent(parent, app, computer, managerBinder, !pin, source);
         if (smallStreamInputOnly) {
             intent.putExtra(Game.EXTRA_SMALL_STREAM_INPUT_ONLY, true);
+        }
+        if (joinRunning) {
+            intent.putExtra(Game.EXTRA_JOIN_RUNNING, true);
         }
         startFrom(from, pin ? PinLockActivity.forStream(parent, intent, computer, app) : intent, options);
     }

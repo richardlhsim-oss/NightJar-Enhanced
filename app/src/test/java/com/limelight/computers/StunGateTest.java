@@ -18,7 +18,9 @@ import org.robolectric.shadows.ShadowNetworkCapabilities;
 import org.robolectric.shadows.ShadowNetworkInfo;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Verifies Android's VPN-bypass STUN network selector skips VPN and cellular transports while
@@ -56,5 +58,61 @@ public class StunGateTest {
         shadow.setNetworkCapabilities(wifi, capsWithTransport(NetworkCapabilities.TRANSPORT_WIFI));
 
         assertEquals(wifi, ComputerManagerService.stunNetwork(connMgr));
+    }
+
+    @Test
+    public void hasActiveVpnDetectsFullAndSplitTunnelVpnAndHonorsExclusion() {
+        ConnectivityManager connMgr = (ConnectivityManager) RuntimeEnvironment.getApplication()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadow = Shadows.shadowOf(connMgr);
+        shadow.clearAllNetworks();
+
+        NetworkInfo info = ShadowNetworkInfo.newInstance(
+                NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, NetworkInfo.State.CONNECTED);
+        Network wifi = ShadowNetwork.newInstance(20);
+        shadow.addNetwork(wifi, info);
+        shadow.setNetworkCapabilities(wifi, capsWithTransport(NetworkCapabilities.TRANSPORT_WIFI));
+        shadow.setActiveNetworkInfo(info);
+
+        assertFalse(ComputerManagerService.hasActiveVpn(connMgr, null));
+
+        // Split-tunnel WireGuard: VPN network is active alongside Wi-Fi (even when Wi-Fi is default).
+        Network wg = ShadowNetwork.newInstance(21);
+        shadow.addNetwork(wg, info);
+        shadow.setNetworkCapabilities(wg, capsWithTransport(NetworkCapabilities.TRANSPORT_VPN));
+
+        assertTrue(ComputerManagerService.hasActiveVpn(connMgr, null));
+        assertFalse(ComputerManagerService.hasActiveVpn(connMgr, wg));
+    }
+
+    @Test
+    public void activeVpnNetworkSetTracksMultipleVpnsAndInitialSeed() {
+        ConnectivityManager connMgr = (ConnectivityManager) RuntimeEnvironment.getApplication()
+                .getSystemService(Context.CONNECTIVITY_SERVICE);
+        ShadowConnectivityManager shadow = Shadows.shadowOf(connMgr);
+        shadow.clearAllNetworks();
+
+        NetworkInfo info = ShadowNetworkInfo.newInstance(
+                NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI, 0, true, NetworkInfo.State.CONNECTED);
+        Network wg1 = ShadowNetwork.newInstance(30);
+        Network wg2 = ShadowNetwork.newInstance(31);
+        shadow.addNetwork(wg1, info);
+        shadow.setNetworkCapabilities(wg1, capsWithTransport(NetworkCapabilities.TRANSPORT_VPN));
+
+        ComputerManagerService service = new ComputerManagerService();
+        service.seedActiveVpnNetworks(connMgr);
+        assertTrue("initial seed must detect pre-existing VPN", service.isVpnActive());
+
+        service.onVpnNetworkAvailable(wg2);
+        assertTrue(service.isVpnActive());
+
+        // Losing one of two active VPN networks keeps vpnActive true.
+        service.onVpnNetworkLost(connMgr, wg1);
+        assertTrue(service.isVpnActive());
+
+        // Losing the remaining VPN network clears vpnActive once ConnectivityManager agrees.
+        shadow.clearAllNetworks();
+        service.onVpnNetworkLost(connMgr, wg2);
+        assertFalse(service.isVpnActive());
     }
 }

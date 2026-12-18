@@ -60,6 +60,7 @@ public final class NightjarHttpJni {
     public static native String getAppListRaw(long handle);
     public static native String parseAppListXml(String xml, String capsJson);
     public static native byte[] getBoxArt(long handle, int appId) throws IOException;
+    public static native byte[] getHeroArt(long handle, int appId) throws IOException;
 
     // Launch, Quit, Role Disconnect, Bitrate
     public static native String buildLaunchQuery(String requestJson, String capsJson, boolean launchByUuid);
@@ -75,6 +76,8 @@ public final class NightjarHttpJni {
     public static native String sendClipboard(long handle, String text);
     public static native String getClipboardImage(long handle, ByteSink sink);
     public static native String sendClipboardImageFile(long handle, String path);
+    public static native String uploadClipboardBlobFile(long handle, String mime, String path);
+    public static native String downloadClipboardBlobToFile(long handle, String id, String destPath);
     public static native String getHardwareMetrics(long handle, String capsJson);
     public static native String parseHardwareMetrics(String rawJson);
     public static native String getNetworkPath(long handle, String capsJson);

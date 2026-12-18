@@ -24,6 +24,20 @@ fn private_ranges_match_the_c() {
     }
 }
 
+/// A global IPv6 host in the local /64 is on-link; another /64, a loopback
+/// local address and non-IPv6 remotes never are (the private-only fallback).
+#[test]
+fn on_link_is_the_shared_slash64() {
+    let local: Ipv6Addr = "2001:db8:1:2::10".parse().unwrap();
+    assert!(on_link_64(local, "2001:db8:1:2::99".parse().unwrap()));
+    assert!(!on_link_64(local, "2001:db8:1:3::99".parse().unwrap()));
+    assert!(!on_link_64("::1".parse().unwrap(), "::1".parse().unwrap()));
+    // No socket is opened for these: the family and loopback guards answer first.
+    assert!(!is_on_link("192.168.1.5".parse().unwrap()));
+    assert!(!is_on_link("::1".parse().unwrap()));
+    assert!(!is_on_link("::".parse().unwrap()));
+}
+
 #[test]
 fn nat64_prefixes_are_recognized() {
     let well_known: Ipv6Addr = "64:ff9b::c000:aa".parse().unwrap();
@@ -128,6 +142,105 @@ fn a_rebound_pinger_pings_from_the_new_socket_at_once_and_counts_on() {
     assert_eq!(from, new.local_addr().unwrap());
     assert_eq!(&buffer[..n], ping_datagram(payload, 2));
     pinger.stop();
+}
+
+#[test]
+fn ping_now_sends_immediately_without_waiting_out_the_interval() {
+    let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+    host.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let payload = Some(*b"0123456789abcdef");
+    let mut pinger =
+        Pinger::start("TestPing", &client, host.local_addr().unwrap(), payload).unwrap();
+    let mut buffer = [0u8; 64];
+    let (n, from) = host.recv_from(&mut buffer).unwrap();
+    assert_eq!(from, client.local_addr().unwrap());
+    assert_eq!(&buffer[..n], ping_datagram(payload, 1));
+    let waking = Instant::now();
+    pinger.handle().ping_now();
+    let (n, from) = host.recv_from(&mut buffer).unwrap();
+    assert!(
+        waking.elapsed() < PING_INTERVAL,
+        "ping_now waited for the ping interval: {:?}",
+        waking.elapsed()
+    );
+    assert_eq!(from, client.local_addr().unwrap());
+    assert_eq!(&buffer[..n], ping_datagram(payload, 2));
+    pinger.stop();
+}
+
+#[test]
+fn a_roam_wakes_an_idle_media_read_and_drains_the_new_burst() {
+    for batched in [true, false] {
+        let next = Arc::new(NextSocket::default());
+        let old = media_socket();
+        let new = media_socket();
+        let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+        old.connect(host.local_addr().unwrap()).unwrap();
+        new.connect(host.local_addr().unwrap()).unwrap();
+        new.set_nonblocking(true).unwrap();
+        next.prepare(&old).unwrap();
+        let target = new.local_addr().unwrap();
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let reader = next.clone();
+        let thread = std::thread::spawn(move || {
+            let mut batch = if batched {
+                BatchReceiver::new(&old, 1400, true)
+            } else {
+                BatchReceiver::unbatched(&old, 1400)
+            };
+            ready.send(()).unwrap();
+            let timeout = Duration::from_secs(2);
+            assert_eq!(reader.receive(&mut batch, &old, timeout).unwrap(), 0);
+            let moved = reader.take().unwrap();
+            let woke = Instant::now();
+            let mut received = 0u16;
+            while received < 160 {
+                let count = reader.receive(&mut batch, &moved, timeout).unwrap();
+                assert_ne!(count, 0, "missing burst after {received}");
+                for i in 0..count {
+                    assert_eq!(batch.datagram(i)[..2], received.to_be_bytes());
+                    received += 1;
+                }
+            }
+            woke
+        });
+        waiting.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        let installed = Instant::now();
+        next.set(new);
+        let mut bytes = [0; 1280];
+        for i in 0..160u16 {
+            bytes[..2].copy_from_slice(&i.to_be_bytes());
+            host.send_to(&bytes, target).unwrap();
+        }
+        let delay = thread.join().unwrap().duration_since(installed);
+        assert!(delay < UDP_RECV_POLL_TIMEOUT, "handoff took {delay:?}");
+    }
+}
+
+#[test]
+fn a_pending_move_takes_priority_over_a_busy_old_media_socket() {
+    let next = NextSocket::default();
+    let old = media_socket();
+    next.prepare(&old).unwrap();
+    let mut batch = BatchReceiver::unbatched(&old, 1400);
+    send_numbered(&old, 2, 128, 128);
+    assert_eq!(
+        next.receive(&mut batch, &old, UDP_RECV_POLL_TIMEOUT)
+            .unwrap(),
+        1
+    );
+    next.set(media_socket());
+    let latest = media_socket();
+    let target = latest.local_addr().unwrap();
+    next.set(latest);
+    assert_eq!(
+        next.receive(&mut batch, &old, UDP_RECV_POLL_TIMEOUT)
+            .unwrap(),
+        0
+    );
+    assert_eq!(next.take().unwrap().local_addr().unwrap(), target);
 }
 
 #[test]
@@ -504,4 +617,44 @@ fn datagrams_of_one_batch_carry_their_own_kernel_arrival() {
         second >= first + 15_000,
         "20 ms apart on the wire: {first} and {second}"
     );
+}
+
+#[test]
+fn recv_buffer_binary_search_converges_near_cap_in_at_most_15_calls() {
+    for (asked, cap) in [
+        (120 << 20, 208 * 1024),
+        (64 << 20, 7 << 20),
+        (64 << 20, (64 << 20) - 1),
+        (64 << 20, 32_768),
+        (16 << 20, 16 << 20),
+        (16 << 20, 16 * 1024),
+        (0, 1024 * 1024),
+    ] {
+        let mut calls = 0usize;
+        let mut applied = 0usize;
+        let granted = set_recv_buffer_with(asked, |size| {
+            calls += 1;
+            if size <= cap {
+                applied = size;
+                true
+            } else {
+                false
+            }
+        });
+        assert!(
+            calls <= 15,
+            "asked={asked} cap={cap}: expected <= 15 syscalls, made {calls}"
+        );
+        if asked == 0 || cap < RCV_BUFFER_SIZE_MIN {
+            assert_eq!(granted, 0, "asked={asked} cap={cap}");
+            assert_eq!(applied, 0, "asked={asked} cap={cap}");
+        } else {
+            let target = asked.min(cap);
+            assert_eq!(granted, applied, "last accepted size matches returned size");
+            assert!(
+                granted <= target && target.saturating_sub(granted) <= RCV_BUFFER_SIZE_STEP,
+                "asked={asked} cap={cap}: granted={granted} target={target}"
+            );
+        }
+    }
 }

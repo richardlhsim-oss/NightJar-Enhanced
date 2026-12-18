@@ -84,7 +84,12 @@ final class SubmitHandoff<U> {
                 slots[smallest] = slots[--count];
                 slots[count] = null;
             }
-            return new byte[minLength];
+            // Round 64 KiB+ frames up to 64 KiB blocks so varying high-bitrate P-frames reuse
+            // pooled arrays instead of churning ART's Large Object Space.
+            int alloc = minLength >= 65536
+                    ? (minLength + 65535) & ~65535
+                    : minLength;
+            return new byte[Math.max(alloc, minLength)];
         }
 
         synchronized void release(byte[] buf) {

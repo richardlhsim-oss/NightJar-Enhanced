@@ -6,14 +6,19 @@
 use super::message::strtol;
 use super::RtspError;
 use crate::sdp::*;
-use rubylight_protocol::audio_ext;
-use rubylight_protocol::{fec_report, hdr, pen};
+use rubylight_protocol::{
+    audio_ext, fec_gf16, fec_report, hdr, pen, session_cipher, wifi_keepawake,
+};
 
 /// The PyroWave bitstream revision this client decodes; a future revision falls back to the
 /// ordinary codecs.
 pub const PYROWAVE_BITSTREAM: &str = "a=x-ss-pyrowave.bitstream:186f0393";
-/// The most control message ids kept.
-pub const MAX_CONTROL_MESSAGES: usize = 32;
+/// The most control message ids kept. A host at full offer lists 9 stock
+/// messages (`0x5530`-`0x5538`) plus 19 extensions today, with `0x5550`-`0x5557`
+/// reserved next, ahead of the newest ids (`0x554A` DVR, `0x554B` Quick
+/// Suspend, `0x554C` Party Audio): at 32 the newest were the first dropped, in
+/// document order, so keep 64 and let a host beyond that lose only its tail.
+pub const MAX_CONTROL_MESSAGES: usize = 64;
 
 /// What the DESCRIBE answer says about the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +40,8 @@ pub struct DescribeInfo {
     pub microphone: Option<u16>,
     /// The host takes client roaming probes (`a=x-rl-roaming`, version 1 or later).
     pub roaming: bool,
+    /// The host takes direct-UDP continuous input (`a=x-rl-direct-input`, version 1 or later).
+    pub direct_input: bool,
     /// The HDR formats this stream offers (`a=x-rl-video.hdrFormats`, `rubylight_protocol::hdr`
     /// bits) and the host's offer flags (`hdr::OFFER_FLAGS`); 0 for stock HDR only.
     pub hdr_formats: u8,
@@ -53,6 +60,19 @@ pub struct DescribeInfo {
     /// `a=x-rl-max-packet-size`: the largest video packet this stream's path carries, including
     /// a client's 32-byte encryption header. 0 when it offers no more than stock 1400.
     pub max_video_packet: u16,
+    /// Vibepollo / Rubylight capture-timing extension (`a=x-ss-video.captureTiming:1`): when
+    /// opted into via `x-ml-video.captureTiming:1`, the host appends an 8-byte LE capture-start
+    /// timestamp (us) to each video frame header and answers `0x5510` with `0x5511`.
+    pub capture_timing: bool,
+    /// `a=x-rl-video.fecGf16:1`: the stream accepts GF(2^16) Leopard-RS video FEC framing.
+    pub fec_gf16: bool,
+    /// `a=x-rl-video.wifiKeepAwake:1`: the stream accepts opt-in Wi-Fi radio keep-awake.
+    pub wifi_keepawake: bool,
+    /// `a=x-rl-audio.pcmFormats:<maxHz>,<maxBits>`: highest Hi-Res PCM format offered (and
+    /// loss-gated audio redundancy support).
+    pub hires_pcm: Option<audio_ext::PcmFormat>,
+    /// `a=x-rl-cipher:<mask>`: session cipher capabilities (`1` AES-GCM, `2` ChaCha20, `4` AEAD audio/mic).
+    pub cipher_mask: u8,
 }
 
 /// moonlight-common-c's parseSdpAttributeToUInt: the first occurrence of `name` anywhere,
@@ -142,6 +162,21 @@ fn offers_roaming(sdp: &str) -> bool {
     })
 }
 
+/// `a=x-rl-direct-input:<n>` names the highest direct-UDP input wire format the host speaks;
+/// this client speaks version 1.
+fn offers_direct_input(sdp: &str) -> bool {
+    use rubylight_protocol::direct_input::{SDP_ATTRIBUTE, VERSION};
+    let (name, _) = SDP_ATTRIBUTE
+        .rsplit_once(':')
+        .expect("the attribute has a value");
+    lines(sdp).any(|line| {
+        line.strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .and_then(|version| version.trim().parse::<u8>().ok())
+            .is_some_and(|version| version >= VERSION)
+    })
+}
+
 /// The microphone offer: a mono (or stereo) Opus rtpmap; the port of the last `m=audio`
 /// line before it.
 fn microphone_offer(sdp: &str) -> Option<u16> {
@@ -209,6 +244,7 @@ impl DescribeInfo {
             control_messages: parse_control_messages(sdp),
             microphone: microphone_offer(sdp),
             roaming: offers_roaming(sdp),
+            direct_input: offers_direct_input(sdp),
             hdr_formats: attribute_bits(sdp, hdr::DESCRIBE_ATTRIBUTE, hdr::ALL | hdr::OFFER_FLAGS),
             audio_codecs: attribute_bits(
                 sdp,
@@ -228,6 +264,17 @@ impl DescribeInfo {
             max_video_packet: attribute(sdp, rubylight_protocol::video_packet::DESCRIBE_ATTRIBUTE)
                 .map(rubylight_protocol::video_packet::parse_offer)
                 .unwrap_or(0),
+            capture_timing: attribute(
+                sdp,
+                rubylight_protocol::capture_latency::DESCRIBE_ATTRIBUTE,
+            ) == Some("1"),
+            fec_gf16: attribute(sdp, fec_gf16::DESCRIBE_ATTRIBUTE)
+                .is_some_and(|value| value == "1"),
+            wifi_keepawake: attribute(sdp, wifi_keepawake::DESCRIBE_ATTRIBUTE)
+                .is_some_and(wifi_keepawake::parse_describe),
+            hires_pcm: attribute(sdp, audio_ext::HIRES_PCM_DESCRIBE_ATTRIBUTE)
+                .and_then(audio_ext::PcmFormat::parse),
+            cipher_mask: attribute_bits(sdp, session_cipher::DESCRIBE_ATTRIBUTE, session_cipher::MASK_ALL),
         }
     }
 

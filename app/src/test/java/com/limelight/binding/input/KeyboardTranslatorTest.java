@@ -131,6 +131,12 @@ public class KeyboardTranslatorTest {
         assertFalse(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_BACK, false, false, true, true, keyboard));
         // The right-click Back some devices synthesize comes from the mouse.
         assertFalse(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_BACK, false, false, true, false, InputDevice.SOURCE_MOUSE));
+        assertFalse(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_BACK, false, false, true, false, InputDevice.SOURCE_MOUSE_RELATIVE));
+        // Composite keyboard+touchpad folios (e.g. Samsung Book Cover Keyboard) carry SOURCE_KEYBOARD alongside pointer bits (nightjar#291).
+        assertTrue(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_BACK, false, false, true, false,
+                InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_MOUSE));
+        assertTrue(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_BACK, false, false, true, false,
+                InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_TOUCHPAD | InputDevice.SOURCE_MOUSE));
         assertFalse(KeyboardTranslator.isKeyboardBack(KeyEvent.KEYCODE_ESCAPE, false, false, true, false, keyboard));
     }
 

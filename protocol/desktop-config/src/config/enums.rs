@@ -193,9 +193,15 @@ pub enum DecoderPreference {
 /// (switch to `Cpu`); every other codec works.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PyroWaveDecoder {
-    #[cfg_attr(target_os = "macos", default)]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+        default
+    )]
     Cpu,
-    #[cfg_attr(not(target_os = "macos"), default)]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "ios", target_os = "tvos")),
+        default
+    )]
     Gpu,
 }
 
@@ -414,7 +420,7 @@ pub enum Upscaling {
     /// The GPU vendor's video super resolution and, on NVIDIA, RTX Video HDR (`stream::enhance`);
     /// offered only where the probe finds them (Direct3D 11).
     Ai,
-    /// macOS 13+ MetalFX spatial scaler, offered after a device probe.
+    /// macOS 13+ and iOS 16+ MetalFX spatial scaler, offered after a device probe.
     MetalFx,
 }
 

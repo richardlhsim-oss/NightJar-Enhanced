@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Немає на цьому пристрої: %1$s. Мікрофон передається без цієї обробки.</string>
     <string name="mic_effect_not_on_device">Немає на цьому пристрої</string>
     <string name="mic_failed">Мікрофон перестав працювати, тому звук вимкнено. Увімкніть його, щоб спробувати знову.</string>
+    <string name="title_list_mic_input_device">Мікрофонний вхід</string>
+    <string name="summary_list_mic_input_device">Виберіть мікрофонний вхід Android для передачі. Автоматично зберігає стереозвук у класичних Bluetooth-навушниках завдяки вбудованому мікрофону.</string>
+    <string name="mic_input_auto">Автоматично</string>
+    <string name="mic_input_builtin">Вбудований мікрофон</string>
+    <string name="mic_input_wired">Дротова гарнітура</string>
+    <string name="mic_input_usb">USB-мікрофон</string>
+    <string name="mic_input_bluetooth">Bluetooth-гарнітура</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Дозволити мікрофон Bluetooth-гарнітури</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Захоплення звуку з класичних Bluetooth-гарнітур (HFP/SCO). Поки мікрофон активний, звук у класичних Bluetooth-навушниках перемикається зі стерео на моно; гарнітури LE Audio залишаються стерео.</string>
+    <string name="stream_mic_input_menu">Мікрофонний вхід</string>
+    <string name="mic_input_sheet_active">Активний вхід: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Не підключено</string>
+    <string name="mic_input_sheet_a2dp_protected">Класичні Bluetooth-навушники зберігають стерео (використовується вбудований мікрофон).</string>
+    <string name="mic_input_sheet_bt_sco_active">Активний мікрофон класичної Bluetooth-гарнітури (звук гри в моно-режимі HFP).</string>
+    <string name="mic_input_sheet_bt_blocked">Увімкніть нижче \"Дозволити мікрофон Bluetooth-гарнітури\", щоб записувати з класичної Bluetooth-гарнітури.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Дозволяє запис із класичних Bluetooth-гарнітур, перемикаючи їх звук зі стерео (A2DP) на моно (HFP), поки мікрофон увімкнений. LE Audio залишається стерео.</string>
 </resources>

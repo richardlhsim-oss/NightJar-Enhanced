@@ -117,7 +117,7 @@ pub(in crate::ui) fn value_text_for(key: &str, s: &Settings, display: &Display, 
         "capture_system_keys" | "system_keys_fullscreen_only" => tr(system_keys_name(SystemKeys::from_saved(s.capture_system_keys, s.system_keys_fullscreen_only))).to_owned(),
         "client_roaming" | "roaming_metered" => tr(roaming_name(Roaming::from_saved(s.client_roaming, s.roaming_metered))).to_owned(),
         "prefer_yuv444" => sharp_color_name(sharp_color(s)).to_owned(),
-        "vsync" | "fractional_vsync" => vsync_name(vsync_choice(s)).to_owned(),
+        "vrr" | "vrr_tear_free" => vrr_choice_name(vrr_choice(s)).to_owned(),
         "align_video_top" => video_position_name(s.align_video_top).to_owned(),
         "width" | "height" | "native_scale" if s.width == 0 || s.height == 0 => {
             let scale = crate::stream_types::normalize_native_scale(s.native_scale);
@@ -153,6 +153,7 @@ pub(in crate::ui) fn value_text_for(key: &str, s: &Settings, display: &Display, 
         "mouse_mode" => mouse_name(super::tv::effective_tv_mouse_mode(tv, s.mouse_mode)).to_owned(),
         "mouse_speed" => format!("{}%", s.mouse_speed),
         "mouse_emulation_sensitivity" => format!("{}%", s.mouse_emulation_sensitivity),
+        "emulated_controller" => emulated_controller_name(&s.emulated_controller).to_owned(),
         "deadzone" => format!("{}%", s.deadzone),
         "stick_outer_deadzone" => format!("{}%", s.stick_outer_deadzone),
         "trigger_deadzone" => format!("{}%", s.trigger_deadzone),
@@ -195,6 +196,19 @@ pub(in crate::ui) fn value_text_for(key: &str, s: &Settings, display: &Display, 
         "reduce_motion" => reduce_motion_name(s.reduce_motion).to_owned(),
         "theme" => tr(s.theme.label()).to_owned(),
         "home_card_size" => tr(s.home_card_size.label()).to_owned(),
+        "duo_rail_right" => if s.duo_rail_right { tr("Right") } else { tr("Left") }.to_owned(),
+        "mobile_bitrate_kbps" => mobile_bitrate_name(s.mobile_bitrate_kbps),
+        "stream_orientation" => tr(super::ios::orientation_name(s.stream_orientation)).to_owned(),
+        "touch_mode" => tr(super::ios::touch_mode_name(s.touch_mode)).to_owned(),
+        "three_finger_tap" => tr(super::ios::finger_tap_name(s.three_finger_tap)).to_owned(),
+        "four_finger_tap" => tr(super::ios::finger_tap_name(s.four_finger_tap)).to_owned(),
+        "osc_opacity" => format!("{}%", s.osc_opacity),
+        "osc_scale" => format!("{}%", s.osc_scale),
+        "osc_stick_mode" => tr(super::ios::osc_stick_mode_name(s.osc_stick_mode)).to_owned(),
+        "audio_haptics_scene" => tr(super::ios::audio_haptics_scene_name(s.audio_haptics_scene)).to_owned(),
+        "audio_haptics_target" => tr(super::ios::audio_haptics_target_name(s.audio_haptics_target)).to_owned(),
+        "audio_haptics_intensity" => format!("{}%", s.audio_haptics_intensity),
+        "ui_sounds" => if s.ui_sounds { tr("On") } else { tr("Off") }.to_owned(),
         // The rest are switches.
         _ => match s.bool_field(key) {
             Some(true) => tr("On").to_owned(),
@@ -215,7 +229,7 @@ pub(in crate::ui) const MAIN_KEYS: [(&str, &[&str]); SECTION_COUNT] = [
     ("audio", &["list_audio_config", "checkbox_host_audio", "checkbox_enable_mic", "checkbox_mic_button"]),
     ("streaming", &["checkbox_enable_perf_overlay", "performance_overlay_position", "performance_overlay_opacity", "network_tests"]),
     ("app", &["theme", "list_languages", "list_open_on_start", "help", "report_problem", "check_updates_now"]),
-    ("advanced", &["checkbox_phone_performance_hints", "gpu_driver"]),
+    ("advanced", &["checkbox_phone_performance_hints", "list_decoder_cpu_warmup", "gpu_driver"]),
     ("debug", &["list_fec_choice"]),
 ];
 
@@ -228,14 +242,14 @@ pub(in crate::ui) const ANDROID_KEYS: &[(&str, &str)] = &[
     // Video
     ("width", "list_resolution"), ("fps", "list_fps"), ("bitrate_kbps", "seekbar_bitrate_kbps"),
     ("lower_bitrate", "lower_bitrate"), ("mobile_bitrate", "list_mobile_bitrate_kbps"), ("codec", "video_format"),
-    ("hdr", "checkbox_enable_hdr"), ("hdr_format", "list_hdr_format"), ("prefer_yuv444", "sharp_color"), ("sdr_10bit", "checkbox_enable_sdr_10bit"),
+    ("hdr", "checkbox_enable_hdr"), ("hdr_format", "list_hdr_format"), ("hdr_calibration", "hdr_calibration"), ("color_lut", "color_lut"), ("prefer_yuv444", "sharp_color"), ("sdr_10bit", "checkbox_enable_sdr_10bit"),
     ("frame_warp", "checkbox_frame_warp"),
     ("rtx_hdr", "list_rtx_hdr"), ("rtx_video", "list_rtx_video"),
     ("adaptive_quality", "adaptive_quality_mode"), ("quality_min_short_edge", "adaptive_quality_min_resolution"),
     ("quality_min_fps", "adaptive_quality_min_fps"),
     // Display & image
     ("video_scaling", "video_scaling"), ("vrr", "checkbox_vrr"),
-    ("frame_pacing", "frame_pacing"), ("fractional_vsync", "checkbox_fractional_vsync"), ("upscaling", "upscaling_mode"),
+    ("frame_pacing", "frame_pacing"), ("fractional_vsync", "checkbox_fractional_vsync"), ("phase_lock", "checkbox_phase_lock"), ("upscaling", "upscaling_mode"),
     ("upscale_sharpness", "upscaling_sharpness"),
     ("align_video_top", "video_alignment"),
     ("virtual_display_scale", "seekbar_virtual_display_scale"), ("virtual_display_dpi", "list_virtual_display_dpi"),
@@ -244,7 +258,7 @@ pub(in crate::ui) const ANDROID_KEYS: &[(&str, &str)] = &[
     ("mouse_mode", "checkbox_absolute_mouse_mode"),
     ("keyboard_follows_text_fields", "checkbox_keyboard_follows_text_fields"), ("clipboard_sync", "checkbox_clipboard_sync"),
     // Controller
-    ("controllers", "controllers"), ("controller_buttons", "controller_button_mapping"),
+    ("controllers", "controllers"), ("emulated_controller", "list_emulated_controller"), ("controller_buttons", "controller_button_mapping"),
     ("controller_test", "controller_test"), ("swap_face_buttons", "checkbox_flip_face_buttons"),
     ("gamepad_quit_combo", "list_gamepad_quit_combo"), ("gamepad_menu_combo", "list_gamepad_menu_combo"), ("deadzone", "seekbar_deadzone"),
     ("stick_outer_deadzone", "seekbar_stick_outer_deadzone"), ("trigger_deadzone", "seekbar_trigger_deadzone"),
@@ -262,19 +276,20 @@ pub(in crate::ui) const ANDROID_KEYS: &[(&str, &str)] = &[
     ("audio", "list_audio_config"), ("play_audio_on_host", "checkbox_host_audio"), ("microphone", "checkbox_enable_mic"),
     ("mic_echo_cancel", "list_mic_echo_cancel"), ("mic_noise_suppression", "checkbox_mic_noise_suppression"),
     ("mic_auto_gain", "checkbox_mic_auto_gain"), ("mic_gain", "seekbar_mic_gain"), ("mute_audio", "checkbox_mute_audio"),
+    ("mute_on_focus_loss", "checkbox_mute_on_focus_loss"),
     ("audio_passthrough", "checkbox_audio_passthrough"),
     // Streaming
     ("overlay", "checkbox_enable_perf_overlay"), ("overlay_position", "performance_overlay_position"),
     ("overlay_opacity", "performance_overlay_opacity"),
     ("auto_reconnect", "checkbox_auto_reconnect"), ("connection_test", "network_tests"), ("client_roaming", "checkbox_client_roaming"),
     ("network_grace_ms", "list_network_grace"),
-    ("jumbo_frames", "jumbo_frames"), ("internet_play", "checkbox_internet_play"),
+    ("jumbo_frames", "jumbo_frames"), ("wifi_keepawake", "checkbox_wifi_keepawake"), ("internet_play", "checkbox_internet_play"), ("wake_on_lan", "checkbox_wake_on_lan"),
     ("hide_connection_warnings", "checkbox_disable_warnings"), ("compact_overlay_device_info", "checkbox_compact_overlay_device_info"), ("dual_screen", "checkbox_dual_screen"),
     ("second_screen_width", "list_resolution_screen2"), ("input_only_any_host", "checkbox_input_only_any_host"),
     // App
     ("theme", "theme"), ("language", "list_languages"), ("open_on_start", "list_open_on_start"),
-    ("quick_resume", "checkbox_quick_resume"), ("pin_lock", "pin_lock"), ("help", "help"), ("report_problem", "report_problem"), ("check_updates_now", "check_updates_now"),
-    ("check_updates", "checkbox_check_updates"), ("home_card_size", "checkbox_small_icon_mode"),
+    ("quick_resume", "checkbox_quick_resume"), ("ui_sounds", "checkbox_ui_sounds"), ("pin_lock", "pin_lock"), ("help", "help"), ("report_problem", "report_problem"), ("check_updates_now", "check_updates_now"),
+    ("check_updates", "checkbox_check_updates"), ("home_card_size", "checkbox_small_icon_mode"), ("home_artwork", "checkbox_home_artwork"),
     ("show_debug_settings", "checkbox_show_debug_settings"), ("about_app", "about_app"),
     ("reset_all", "reset_all"),
     ("ui_zoom", "list_ui_scale"), ("high_contrast", "checkbox_high_contrast"), ("reduce_motion", "list_reduce_motion"),
@@ -293,7 +308,7 @@ pub(in crate::ui) const DESKTOP_MAIN: [&str; 4] = ["window_mode", "restart_night
 
 /// The action rows: they open a page or run a test and store nothing, so no setting key names them.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(in crate::ui) const ACTION_ROWS: [&str; 24] = ["mobile_bitrate", "restart_nightjar", "controller_buttons", "controller_test", "keyboard_shortcuts", "stream_hotkeys",
+pub(in crate::ui) const ACTION_ROWS: [&str; 26] = ["mobile_bitrate", "hdr_calibration", "color_lut", "restart_nightjar", "controller_buttons", "controller_test", "keyboard_shortcuts", "stream_hotkeys",
     "connection_test", "pin_lock", "help", "report_problem", "check_updates_now", "sign_in", "about_app", "logs", "reset_all", "pyrowave_pace",
     "latency_benchmark", "export_latency_csv", "steamgriddb_key", "igdb_client_id", "igdb_client_secret",
     "simple_console", "simple_screen", "simple_back"];
@@ -325,6 +340,8 @@ pub(in crate::ui) struct Rows<'a> {
     pub(super) found: [usize; SECTION_COUNT],
     /// On a TV, whose rows for the desktop alone are left out (`super::tv`).
     pub(super) tv: bool,
+    /// On iOS / iPadOS, hiding desktop-only rows and showing mobile rows (`super::ios`).
+    pub(super) ios: bool,
     /// Whether the rows that follow are drawn: a setting they depend on or this device can rule
     /// them out (`when`).
     pub(super) shown: bool,
@@ -474,7 +491,11 @@ impl Rows<'_> {
     /// Whether row `id` can possibly be shown or counted in this pass. Closed sections while
     /// browsing and gated-out rows skip value formatting and `ctx.data` checks.
     pub(super) fn accepts(&self, id: &'static str) -> bool {
-        self.shown && !(self.tv && super::tv::hides(id)) && (self.searching() || self.section == self.open)
+        self.shown
+            && !(self.tv && super::tv::hides(id))
+            && !(self.ios && super::ios::hides(id))
+            && (self.ios || !super::ios::is_ios_only(id))
+            && (self.searching() || self.section == self.open)
     }
 
     /// Whether the row `id` is drawn; draws the fold and the headings waiting for it. An `idle`
@@ -484,7 +505,9 @@ impl Rows<'_> {
             return false;
         }
         let at = section_index(self.section);
-        let folded = !main_row(id);
+        // An Apple TV lists every row: a fold is one more stop for the remote (as its section list
+        // has none).
+        let folded = !main_row(id) && !cfg!(target_os = "tvos");
         // A section without main rows here (Advanced on most computers) lists its rows straight away.
         let behind = folded && self.mains > 0;
         if folded { self.folded += 1 } else { self.mains += 1 }
@@ -568,14 +591,14 @@ impl Rows<'_> {
 /// A section's heading among search results.
 pub(super) fn search_heading(ui: &mut Ui, title: &str) {
     ui.add_space(space::L);
-    ui.label(RichText::new(tr(title)).font(semibold(text::SECTION)).color(ON_SURFACE));
+    ui.label(RichText::new(tr(title)).font(bold(text::SECTION)).color(ON_SURFACE));
     ui.add_space(space::XS);
 }
 
 /// A group's heading inside a section, `above` apart from what comes before it.
 pub(super) fn group_heading(ui: &mut Ui, title: &str, above: f32) {
     ui.add_space(above);
-    ui.label(RichText::new(tr(title)).font(semibold(text::SECTION)).color(ON_SURFACE));
+    ui.label(RichText::new(tr(title)).font(bold(text::SECTION)).color(ON_SURFACE));
     ui.add_space(space::XS);
 }
 
@@ -589,23 +612,38 @@ pub(super) fn stream_menu_button_name(choice: Option<&str>) -> String {
 
 /// A button's saved choice as the list shows it: close_game, saved before Quit game was one
 /// choice, is Quit game, so the list highlights it.
+#[cfg(test)]
 pub(super) fn stream_menu_button_choice(s: &Settings, key: Hotkey) -> Option<String> {
     s.stream_menu_buttons.get(&key).map(|saved| nightjar_policy::stream_menu::saved_choice(saved).to_owned())
 }
 
 /// The list of what a controller button can run in the stream menu: its own tile, nothing, or any of ours.
 pub(super) fn stream_menu_button(ui: &mut Ui, s: &mut Settings, key: Hotkey) -> Response {
-    let mut choice = stream_menu_button_choice(s, key);
-    let response = egui::ComboBox::from_id_salt(("stream-menu-button", key.cap())).selected_text(stream_menu_button_name(choice.as_deref())).show_ui(ui, |ui| {
-        ui.selectable_value(&mut choice, None, tr("Default"));
-        ui.selectable_value(&mut choice, Some(NO_TILE.to_owned()), tr("Off"));
-        for (tile, label) in crate::stream_menu::ASSIGNABLE {
-            ui.selectable_value(&mut choice, Some(tile.to_owned()), tr(label));
+    use std::borrow::Cow;
+    let before = s
+        .stream_menu_buttons
+        .get(&key)
+        .map(|saved| Cow::Borrowed(nightjar_policy::stream_menu::saved_choice(saved)));
+    let mut choice = before.clone();
+    let response = Combo::from_id_salt(("stream-menu-button", key.cap()))
+        .selected_text(stream_menu_button_name(choice.as_deref()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut choice, None, tr("Default"));
+            ui.selectable_value(&mut choice, Some(Cow::Borrowed(NO_TILE)), tr("Off"));
+            for (tile, label) in crate::stream_menu::ASSIGNABLE {
+                ui.selectable_value(&mut choice, Some(Cow::Borrowed(tile)), tr(label));
+            }
+        })
+        .response;
+    if choice != before {
+        match choice {
+            Some(id) => {
+                s.stream_menu_buttons.insert(key, id.into_owned());
+            }
+            None => {
+                s.stream_menu_buttons.remove(&key);
+            }
         }
-    }).response;
-    match choice {
-        Some(id) => { s.stream_menu_buttons.insert(key, id); }
-        None => { s.stream_menu_buttons.remove(&key); }
     }
     response
 }
@@ -677,39 +715,5 @@ pub(in crate::ui) fn vibration_name(choice: Vibration) -> &'static str {
     match choice {
         Vibration::Off => tr("Off"),
         Vibration::Feel(feel) => tr(crate::config::rumble_feel_label(feel)),
-    }
-}
-
-/// V-Sync's choices: Off, On, or On with every frame held the same number of refreshes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::ui) enum VsyncChoice {
-    Off,
-    On,
-    EvenCadence,
-}
-
-pub(in crate::ui) const VSYNC_CHOICES: [VsyncChoice; 3] = [VsyncChoice::Off, VsyncChoice::On, VsyncChoice::EvenCadence];
-
-/// A pacing that waits for the refresh keeps V-Sync on whatever the switch holds.
-pub(in crate::ui) fn vsync_choice(s: &Settings) -> VsyncChoice {
-    if !s.vsync && !s.frame_pacing.forces_vsync() { VsyncChoice::Off }
-    else if s.fractional_vsync { VsyncChoice::EvenCadence }
-    else { VsyncChoice::On }
-}
-
-/// Off keeps the even-cadence field, so it is not lost to a look at Off; On and the cadence set both.
-pub(in crate::ui) fn set_vsync_choice(s: &mut Settings, choice: VsyncChoice) {
-    match choice {
-        VsyncChoice::Off => s.vsync = false,
-        VsyncChoice::On => { s.vsync = true; s.fractional_vsync = false; }
-        VsyncChoice::EvenCadence => { s.vsync = true; s.fractional_vsync = true; }
-    }
-}
-
-pub(in crate::ui) fn vsync_name(choice: VsyncChoice) -> &'static str {
-    match choice {
-        VsyncChoice::Off => tr("Off"),
-        VsyncChoice::On => tr("On"),
-        VsyncChoice::EvenCadence => tr("On, even cadence"),
     }
 }

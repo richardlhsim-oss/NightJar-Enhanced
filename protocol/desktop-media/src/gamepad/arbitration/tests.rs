@@ -148,11 +148,20 @@ fn poll_sc26_never_locks_or_wakes_input_queue_when_empty_or_idle() {
 }
 
 #[test]
-fn sc26_direct_hid_is_skipped_under_gamescope_unless_overridden() {
-    assert!(super::super::sc26_direct_hid_allowed_for(false, None));
-    assert!(!super::super::sc26_direct_hid_allowed_for(true, None));
-    assert!(super::super::sc26_direct_hid_allowed_for(true, Some("1")));
-    assert!(!super::super::sc26_direct_hid_allowed_for(false, Some("0")));
+fn sc26_direct_hid_is_skipped_under_gamescope_or_steam_unless_overridden() {
+    assert!(super::super::sc26_direct_hid_allowed_for(false, false, None));
+    assert!(!super::super::sc26_direct_hid_allowed_for(true, false, None));
+    assert!(!super::super::sc26_direct_hid_allowed_for(false, true, None));
+    assert!(!super::super::sc26_direct_hid_allowed_for(true, true, None));
+    assert!(super::super::sc26_direct_hid_allowed_for(true, false, Some("1")));
+    assert!(super::super::sc26_direct_hid_allowed_for(false, true, Some("1")));
+    assert!(!super::super::sc26_direct_hid_allowed_for(false, false, Some("0")));
+
+    assert!(!super::super::launched_in_steam_for(None, None, None));
+    assert!(!super::super::launched_in_steam_for(Some(""), Some("0"), Some("0")));
+    assert!(super::super::launched_in_steam_for(Some("480"), None, None));
+    assert!(super::super::launched_in_steam_for(None, Some("1234567890"), None));
+    assert!(super::super::launched_in_steam_for(None, None, Some("1")));
 }
 
 #[test]
@@ -785,15 +794,349 @@ fn arbitrate_syncs_sc26_worker_even_after_sc26_disabled_toggle() {
     assert!(pads.sc26.is_empty());
     assert!(pads.sc26.has_worker());
 
-    let _claim = registry.claim(
+    let claim = registry.claim(
         registry.owner(),
         Forwarded::new(VALVE_VENDOR_ID, SC26_USB_PRODUCT_ID, "1-10"),
     );
     let _ = pads.arbitrate(None, false);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pads.arbitration_due() {
+        assert!(Instant::now() < deadline, "SC26 worker did not ack CloseAll/UpdateArbitration in time");
+        let _ = pads.arbitrate(None, false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(claim.wait_applied(Duration::from_millis(20)));
     assert_eq!(
         st.lock().unwrap().closes,
         1,
         "Gamepads::arbitrate must wait for SC26 worker CloseAll/UpdateArbitration ack even when sc26_disabled"
     );
     pads.close_all();
+}
+
+#[test]
+fn slow_sc26_worker_does_not_stall_main_thread_or_mark_applied_before_handle_closes() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+    use nightjar_policy::sc26_hid::{
+        HID_VENDOR_USAGE_PAGE, SC26_USB_PRODUCT_ID, VALVE_VENDOR_ID,
+    };
+
+    #[derive(Default)]
+    struct SlowState {
+        opens: usize,
+        closes: usize,
+        allow_close: bool,
+    }
+    struct SlowDev(Arc<Mutex<SlowState>>);
+    impl HidDevice for SlowDev {
+        fn read_timeout(&mut self, _buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            // Simulate a slow lizard-mode restore on close/drop while `allow_close` is false.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !self.0.lock().unwrap().allow_close && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    impl Drop for SlowDev {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().closes += 1;
+        }
+    }
+    struct SlowBackend(Arc<Mutex<SlowState>>);
+    impl HidBackend for SlowBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            vec![HidDeviceInfo {
+                path: "/dev/hidraw98".into(),
+                vid: VALVE_VENDOR_ID,
+                pid: SC26_USB_PRODUCT_ID,
+                usage_page: HID_VENDOR_USAGE_PAGE,
+                interface_number: 2,
+                busid: Some("1-11".into()),
+            }]
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            self.0.lock().unwrap().opens += 1;
+            Ok(Box::new(SlowDev(Arc::clone(&self.0))))
+        }
+    }
+
+    let st = Arc::new(Mutex::new(SlowState {
+        allow_close: true,
+        ..Default::default()
+    }));
+    let registry = Registry::new();
+    let mut pads = Gamepads {
+        arbitration: registry.clone(),
+        sc26: Sc26Manager::with_worker_backend(Arc::new(SlowBackend(Arc::clone(&st)))),
+        ..Default::default()
+    };
+
+    let _ = pads.poll_sc26(None, false);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while st.lock().unwrap().opens < 1 {
+        assert!(Instant::now() < deadline, "SC26 worker did not open device");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Hold the worker inside `restore_lizard_mode` (simulating a >250ms HID I/O stall).
+    st.lock().unwrap().allow_close = false;
+    let claim = registry.claim(
+        registry.owner(),
+        Forwarded::new(VALVE_VENDOR_ID, SC26_USB_PRODUCT_ID, "1-11"),
+    );
+
+    let started = Instant::now();
+    assert!(pads.arbitration_due());
+    let _ = pads.arbitrate(None, false);
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "arbitrate must not block main thread waiting on slow SC26 worker ({:?})",
+        started.elapsed()
+    );
+    assert!(
+        pads.arbitration_due(),
+        "arbitration_due must stay true until worker ACKs closing matching HID handles"
+    );
+    assert!(
+        !claim.wait_applied(Duration::from_millis(30)),
+        "Registry::applied must NOT advance while worker still holds the SC26 HID handle open"
+    );
+    assert_eq!(st.lock().unwrap().closes, 0);
+
+    // Unblock worker close; polling arbitration_due -> arbitrate must then confirm and apply.
+    st.lock().unwrap().allow_close = true;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while pads.arbitration_due() {
+        assert!(Instant::now() < deadline, "arbitration did not settle after worker unblocked");
+        let _ = pads.arbitrate(None, false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(st.lock().unwrap().closes, 1);
+    assert!(
+        claim.wait_applied(Duration::from_millis(20)),
+        "Registry::applied must advance once worker closed the HID handle and ACKed"
+    );
+    pads.close_all();
+}
+
+#[test]
+fn sc26_suppresses_steam_virtual_gamepad_and_reports_connected_names() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::config::Settings;
+    use crate::steam_controller_2026::{HidBackend, HidDevice, HidDeviceInfo, Sc26Manager};
+    use nightjar_policy::sc26_hid::{
+        HID_VENDOR_USAGE_PAGE, SC26_BLE_PRODUCT_ID, SC26_PUCK_PRODUCT_ID, VALVE_VENDOR_ID,
+    };
+
+    const STEAM_VIRTUAL_PAD: (u16, u16) = (0x28DE, 0x11FF);
+
+    struct MockDev;
+    impl HidDevice for MockDev {
+        fn read_timeout(&mut self, _buf: &mut [u8], _timeout_ms: i32) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn write_output(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn send_feature_report(&mut self, report: &[u8]) -> Result<usize, String> {
+            Ok(report.len())
+        }
+        fn get_feature_report(&mut self, _buf: &mut [u8]) -> Result<usize, String> {
+            Ok(0)
+        }
+    }
+    struct MockBackend(Arc<Mutex<Vec<HidDeviceInfo>>>);
+    impl HidBackend for MockBackend {
+        fn enumerate_sc26(&self) -> Vec<HidDeviceInfo> {
+            self.0.lock().unwrap().clone()
+        }
+        fn open(&self, _path: &str) -> Result<Box<dyn HidDevice>, String> {
+            Ok(Box::new(MockDev))
+        }
+    }
+
+    let _sdl = crate::sdl::TEST_LOCK.lock().unwrap();
+    // SAFETY: SDL calls on this test's thread; virtual joysticks are detached before teardown.
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD), "{}", crate::sdl::error());
+        let devices = Arc::new(Mutex::new(Vec::<HidDeviceInfo>::new()));
+        let steam_vpad = virtual_pad(STEAM_VIRTUAL_PAD);
+        let xbox = virtual_pad(XBOX);
+
+        // 1. With an idle wireless puck (no linked controller), 28de:11ff is NOT suppressed and
+        //    connected_names/count do not list the idle puck.
+        devices.lock().unwrap().push(HidDeviceInfo {
+            path: "puck://idle".into(),
+            vid: VALVE_VENDOR_ID,
+            pid: SC26_PUCK_PRODUCT_ID,
+            usage_page: HID_VENDOR_USAGE_PAGE,
+            interface_number: 2,
+            busid: None,
+        });
+        let mut pads = Gamepads {
+            sc26: Sc26Manager::with_backend(Arc::new(MockBackend(Arc::clone(&devices)))),
+            ..Default::default()
+        };
+        pads.prepare_sc26_announce();
+        assert_eq!(pads.connected_count(), 0);
+        assert!(pads.connected_names().is_empty());
+        pads.added(steam_vpad).unwrap();
+        assert_eq!(pads.pads.len(), 1, "idle puck must not suppress 28de:11ff");
+        assert_eq!(pads.connected_count(), 1);
+        pads.close_all();
+
+        // 2. With a linked SC26 BLE controller, connected_names includes it, 28de:11ff is
+        //    suppressed in added(), and non-virtual pads (Xbox) still open alongside it.
+        *devices.lock().unwrap() = vec![HidDeviceInfo {
+            path: "ble://sc26".into(),
+            vid: VALVE_VENDOR_ID,
+            pid: SC26_BLE_PRODUCT_ID,
+            usage_page: HID_VENDOR_USAGE_PAGE,
+            interface_number: -1,
+            busid: None,
+        }];
+        let mut pads = Gamepads {
+            sc26: Sc26Manager::with_backend(Arc::new(MockBackend(Arc::clone(&devices)))),
+            ..Default::default()
+        };
+        pads.prepare_sc26_announce();
+        assert!(pads.has_sc26());
+        assert_eq!(pads.connected_count(), 1);
+        assert_eq!(pads.connected_names(), vec!["Steam Controller (Bluetooth)"]);
+        assert_eq!(pads.launch_mask(&Settings::default()), 0x1);
+
+        pads.added(steam_vpad).unwrap();
+        assert!(
+            pads.pads.is_empty(),
+            "Steam Virtual Gamepad (28de:11ff) must be suppressed while SC26 HID is active"
+        );
+        assert_eq!(pads.connected_count(), 1);
+        assert_eq!(pads.launch_mask(&Settings::default()), 0x1);
+
+        pads.added(xbox).unwrap();
+        assert_eq!(pads.pads.len(), 1);
+        assert_eq!(pads.connected_count(), 2);
+        let names = pads.connected_names();
+        assert!(names.contains(&"Steam Controller (Bluetooth)"));
+        assert!(names.contains(&"Nightjar arbitration pad"));
+        pads.close_all();
+
+        // 3. If 28de:11ff arrived BEFORE SC26 opened, prepare_sc26_announce evicts the duplicate
+        //    Steam Virtual Gamepad and keeps only the physical SC26 at slot 0.
+        devices.lock().unwrap().clear();
+        let mut pads = Gamepads {
+            sc26: Sc26Manager::with_backend(Arc::new(MockBackend(Arc::clone(&devices)))),
+            ..Default::default()
+        };
+        pads.added(steam_vpad).unwrap();
+        assert_eq!(pads.pads.len(), 1);
+        devices.lock().unwrap().push(HidDeviceInfo {
+            path: "ble://sc26".into(),
+            vid: VALVE_VENDOR_ID,
+            pid: SC26_BLE_PRODUCT_ID,
+            usage_page: HID_VENDOR_USAGE_PAGE,
+            interface_number: -1,
+            busid: None,
+        });
+        pads.prepare_sc26_announce();
+        assert!(
+            pads.pads.is_empty(),
+            "existing 28de:11ff must be evicted once physical SC26 links"
+        );
+        assert_eq!(pads.connected_count(), 1);
+        assert_eq!(pads.connected_names(), vec!["Steam Controller (Bluetooth)"]);
+        assert_eq!(pads.active_mask(), 0x1);
+
+        pads.close_all();
+        SDL_DetachVirtualJoystick(steam_vpad);
+        SDL_DetachVirtualJoystick(xbox);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
+#[test]
+fn motion_restore_respects_forced_xbox_ctype_override() {
+    use crate::gamepad_types::{CTYPE_PS, CTYPE_UNKNOWN, CTYPE_XBOX};
+
+    let _sdl = crate::sdl::TEST_LOCK.lock().unwrap();
+    // SAFETY: SDL calls serialized under `TEST_LOCK` on the test thread.
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD), "{}", crate::sdl::error());
+        let mut pads = Gamepads::default();
+        let dualsense = virtual_pad(DUALSENSE);
+        pads.added(dualsense).unwrap();
+        let pad = &pads.pads[0];
+
+        assert!(pad.exposes_motion_for(CTYPE_UNKNOWN));
+        assert!(pad.exposes_motion_for(CTYPE_PS));
+        assert!(!pad.exposes_motion_for(CTYPE_XBOX));
+
+        pads.close_all();
+        SDL_DetachVirtualJoystick(dualsense);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
+}
+
+#[test]
+fn sdl_steam_hidapi_disabled_when_sc26_or_steam_input_owns_controller() {
+    use super::super::should_disable_sdl_steam_hidapi_for;
+
+    assert!(should_disable_sdl_steam_hidapi_for(true, false, false, None, None));
+    assert!(should_disable_sdl_steam_hidapi_for(false, true, false, None, None));
+    assert!(should_disable_sdl_steam_hidapi_for(false, false, true, None, None));
+    assert!(!should_disable_sdl_steam_hidapi_for(false, false, false, None, None));
+    assert!(!should_disable_sdl_steam_hidapi_for(true, true, true, Some("1"), None));
+    assert!(should_disable_sdl_steam_hidapi_for(true, false, false, Some(""), None));
+    assert!(!should_disable_sdl_steam_hidapi_for(
+        false,
+        true,
+        true,
+        None,
+        Some("0"),
+    ));
+}
+
+#[test]
+fn steam_virtual_gamepad_guid_matches_even_when_usb_id_rewritten() {
+    use super::super::is_steam_virtual_gamepad_guid_info;
+
+    assert!(is_steam_virtual_gamepad_guid_info(0x28de, 0x11ff, 1, false));
+    assert!(is_steam_virtual_gamepad_guid_info(0x28de, 0x11ff, 0, true));
+    assert!(is_steam_virtual_gamepad_guid_info(0x045e, 0x028e, 0, true));
+    assert!(!is_steam_virtual_gamepad_guid_info(0x045e, 0x028e, 0, false));
+    assert!(!is_steam_virtual_gamepad_guid_info(0x28de, 0x1302, 0, false));
+    assert!(!is_steam_virtual_gamepad_guid_info(0x28de, 0x1205, 0, false));
+
+    let _sdl = crate::sdl::TEST_LOCK.lock().unwrap();
+    // SAFETY: SDL calls serialized under `TEST_LOCK` on the test thread.
+    unsafe {
+        assert!(SDL_Init(SDL_INIT_GAMEPAD), "{}", crate::sdl::error());
+        let pad_id = virtual_pad(XBOX);
+        let mut pads = Gamepads::default();
+        pads.added(pad_id).unwrap();
+        assert_eq!(pads.pads.len(), 1);
+        // Simulate virtualgamepadinfo.txt replacing usb_id with physical SC26/Deck VID/PID while
+        // the underlying pad was flagged via GUID as Steam Virtual Gamepad.
+        pads.pads[0].usb_id = (0x28de, 0x1302);
+        assert!(!pads.pads[0].is_steam_virtual());
+        pads.pads[0].steam_virtual = true;
+        assert!(pads.pads[0].is_steam_virtual());
+        pads.close_all();
+        SDL_DetachVirtualJoystick(pad_id);
+        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    }
 }

@@ -577,7 +577,7 @@ def generate_settings_md_body(cat, root=ROOT):
     source = (java / "preferences/StreamPreset.java").read_text(encoding="utf-8")
     presets = re.findall(r"^    ([A-Z_]+)[,;]$", source, re.M)
     names = array("@array/stream_preset_names")
-    if presets != ["NATIVE", "SMOOTH_TV", "WIFI_AWAY", "BATTERY_SAVER"] or len(names) != len(presets):
+    if presets != ["NATIVE", "ENTHUSIAST", "SMOOTH_TV", "WIFI_AWAY", "BATTERY_SAVER"] or len(names) != len(presets):
         raise ValueError("Review the changed presets")
     block = source.split("LATENCY_SWITCHES = {", 1)[1].split("};", 1)[0]
     switches = re.findall(r'^\s+(?:"([a-z_]+)"|PreferenceConfiguration\.([A-Z_]+)),$', block, re.M)
@@ -592,16 +592,16 @@ def generate_settings_md_body(cat, root=ROOT):
         "Every preset keeps the selected codec, HDR and Sharper colored text choices. Named profiles and saved PC and game values take priority. The selected chip says Custom when values do not match a preset.",
         "",
         "| Setting | " + " | ".join(names) + " |",
-        "| --- | --- | --- | --- | --- |",
-        "| Resolution | This screen's resolution | This screen's resolution | Two thirds of this screen's resolution (fixed, 1080p gives 720p) | This screen's resolution |",
-        f"| Frame rate | Screen maximum (rounded, {bounds[1]}–{bounds[2]} FPS) | Screen maximum | 60 FPS, or the screen maximum below that | 30 FPS |",
-        "| Bitrate | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec |",
-        "| Variable refresh rate | Off | Off | Off | Off |",
-        "| Upscaling | Off | Off | Off | Off |",
-        "| Frame pacing | Lowest latency | Smoothest video | Balanced | Balanced with FPS limit |",
-        f"| {resolve('@string/title_lower_refresh')} | Off | Off | Off | On, or On, matched to the game, where that was chosen |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| Resolution | This screen's resolution | This screen's resolution | This screen's resolution | Two thirds of this screen's resolution (fixed, 1080p gives 720p) | This screen's resolution |",
+        f"| Frame rate | Screen maximum (rounded, {bounds[1]}–{bounds[2]} FPS) | Screen maximum | Screen maximum | 60 FPS, or the screen maximum below that | 30 FPS |",
+        "| Bitrate | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec | Default for that resolution, frame rate and codec |",
+        "| Variable refresh rate | Off | On (where offered on Android; desktop keeps default VRR, disables V-Sync, and tightens decode queue to 2 frames) | Off | Off | Off |",
+        "| Upscaling | Off | Off | Off | Off | Off |",
+        "| Frame pacing | Lowest latency | Lowest latency | Smoothest video | Balanced | Balanced with FPS limit |",
+        f"| {resolve('@string/title_lower_refresh')} | Off | Off | Off | Off | On, or On, matched to the game, where that was chosen |",
         "",
-        "Native also turns this back on; the other presets leave it as it is: " + ", ".join(switch_titles) + ".",
+        "Native and Enthusiast also turn this back on; the other presets leave it as it is: " + ", ".join(switch_titles) + ".",
         "",
         "## Profiles",
         "",

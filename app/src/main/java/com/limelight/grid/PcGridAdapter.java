@@ -25,6 +25,7 @@ import com.limelight.R;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.PairingManager;
+import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.nvstream.wol.WakeTargets;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.AppTheme;
@@ -40,6 +41,10 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 
+/**
+ * Grid adapter presenting paired and discovered PCs grouped by live status, with phone/card
+ * layouts, running-game labels, and primary actions.
+ */
 public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
     /** What a PC row says, in the order rows are listed. */
     public enum RowState {
@@ -191,7 +196,8 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
                 return R.string.pcview_menu_pair_pc;
             case WAKING:
             case OFFLINE:
-                return WakeTargets.hasMac(context, computer.details) ? R.string.pcview_menu_send_wol : R.string.pc_accessibility_actions;
+                return WakeOnLanSender.isEnabled(context) && WakeTargets.hasMac(context, computer.details)
+                        ? R.string.pcview_menu_send_wol : R.string.pc_accessibility_actions;
             default:
                 return R.string.pc_accessibility_actions;
         }
@@ -254,7 +260,8 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
             case NOT_PAIRED:
                 return R.string.pcview_menu_pair_pc;
             case OFFLINE:
-                return WakeTargets.hasMac(context, computer.details) ? R.string.pc_action_wake : 0;
+                return WakeOnLanSender.isEnabled(context) && WakeTargets.hasMac(context, computer.details)
+                        ? R.string.pc_action_wake : 0;
             default:
                 return 0;
         }

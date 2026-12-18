@@ -7,9 +7,11 @@
 //! `android_present_clock.c`), which built on moonlight-common-c (GPL-3.0, Cameron Gutman and
 //! contributors); the golden tests in `client/tests` keep what it recorded.
 
+pub mod audio_haptics;
 mod bridge;
 pub mod capabilities;
 pub mod collections;
+pub mod color_lut;
 pub mod connect;
 pub mod console;
 pub mod display_profile;
@@ -20,6 +22,7 @@ pub mod extras;
 pub mod files;
 mod frame_warp;
 pub mod game_info;
+pub mod hdr_calibration;
 pub mod hosts;
 pub mod hosts_meta;
 pub mod http;
@@ -143,6 +146,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_startConnecti
     frame_warp_requested: jboolean,
     receive_coalescing: jboolean,
     decode_queue_bound: jint,
+    wifi_keep_awake_requested: jboolean,
 ) -> jint {
     let Some(bridge) = bridge::get() else {
         platform::error("RustBridge.startConnection before init");
@@ -190,6 +194,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_startConnecti
     stream.pyrowave_link_mbps = pyrowave_link_mbps.max(0);
     stream.pyrowave_pace_mbps = pyrowave_pace_mbps.max(0);
     stream.client_wireless = client_wireless == JNI_TRUE;
+    stream.wifi_keepawake = wifi_keep_awake_requested == JNI_TRUE;
     stream.audio_passthrough = extras::audio_passthrough(audio_passthrough);
     stream.hdr_format = hdr_format as u8 & rubylight_protocol::hdr::ALL;
     // Java adds the flag when its Dolby Vision decoder takes the stream full range.
@@ -231,6 +236,8 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_startConnecti
             codec_direct: codec_direct == JNI_TRUE,
             // HostCapabilities.NATIVE_CONTROLLER_IDENTITY.
             controller_identity: host_features & 2 != 0,
+            // HostCapabilities.NATIVE_PEN_BARREL_ROLL.
+            pen_barrel_roll: host_features & 16 != 0,
         },
     )
 }
@@ -303,7 +310,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_getHostAddres
     env: JNIEnv,
     _: JClass,
 ) -> jstring {
-    match engine::with_session(None, |s| Some(s.remote_address().ip().to_string()))
+    match engine::with_session(None, |s| s.remote_address().map(|a| a.ip().to_string()))
         .map(|text| env.new_string(text))
     {
         Some(Ok(text)) => text.into_raw(),
@@ -340,6 +347,16 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpOffe
     jbool(frame_warp::offered() && !frame_warp::declined())
 }
 
+/// Whether this stream negotiated Wi-Fi radio keep-awake (`a=x-rl-video[0].wifiKeepAwake`) at
+/// launch, for Stream Doctor 2.0.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_wifiKeepAwakeActive(
+    _: JNIEnv,
+    _: JClass,
+) -> jboolean {
+    jbool(engine::with_session(false, |s| s.outcome().wifi_keepawake_ms > 0))
+}
+
 /// The address of the C table the native renderers call (`frame_warp_api.h`).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpApi(
@@ -372,9 +389,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpForP
     out: JFloatArray,
 ) -> jint {
     let (code, values) = frame_warp::warp_for(frame_warp::frame_for_pts(pts_us));
-    if env.get_array_length(&out).unwrap_or(0) < values.len() as i32
-        || env.set_float_array_region(&out, 0, &values).is_err()
-    {
+    if !bridge::write_floats(&env, &out, &values) {
         return frame_warp::WARP_INACTIVE;
     }
     code
@@ -390,9 +405,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpPeek
     out: JFloatArray,
 ) -> jint {
     let (code, values) = frame_warp::peek_for(frame_warp::frame_for_pts(pts_us));
-    if env.get_array_length(&out).unwrap_or(0) < values.len() as i32
-        || env.set_float_array_region(&out, 0, &values).is_err()
-    {
+    if !bridge::write_floats(&env, &out, &values) {
         return frame_warp::WARP_INACTIVE;
     }
     code
@@ -426,23 +439,19 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpMask
         frame_warp::MaskUpdate::Cleared => return frame_warp::MASK_CLEARED,
         frame_warp::MaskUpdate::New(mask) => mask,
     };
-    if env.get_array_length(&size).unwrap_or(0) < 2
-        || env
-            .set_int_array_region(&size, 0, &[i32::from(mask.width), i32::from(mask.height)])
-            .is_err()
-    {
+    if !bridge::write_ints(
+        &env,
+        &size,
+        &[i32::from(mask.width), i32::from(mask.height)],
+    ) {
         return frame_warp::MASK_TOO_SMALL;
     }
     let count = usize::from(mask.width) * usize::from(mask.height);
-    if (env.get_array_length(&cells).unwrap_or(0) as usize) < count {
+    if !bridge::array_len(&env, &cells).is_some_and(|len| len >= count) {
         return frame_warp::MASK_TOO_SMALL;
     }
     let mut bytes = vec![0u8; count];
-    if !frame_warp::pack_r8(&mask, &mut bytes)
-        || env
-            .set_byte_array_region(&cells, 0, bridge::jbytes(&bytes))
-            .is_err()
-    {
+    if !frame_warp::pack_r8(&mask, &mut bytes) || !bridge::write_bytes(&env, &cells, &bytes) {
         return frame_warp::MASK_TOO_SMALL;
     }
     i32::from(mask.generation)
@@ -468,8 +477,6 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpStat
 ) -> jint {
     let mut numbers = [0.0f32; frame_warp::STATUS_NUMBERS];
     let state = frame_warp::status(&mut numbers);
-    if env.get_array_length(&out).unwrap_or(0) >= numbers.len() as i32 {
-        let _ = env.set_float_array_region(&out, 0, &numbers);
-    }
+    let _ = bridge::write_floats(&env, &out, &numbers);
     state
 }

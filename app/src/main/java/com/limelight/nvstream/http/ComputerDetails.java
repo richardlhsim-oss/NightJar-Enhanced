@@ -6,6 +6,10 @@ import java.util.List;
 import java.util.Objects;
 
 
+/**
+ * Persistent and transient state for a paired or discovered streaming host, including addresses,
+ * pinned certificate, capabilities, permissions, and running session metadata.
+ */
 public class ComputerDetails {
     public static final int PERMISSION_CONTROLLER = 1 << 8;
     public static final int PERMISSION_INPUT = 0x00001F00;
@@ -135,6 +139,11 @@ public class ComputerDetails {
      */
     public int packed444Modes = -1;
     /**
+     * Operating system advertised in {@code <HostPlatform>} ({@code "windows"}, {@code "linux"},
+     * {@code "macos"}, or {@code "unknown"} / empty when omitted).
+     */
+    public String hostPlatform = "";
+    /**
      * Why this device's latest stream on the host failed, in the host's words (Rubylight's
      * {@code RustHostLastFailure}), or empty when it does not say.
      */
@@ -188,8 +197,8 @@ public class ComputerDetails {
         if (!canRunServerCommand(index)) {
             throw new IllegalArgumentException("Server command unavailable or permission denied");
         }
-        // Rubylight accepts one byte; Apollo/Artemis uses three reserved trailing bytes.
-        return caps.family() == HostCapabilities.Family.RUBYLIGHT ? new byte[] {(byte) index} :
+        // Hosts with one-byte server commands accept a single index byte; Apollo/Artemis uses three trailing zero bytes.
+        return caps.oneByteServerCommands() ? new byte[] {(byte) index} :
                 new byte[] {(byte) index, 0, 0, 0};
     }
 
@@ -296,6 +305,7 @@ public class ComputerDetails {
         this.pyroWaveCriticalFecPercentage = details.pyroWaveCriticalFecPercentage;
         this.pyroWaveMinParityShards = details.pyroWaveMinParityShards;
         this.packed444Modes = details.packed444Modes;
+        this.hostPlatform = details.hostPlatform;
         this.hostLastFailure = details.hostLastFailure;
     }
 
@@ -312,7 +322,7 @@ public class ComputerDetails {
                 encoderBitrateKbps, initialEncoderBitrateKbps, new ArrayList<>(serverCommands), frameLimiterEnabled,
                 virtualDisplayFrameLimiterEnabled, frameLimiterFpsLimitMilliHz, pyroWaveHostLinkMbps,
                 pyroWaveBandwidthProbeBytes, pyroWaveBurstProbe, pyroWaveCriticalFecPercentage,
-                pyroWaveMinParityShards, packed444Modes, hostLastFailure, internetPath, unreachable,
+                pyroWaveMinParityShards, packed444Modes, hostPlatform, hostLastFailure, internetPath, unreachable,
                 anotherCertificate,
         };
     }

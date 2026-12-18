@@ -31,6 +31,9 @@ pub enum Material {
 pub struct Recipe {
     pub brightness: f32,
     pub fill: Color32,
+    /// Subtle specular catchlight fading from the top edge down to transparent; transparent on
+    /// solid high-contrast and stream-time menus.
+    pub sheen_top: Color32,
     pub rim_top: Color32,
     pub rim_mid: Color32,
     pub rim_bottom: Color32,
@@ -42,8 +45,8 @@ pub struct Recipe {
     pub hairline: Color32,
 }
 
-/// `material` on `tier`, in the look in use: restrained Smoked Obsidian at night and on OLED,
-/// Alabaster Mineral by day, solid black with 2 px rim in high contrast. Zero heavy sheen.
+/// `material` on `tier`, in the look in use: Smoked Obsidian liquid glass at night and on OLED,
+/// Alabaster Mineral by day, solid black with 2 px rim in high contrast.
 pub fn recipe(material: Material, tier: Tier) -> Recipe {
     if look() == Look::Day && tier != Tier::Solid {
         return day_recipe(material, tier);
@@ -62,6 +65,7 @@ fn day_recipe(material: Material, tier: Tier) -> Recipe {
     Recipe {
         brightness,
         fill,
+        sheen_top: ob::GLASS_DAY_SHEEN_TOP,
         rim_top: ob::GLASS_DAY_RIM_TOP,
         rim_mid: ob::GLASS_DAY_RIM_BODY,
         rim_bottom: ob::GLASS_DAY_RIM_BODY,
@@ -78,6 +82,7 @@ fn night_recipe(material: Material, tier: Tier) -> Recipe {
         return Recipe {
             brightness: 0.0,
             fill: ob::GLASS_SOLID_FILL,
+            sheen_top: Color32::TRANSPARENT,
             rim_top: ob::GLASS_SOLID_RIM,
             rim_mid: ob::GLASS_SOLID_RIM,
             rim_bottom: ob::GLASS_SOLID_RIM,
@@ -88,20 +93,22 @@ fn night_recipe(material: Material, tier: Tier) -> Recipe {
             hairline: Color32::TRANSPARENT,
         };
     }
-    let (brightness, fill, shadow_y, shadow_blur) = match (material, tier) {
-        (Material::Chrome, Tier::Live) => (0.40, ob::GLASS_NIGHT_CHROME_LIVE_FILL, 8.0, 24.0),
-        (Material::Chrome, _) => (0.45, ob::GLASS_NIGHT_CHROME_BAKED_FILL, 8.0, 24.0),
-        (Material::Panel, Tier::Live) => (0.35, ob::GLASS_NIGHT_PANEL_LIVE_FILL, 14.0, 36.0),
-        (Material::Panel, _) => (0.40, ob::GLASS_NIGHT_PANEL_BAKED_FILL, 14.0, 36.0),
-        (Material::Menu, _) => (0.0, ob::GLASS_NIGHT_MENU_FILL, 14.0, 36.0),
-        (Material::Chip, _) => (0.45, ob::GLASS_NIGHT_CHIP_FILL, 4.0, 16.0),
+    let (brightness, fill, sheen_top, shadow_y, shadow_blur) = match (material, tier) {
+        (Material::Chrome, Tier::Live) => (0.48, ob::GLASS_NIGHT_CHROME_LIVE_FILL, ob::GLASS_NIGHT_SHEEN_TOP, 9.0, 28.0),
+        (Material::Chrome, _) => (0.50, ob::GLASS_NIGHT_CHROME_BAKED_FILL, ob::GLASS_NIGHT_SHEEN_TOP, 9.0, 28.0),
+        (Material::Panel, Tier::Live) => (0.42, ob::GLASS_NIGHT_PANEL_LIVE_FILL, ob::GLASS_NIGHT_SHEEN_TOP, 14.0, 38.0),
+        (Material::Panel, _) => (0.45, ob::GLASS_NIGHT_PANEL_BAKED_FILL, ob::GLASS_NIGHT_SHEEN_TOP, 14.0, 38.0),
+        // Stream-time menus stay zero-blur and zero-sheen.
+        (Material::Menu, _) => (0.0, ob::GLASS_NIGHT_MENU_FILL, Color32::TRANSPARENT, 14.0, 36.0),
+        (Material::Chip, _) => (0.48, ob::GLASS_NIGHT_CHIP_FILL, ob::GLASS_NIGHT_SHEEN_TOP, 6.0, 18.0),
     };
     Recipe {
         brightness,
         fill,
+        sheen_top,
         rim_top: ob::GLASS_NIGHT_RIM_TOP,
         rim_mid: ob::GLASS_NIGHT_RIM_BODY,
-        rim_bottom: ob::GLASS_NIGHT_RIM_BODY,
+        rim_bottom: ob::GLASS_NIGHT_RIM_BOTTOM,
         rim_width: 1.0,
         shadow: ob::GLASS_NIGHT_SHADOW,
         shadow_y,
@@ -229,6 +236,30 @@ pub fn backdrop_of(ctx: &Context) -> Backdrop {
 
 fn backdrop(ctx: &Context) -> Backdrop {
     ctx.data(|d| d.get_temp(backdrop_id())).unwrap_or_default()
+}
+
+/// The screen's backdrop over `rect` again, nothing at its left and whole at its right: what a line
+/// that scrolls sideways there dissolves into.
+pub fn dissolve_right(ctx: &Context, rect: Rect) -> Vec<Shape> {
+    let over = |layer: Option<Layer>, color: Color32| {
+        let (texture, area) = layer.map_or((egui::TextureId::default(), None), |l| (l.texture, Some(l.area)));
+        let mut mesh = egui::Mesh::with_texture(texture);
+        for (pos, whole) in [(rect.left_top(), false), (rect.right_top(), true), (rect.left_bottom(), false), (rect.right_bottom(), true)] {
+            let uv = area.map_or(egui::epaint::WHITE_UV, |a| ((pos - a.min) / a.size()).to_pos2());
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: if whole { color } else { Color32::TRANSPARENT } });
+        }
+        mesh.indices.extend([0, 1, 2, 1, 3, 2]);
+        Shape::mesh(mesh)
+    };
+    if crate::theme::high_contrast() {
+        return vec![over(None, *crate::theme::NIGHT)];
+    }
+    let behind = backdrop(ctx);
+    let layers: Vec<Layer> = [behind.base, behind.top].into_iter().flatten().collect();
+    if layers.is_empty() {
+        return vec![over(None, crate::theme::shade::COLOR_CANVAS.get())];
+    }
+    layers.into_iter().map(|l| over(Some(l), Color32::WHITE.gamma_multiply(l.alpha))).collect()
 }
 
 /// The boundary between content and chrome, on the lens and live tiers: everything painted before

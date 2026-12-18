@@ -20,6 +20,10 @@ pub struct HostCapabilities {
 
 const HOST_DISPLAY_MODES_VERSION: [u32; 4] = [2, 2, 1, u32::MAX];
 
+/// `HostCapabilities.NATIVE_PEN_BARREL_ROLL`: the `native_features` bit (16) for a host
+/// that accepts pen barrel-roll input.
+pub const NATIVE_PEN_BARREL_ROLL: u32 = 16;
+
 impl Evidence {
     fn family(&self) -> Family {
         if self.game_stream {
@@ -139,7 +143,9 @@ impl HostCapabilities {
             listed("session.continue_here") && permissions.view && permissions.launch;
         evidence.restart_offered = listed("power.restart");
         evidence.shutdown_offered = listed("power.shutdown");
+        evidence.hibernate_offered = listed("power.hibernate");
         evidence.restart_shutdown_permission = native.files.restart_shutdown;
+        evidence.native_sleep_permission = native.files.sleep;
         evidence.update_offered = listed("update") && permissions.host_control;
         evidence.pairing_offered = listed("pairing.approve");
         evidence.pairing_permission = native.files.pairing_approve || permissions.host_control;
@@ -178,6 +184,11 @@ impl HostCapabilities {
             | (u32::from(self.has(Feature::ControllerIdentity)) << 1)
             | (u32::from(self.cursor_shape_large()) << 2)
             | (u32::from(self.cursor_state()) << 3)
+            | (if self.has(Feature::PenBarrelRoll) {
+                NATIVE_PEN_BARREL_ROLL
+            } else {
+                0
+            })
     }
 
     /// The host's `CursorShapeVersion` is 2: it accepts a cursor request edge above 96 and may
@@ -258,13 +269,13 @@ impl HostCapabilities {
             .is_some_and(|e| e.hdr_dynamic_control)
     }
 
-    /// Whether the host's `/serverinfo` advertises `PartyAudioVersion >= 1` and accepts
+    /// Whether the host's `/serverinfo` advertises `PartyAudioVersion == 1` and accepts
     /// `rlPartyAudio=1` at launch so `DESCRIBE` can offer `0x554C` even before `/capabilities`
     /// has been merged. Full UI/Native API availability still requires `Feature::PartyAudio`.
     pub fn party_audio_control(&self) -> bool {
         self.evidence
             .as_ref()
-            .is_some_and(|e| e.party_audio_version >= 1)
+            .is_some_and(|e| e.party_audio_version == 1)
     }
 
     /// `MaxVideoPacket`: the largest video packet this host accepts, including a client's 32-byte
@@ -274,12 +285,51 @@ impl HostCapabilities {
         self.evidence.as_ref().map_or(0, |e| e.max_video_packet)
     }
 
+    /// Legacy Rubylight evidence matching `Evidence::family()`'s precedence (`MJOLNIR` GameStream
+    /// evidence wins over a stray `RustHostVersion` tag).
+    fn is_legacy_rubylight_evidence(&self) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|e| !e.game_stream && e.rust_host_version.is_some())
+    }
+
     /// Whether the host takes a one-byte index for `0x5501` server commands (Rubylight)
     /// rather than Apollo's four-byte little-endian payload.
     pub fn one_byte_server_commands(&self) -> bool {
-        self.evidence
-            .as_ref()
-            .is_some_and(|e| e.rust_host_version.is_some())
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether the host reads the `clientWireless` RTSP route hint.
+    pub fn supports_client_wireless_hint(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether the host may expose Foundation Sunshine's `/api/abr` controller at stream start
+    /// (never probed on hosts with Rubylight's own bitrate controller or `Feature::RuntimeBitrate`).
+    pub fn may_probe_foundation_abr(&self) -> bool {
+        !self.is_legacy_rubylight_evidence() && !self.has(Feature::RuntimeBitrate)
+    }
+
+    /// Whether older versions of this host still read `&vrr=1` beside `&clientVrrRequested=1`.
+    pub fn uses_legacy_vrr_query(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether the host receives display luminance via the in-stream `DisplayCaps` control message
+    /// rather than Moonlight V+ `/launch` query parameters.
+    pub fn receives_display_caps_in_stream(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether the host accepts the `&confirm_replace=` launch parameter.
+    pub fn supports_confirm_replace_query(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether the host accepts the `&clipboard_sync=1` launch parameter and reports when it
+    /// declines to offer clipboard sync on `DESCRIBE`.
+    pub fn supports_clipboard_sync_query(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
     }
 
     /// Supported or not known yet: for behavior that does no harm on a host without it.

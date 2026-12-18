@@ -12,6 +12,7 @@ use crate::gamepad_types::{quit_mask, sdl_button_index};
 use crate::strings::{en, tr, trf};
 
 pub use nightjar_policy::shortcuts::{key_code, Shortcut, ShortcutError, Shortcuts, HOLD_MS, MAX_BYTES};
+use nightjar_policy::http::HostPlatform;
 use nightjar_policy::shortcuts::{self as policy, Bound, Client, HotkeyBindings, HotkeyError};
 
 type LayoutCharHook = fn(u16) -> Option<char>;
@@ -206,8 +207,9 @@ pub enum Key {
 }
 
 impl Key {
-    /// The name on the key, in English (drawn through `tr`).
-    pub fn cap(self) -> Cow<'static, str> {
+    /// The name on the key, in English (drawn through `tr`), choosing macOS or Windows/Linux key
+    /// names explicitly.
+    pub fn cap_for(self, macos: bool) -> Cow<'static, str> {
         Cow::Borrowed(match self {
             Key::Tab => "Tab",
             Key::N => "N",
@@ -222,24 +224,54 @@ impl Key {
             Key::Minus => "−",
             Key::Zero => "0",
             Key::Escape => "Esc",
-            Key::Enter => en("Enter"),
-            Key::Delete => en("Del"),
+            Key::Enter => if macos { "Return" } else { en("Enter") },
+            Key::Delete => if macos { "Fwd Del" } else { en("Del") },
             Key::Arrows => en("Arrow keys"),
-            Key::Vk(code) => return Cow::Owned(vk_cap(code)),
+            Key::Vk(code) => return Cow::Owned(vk_cap_for(code, macos)),
         })
+    }
+
+    /// The name on the key, in English (drawn through `tr`).
+    pub fn cap(self) -> Cow<'static, str> {
+        self.cap_for(cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )))
     }
 }
 
-/// What a stream hotkey's key is called. It goes by its place on the keyboard, so a key that prints
-/// is named as the layout in use has it there: QWERTY's Z is QWERTZ's Y and AZERTY's W. A layout
-/// that agrees with QWERTY there keeps the usual name.
-fn vk_cap(code: u16) -> String {
-    let named = policy::key_label(&policy::key_name(code));
+/// What a stream hotkey's key is called for the chosen platform (`macos` uses `Return`, `Delete`
+/// for Backspace, and `Fwd Del` for Delete). It goes by its place on the keyboard, so a key that
+/// prints is named as the layout in use has it there: QWERTY's Z is QWERTZ's Y and AZERTY's W. A
+/// layout that agrees with QWERTY there keeps the usual name.
+pub fn vk_cap_for(code: u16, macos: bool) -> String {
+    // Not macOS is Windows or Linux: Linux calls the key Super, Windows Win.
+    let platform = if macos {
+        HostPlatform::MacOs
+    } else if cfg!(target_os = "linux") {
+        HostPlatform::Linux
+    } else {
+        HostPlatform::Windows
+    };
+    let named = policy::key_label_for_platform(&policy::key_name(code), platform);
     let Some(usual) = qwerty_character(code) else { return named };
     match layout_char(code) {
         Some(there) if capital(there) != capital(usual) => capital(there),
         _ => named,
     }
+}
+
+/// What a stream hotkey's key is called on this platform.
+pub fn vk_cap(code: u16) -> String {
+    vk_cap_for(
+        code,
+        cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )),
+    )
 }
 
 /// What the key with this virtual-key code prints on QWERTY; only keys that print have one.
@@ -328,26 +360,33 @@ impl Chord {
         }
     }
 
-    /// The names on the keys, left to right, in English (drawn through `tr`), using `Cmd` for
-    /// launcher command chords when `macos` is true.
+    /// The names on the keys, left to right, in English (drawn through `tr`), using macOS key
+    /// labels (`Cmd` for launcher command chords, `Control`, `Option`, `Return`, `Delete`,
+    /// `Fwd Del`) when `macos` is true.
     pub fn caps_for(self, macos: bool) -> Vec<Cow<'static, str>> {
         let mut caps = Vec::with_capacity(4);
         if self.ctrl {
-            if self.command && macos {
-                caps.push(Cow::Borrowed("Cmd"));
+            if macos {
+                caps.push(Cow::Borrowed(if self.command { "Cmd" } else { "Control" }));
             } else {
                 caps.push(Cow::Borrowed(en("Ctrl")));
             }
         }
-        if self.alt { caps.push(Cow::Borrowed("Alt")); }
+        if self.alt {
+            caps.push(Cow::Borrowed(if macos { "Option" } else { "Alt" }));
+        }
         if self.shift { caps.push(Cow::Borrowed(en("Shift"))); }
-        caps.push(self.key.cap());
+        caps.push(self.key.cap_for(macos));
         caps
     }
 
     /// The names on the keys, left to right, in English (drawn through `tr`).
     pub fn caps(self) -> Vec<Cow<'static, str>> {
-        self.caps_for(cfg!(target_os = "macos"))
+        self.caps_for(cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )))
     }
 
     /// The chord as text in the language in use: "Ctrl+Alt+Shift+Q" ("Strg+Alt+Umschalt+Q").
@@ -512,15 +551,30 @@ pub fn hotkeys() -> Vec<Bound> {
 
 /// Why a recorded chord was refused, in the user's language.
 pub fn hotkey_error_text(error: &HotkeyError) -> String {
+    hotkey_error_text_for(
+        error,
+        cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )),
+    )
+}
+
+/// Like [`hotkey_error_text`], choosing macOS or Windows/Linux key names explicitly.
+pub fn hotkey_error_text_for(error: &HotkeyError, macos: bool) -> String {
     match error {
         HotkeyError::Taken(id) => {
             let action = Action::from_hotkey(id).map_or(*id, |action| tr(action.label()));
             trf("Already used by {}", &[&action])
         }
         HotkeyError::Length => tr("Use 2 to 4 keys.").into(),
-        HotkeyError::Modifier => tr("Use Ctrl, Alt or Shift, without the Windows key.").into(),
+        HotkeyError::Modifier if macos => tr("Use Control, Option or Shift, without Command.").into(),
+        HotkeyError::Modifier => tr("Use Ctrl, Alt or Shift, without the Windows or Super key.").into(),
+        HotkeyError::OneKey if macos => tr("Use one key besides Control, Option and Shift.").into(),
         HotkeyError::OneKey => tr("Use one key besides Ctrl, Alt and Shift.").into(),
-        HotkeyError::Reserved => tr("Windows keeps this combination.").into(),
+        HotkeyError::Reserved if macos => tr("macOS keeps this combination.").into(),
+        HotkeyError::Reserved => tr("Windows or Linux keeps this combination.").into(),
         HotkeyError::Typing => tr("This combination is for typing.").into(),
         HotkeyError::LastWayOut => tr("Keep a hotkey for Control Center or Disconnect.").into(),
         HotkeyError::UnsupportedKey(key) => trf("Unsupported key: {}", &[key]),
@@ -547,14 +601,30 @@ fn hotkey_bindings_of(bound: &[Bound]) -> Vec<KeyBinding> {
 pub fn keys_in(scope: Scope) -> Vec<KeyBinding> {
     let mut list: Vec<KeyBinding> = KEYS.iter().filter(|b| b.scope.covers(scope)).cloned().collect();
     if scope == Scope::Stream {
-        list.extend(hotkey_bindings_of(&hotkeys()));
+        read_hotkeys(|state| list.extend(hotkey_bindings_of(&state.bound)));
     }
     list
 }
 
 /// The first chord for `action` in `scope`, for a hint beside a menu entry.
 pub fn chord_for(scope: Scope, action: Action) -> Option<Chord> {
-    keys_in(scope).into_iter().find(|b| b.action == action).and_then(|b| b.chords.first().copied())
+    if let Some(binding) = KEYS
+        .iter()
+        .find(|b| b.scope.covers(scope) && b.action == action)
+    {
+        return binding.chords.first().copied();
+    }
+    if scope != Scope::Stream {
+        return None;
+    }
+    read_hotkeys(|state| {
+        state
+            .bound
+            .iter()
+            .find(|b| Action::from_hotkey(b.id) == Some(action))
+            .and_then(|b| b.keys.iter().chain(&b.old).next())
+            .map(|keys| Chord::of_keys(keys))
+    })
 }
 
 /// A controller button by its place, as SDL names them; the names on it follow the controller.

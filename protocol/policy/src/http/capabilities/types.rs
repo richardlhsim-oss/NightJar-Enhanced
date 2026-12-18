@@ -114,6 +114,8 @@ pub enum Feature {
     PcRestart,
     /// Shut down PC (`power.shutdown` in native features). Known only after [`super::HostCapabilities::with_native`].
     PcShutdown,
+    /// Hibernate PC (`power.hibernate` in native features, reusing `allow_sleep`). Known only after [`super::HostCapabilities::with_native`].
+    PcHibernate,
     /// Install the host's pending update (`update` in native features, with Host control).
     HostUpdate,
     /// Devices waiting to pair, approved from here (`pairing.approve` in native features).
@@ -143,13 +145,35 @@ pub enum Feature {
     LaunchCurtain,
     /// Host Hub Sync (native `hub.sync`): profiles, input decks, cover ETags, and host override summaries.
     HubSync,
-    /// Couch Party Audio (`PartyAudioVersion >= 1` and native `audio.party`): per-device game/voice
+    /// Couch Party Audio (`PartyAudioVersion` 1, the version this client parses, and native
+    /// `audio.party`): per-device game/voice
     /// balance, ducking, per-guest pan/mute, and owner PC speaker mirroring over `0x554C`.
     PartyAudio,
+    /// GF(2^16) Leopard-RS video FEC (`FecGf16Version >= 1`): wider blocks for high-bitrate frames.
+    Gf16Fec,
+    /// Lossless 16/24-bit Hi-Res PCM audio (`AudioHiResPcmVersion` 1).
+    HiResPcm,
+    /// Loss-gated repeated-packet audio redundancy (`AudioHiResPcmVersion` 1).
+    AudioRedundancy,
+    /// Certificate-fingerprint-bound SPAKE2 PIN pairing (`PairingPakeVersion >= 1`).
+    PakePairing,
+    /// ChaCha20-Poly1305 session cipher (`SessionCiphers & 2`).
+    ChaChaCipher,
+    /// Authenticated AEAD audio and microphone datagrams (`SessionCiphers & 4`).
+    AeadAudio,
+    /// Client-acknowledged long-term reference frames (`LtrAckVersion >= 1`, `rlLtrAck=1`).
+    AckedLtr,
+    /// Client-calibrated HDR display luminance volume (`HdrCalibrationVersion >= 1`,
+    /// `rlHdrMinMillinits`, `rlHdrPeakNits`, `rlHdrMaxFallNits`).
+    HdrCalibration,
+    /// Per-game emulated controller override (`GamepadOverrideVersion >= 1`, `rlGamepad`).
+    GamepadOverride,
+    /// Opt-in Wi-Fi radio keep-awake (`WifiKeepAwakeVersion >= 1`, `x-rl-video.wifiKeepAwake`).
+    WifiKeepAwake,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 62] = [
+    pub const ALL: [Feature; 73] = [
         Feature::Permissions,
         Feature::OtpPairing,
         Feature::Clipboard,
@@ -203,6 +227,7 @@ impl Feature {
         Feature::InternetPlay,
         Feature::PcRestart,
         Feature::PcShutdown,
+        Feature::PcHibernate,
         Feature::HostUpdate,
         Feature::PairingApprove,
         Feature::QuickSuspend,
@@ -212,6 +237,16 @@ impl Feature {
         Feature::LaunchCurtain,
         Feature::HubSync,
         Feature::PartyAudio,
+        Feature::Gf16Fec,
+        Feature::HiResPcm,
+        Feature::AudioRedundancy,
+        Feature::PakePairing,
+        Feature::ChaChaCipher,
+        Feature::AeadAudio,
+        Feature::AckedLtr,
+        Feature::HdrCalibration,
+        Feature::GamepadOverride,
+        Feature::WifiKeepAwake,
     ];
 }
 
@@ -371,10 +406,12 @@ pub struct Evidence {
     /// `session.mic_only` in the native features, with the launch permission.
     pub mic_only_offered: bool,
     pub continue_here_offered: bool,
-    /// `power.restart` and `power.shutdown` in native features, and `restart_shutdown` grant.
+    /// `power.restart`, `power.shutdown`, `power.hibernate` in native features, and their grants.
     pub restart_offered: bool,
     pub shutdown_offered: bool,
+    pub hibernate_offered: bool,
     pub restart_shutdown_permission: bool,
+    pub native_sleep_permission: bool,
     /// `update` in native features, with Host control.
     pub update_offered: bool,
     /// `pairing.approve` in native features, and `pairing_approve` or Host control grant.
@@ -403,4 +440,20 @@ pub struct Evidence {
     /// `MaxVideoPacket`: the largest video packet this host accepts, including a client's
     /// 32-byte encryption header. 0 when the host offers no more than stock Moonlight's 1400.
     pub max_video_packet: u16,
+    /// -1 without `FecGf16Version`: the host does not offer GF(2^16) video FEC.
+    pub fec_gf16_version: i32,
+    /// -1 without `AudioHiResPcmVersion`: the host does not offer Hi-Res PCM or audio redundancy.
+    pub audio_hires_pcm_version: i32,
+    /// -1 without `PairingPakeVersion`: the host does not offer cert-bound SPAKE2 pairing.
+    pub pairing_pake_version: i32,
+    /// -1 without `SessionCiphers`: decimal bitmask (`1` AES-GCM, `2` ChaCha20, `4` AEAD audio/mic).
+    pub session_ciphers: i32,
+    /// -1 without `LtrAckVersion`: the host does not mark LTR frames for `0x0350` acks.
+    pub ltr_ack_version: i32,
+    /// -1 without `HdrCalibrationVersion`: the host does not accept `rlHdr*` calibration volume launch params.
+    pub hdr_calibration_version: i32,
+    /// -1 without `GamepadOverrideVersion`: the host does not accept the `rlGamepad` launch param.
+    pub gamepad_override_version: i32,
+    /// -1 without `WifiKeepAwakeVersion`: the host does not offer opt-in Wi-Fi radio keep-awake.
+    pub wifi_keepawake_version: i32,
 }

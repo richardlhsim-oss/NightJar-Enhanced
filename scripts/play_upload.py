@@ -7,13 +7,16 @@ fastlane/metadata/android). It opens an edit, uploads the bundle with its R8
 mapping and native symbols (or updates listings and graphics), and commits.
 
 The service account key (JSON) comes from the PLAY_SERVICE_ACCOUNT_JSON
-environment variable. Committing the edit sends it, with any other pending Play
-Console changes, for review straight away (managed publishing is off). When Play
-accepts only a draft release, the script retries as a draft and says so, and the
-release is rolled out from Play Console.
+environment variable. By default, committing uses changesInReviewBehavior=ERROR_IF_IN_REVIEW
+so an edit never silently cancels a Google Play review that is already in progress
+(pass --cancel-in-review to override for an urgent hotfix, or --skip-if-in-review
+to discard the edit and exit 0 with a warning). When Play accepts only a draft
+release, the script retries as a draft and says so, and the release is rolled out
+from Play Console.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +31,10 @@ FULL_DESC_LIMIT = 4000
 # Fastlane folder name -> Play language code, where they differ.
 LOCALES = {'de': 'de-DE'}
 DRAFT_APP_ERROR = 'Only releases with status draft may be created on draft app'
+IN_REVIEW_REASON = 'CHANGES_ALREADY_IN_REVIEW'
+IN_REVIEW_MESSAGE = 'already have changes in review'
+BEHAVIOR_ERROR_IF_IN_REVIEW = 'ERROR_IF_IN_REVIEW'
+BEHAVIOR_CANCEL_IN_REVIEW = 'CANCEL_IN_REVIEW_AND_SUBMIT'
 
 SINGLE_IMAGES = (
     ('icon', 'icon.png'),
@@ -130,7 +137,96 @@ def track_release(version_code, name, status, notes):
     return release
 
 
-def main(argv=None):
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest().lower()
+
+
+def find_existing_bundle_version_code(edits, edit_id, bundle_sha256):
+    """Return the versionCode of an already-uploaded bundle matching bundle_sha256, if any."""
+    target = bundle_sha256.lower()
+    response = edits.bundles().list(packageName=PACKAGE, editId=edit_id).execute()
+    for bundle in response.get('bundles', []):
+        if bundle.get('sha256', '').lower() == target and 'versionCode' in bundle:
+            return int(bundle['versionCode'])
+    return None
+
+
+def is_in_review_error(error):
+    """Return True when Play rejected edits.commit because changes are already in review."""
+    resp_status = getattr(getattr(error, 'resp', None), 'status', None)
+    if resp_status is None:
+        resp_status = getattr(error, 'status_code', None)
+    if resp_status is not None and int(resp_status) != 400:
+        return False
+    content = getattr(error, 'content', None)
+    if isinstance(content, bytes):
+        content = content.decode('utf-8', errors='replace')
+    if isinstance(content, str) and content.strip():
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            err = payload.get('error', {})
+            if isinstance(err, dict):
+                for detail in err.get('details', []):
+                    if isinstance(detail, dict) and detail.get('reason') == IN_REVIEW_REASON:
+                        return True
+                if IN_REVIEW_MESSAGE in str(err.get('message', '')).lower():
+                    return True
+    text = str(error)
+    return IN_REVIEW_REASON in text or IN_REVIEW_MESSAGE in text.lower()
+
+
+def commit_edit(
+    edits,
+    edit_id,
+    *,
+    cancel_in_review=False,
+    skip_if_in_review=False,
+    label='this edit',
+    error_types=(Exception,),
+):
+    """Commit an edit without cancelling an active review unless cancel_in_review is True.
+
+    Returns True if committed, False if skipped due to an active review when
+    skip_if_in_review is True, or raises SystemExit when an active review blocks
+    a non-skipping run.
+    """
+    behavior = BEHAVIOR_CANCEL_IN_REVIEW if cancel_in_review else BEHAVIOR_ERROR_IF_IN_REVIEW
+    try:
+        edits.commit(
+            packageName=PACKAGE,
+            editId=edit_id,
+            changesInReviewBehavior=behavior,
+        ).execute()
+        return True
+    except error_types as error:
+        if cancel_in_review or not is_in_review_error(error):
+            raise
+        try:
+            edits.delete(packageName=PACKAGE, editId=edit_id).execute()
+        except Exception:
+            pass
+        if skip_if_in_review:
+            print(
+                f'::warning::Google Play already has changes in review; skipped {label} so '
+                'the active review is not cancelled. Run the Google Play workflow by hand '
+                'once approved (or with cancel_in_review=true for an urgent hotfix).'
+            )
+            return False
+        raise SystemExit(
+            f'Google Play already has changes in review; active review was left untouched '
+            f'and {label} was not submitted. Wait for the current review to finish, or '
+            're-run with --cancel-in-review to cancel it and submit this change instead.'
+        ) from error
+
+
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--check', action='store_true',
                         help='only check access: open an edit, list the tracks and discard it')
@@ -143,16 +239,28 @@ def main(argv=None):
     parser.add_argument('--track', default='alpha', help='internal, alpha (closed testing), beta (open testing) or production')
     parser.add_argument('--status', default='completed', choices=['completed', 'draft'])
     parser.add_argument('--name', help='release name shown in Play Console, such as 4.12.9')
+    parser.add_argument('--cancel-in-review', action='store_true',
+                        help='cancel any active Play review and submit this edit instead')
+    parser.add_argument('--skip-if-in-review', action='store_true',
+                        help='if Play already has changes in review, discard this edit and exit 0 with a warning')
     args = parser.parse_args(argv)
+    if args.cancel_in_review and args.skip_if_in_review:
+        parser.error('--cancel-in-review and --skip-if-in-review cannot be used together')
     if args.sync_listing:
         if not args.metadata:
             parser.error('--metadata is required with --sync-listing')
+    elif not args.check and not (args.bundle and args.metadata and args.name):
+        parser.error('--bundle, --metadata and --name are required unless --check or --sync-listing is given')
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if args.sync_listing:
         listings = store_listings(args.metadata)
         images = store_images(args.metadata)
         if not listings and not images:
             sys.exit(f'no store listing text or images found under {args.metadata}')
-    elif not args.check and not (args.bundle and args.metadata and args.name):
-        parser.error('--bundle, --metadata and --name are required unless --check or --sync-listing is given')
 
     key = os.environ.get('PLAY_SERVICE_ACCOUNT_JSON', '')
     if not key.strip():
@@ -196,24 +304,42 @@ def main(argv=None):
                     media_body=MediaFileUpload(str(path), mimetype=mimetype, resumable=False),
                 ).execute()
             print(f'uploaded {len(paths)} {image_type} image(s) for {lang}: {", ".join(p.name for p in paths)}')
-        edits.commit(packageName=PACKAGE, editId=edit_id).execute()
-        print(f'committed store listing sync for {PACKAGE}')
+        if commit_edit(
+            edits,
+            edit_id,
+            cancel_in_review=args.cancel_in_review,
+            skip_if_in_review=args.skip_if_in_review,
+            label=f'store listing sync for {PACKAGE}',
+            error_types=(HttpError,),
+        ):
+            print(f'committed store listing sync for {PACKAGE}')
         return
 
-    bundle = edits.bundles().upload(
-        packageName=PACKAGE, editId=edit_id,
-        media_body=MediaFileUpload(str(args.bundle), mimetype='application/octet-stream', resumable=True),
-    ).execute()
-    version_code = bundle['versionCode']
-    print(f'uploaded {args.bundle.name} as versionCode {version_code}')
+    version_code = find_existing_bundle_version_code(edits, edit_id, file_sha256(args.bundle))
+    reused_bundle = version_code is not None
+    if reused_bundle:
+        print(f'reusing already-uploaded {args.bundle.name} as versionCode {version_code} (matching SHA-256)')
+    else:
+        bundle = edits.bundles().upload(
+            packageName=PACKAGE, editId=edit_id,
+            media_body=MediaFileUpload(str(args.bundle), mimetype='application/octet-stream', resumable=True),
+        ).execute()
+        version_code = int(bundle['versionCode'])
+        print(f'uploaded {args.bundle.name} as versionCode {version_code}')
 
     for path, kind in ((args.mapping, 'proguard'), (args.native_symbols, 'nativeCode')):
         if path:
-            edits.deobfuscationfiles().upload(
-                packageName=PACKAGE, editId=edit_id, apkVersionCode=version_code, deobfuscationFileType=kind,
-                media_body=MediaFileUpload(str(path), mimetype='application/octet-stream', resumable=True),
-            ).execute()
-            print(f'uploaded {path.name} ({kind})')
+            try:
+                edits.deobfuscationfiles().upload(
+                    packageName=PACKAGE, editId=edit_id, apkVersionCode=version_code, deobfuscationFileType=kind,
+                    media_body=MediaFileUpload(str(path), mimetype='application/octet-stream', resumable=True),
+                ).execute()
+                print(f'uploaded {path.name} ({kind})')
+            except HttpError as error:
+                if reused_bundle:
+                    print(f'::warning::could not re-upload {path.name} ({kind}) for reused versionCode {version_code}: {error}')
+                else:
+                    raise
 
     notes = release_notes(args.metadata, version_code)
     if not notes:
@@ -235,8 +361,15 @@ def main(argv=None):
                 continue
             raise
 
-    edits.commit(packageName=PACKAGE, editId=edit_id).execute()
-    print(f'{args.name} ({version_code}) is on the {args.track} track as {status}')
+    if commit_edit(
+        edits,
+        edit_id,
+        cancel_in_review=args.cancel_in_review,
+        skip_if_in_review=args.skip_if_in_review,
+        label=f'{args.name} ({version_code}) on the {args.track} track',
+        error_types=(HttpError,),
+    ):
+        print(f'{args.name} ({version_code}) is on the {args.track} track as {status}')
 
 
 if __name__ == '__main__':

@@ -38,9 +38,19 @@ finish-args:
   # offers gamescope's HDR swapchains in Steam's Game Mode) mount in /usr/lib/extensions/vulkan;
   # the Vulkan loader finds their manifests through XDG_DATA_DIRS.
   - --env=XDG_DATA_DIRS=/app/share:/usr/lib/extensions/vulkan/share:/usr/share:/usr/share/runtime/share:/run/host/user-share:/run/host/share
-  # That layer talks to gamescope over its own Wayland socket (GAMESCOPE_WAYLAND_DISPLAY, in
-  # XDG_RUNTIME_DIR), which --socket=wayland does not share; Flathub's Lutris grants it the same way.
-  - --filesystem=xdg-run/gamescope-0:ro
+  # Steam Input exposes physical controller slot metadata in Steam's data folder; read-only access
+  # lets SDL3 identify the real Steam Deck / controller instead of a generic virtual Xbox pad
+  # (adapted from Nonary/moonlight-qt, GPL-3.0).
+  - --filesystem=xdg-data/Steam/config/virtualgamepadinfo.txt:ro
+  # Gamescope's WSI layer talks to gamescope over its own Wayland socket (GAMESCOPE_WAYLAND_DISPLAY
+  # in XDG_RUNTIME_DIR), which --socket=wayland does not share. Do NOT export xdg-run/gamescope-stats:
+  # a stale rotating symlink there aborts bubblewrap sandbox setup across SteamOS launches.
+  - --filesystem=xdg-run/gamescope-0
+  # Shared runtime lock/state directory for opt-in BenQ GR10 dock VRR recovery on SteamOS.
+  - --filesystem=xdg-run/nightjar-gr10-vrr:create
+  # Read-only host OS tree so the x86_64 launcher can probe the host Gamescope WSI Vulkan layer
+  # and inspect /run/host/os-release for SteamOS 3.10+ preload safety.
+  - --filesystem=host-os:ro
   # A VA driver name or path set on the host names drivers the sandbox does not have, and libva
   # would then find none; the runtime's own lookup is right (as Flathub's Moonlight).
   - --unset-env=LIBVA_DRIVER_NAME
@@ -53,11 +63,20 @@ modules:
       strip: false
       no-debuginfo: true
     build-commands:
-      - mkdir -p /app/lib/nightjar /app/bin /app/share
+      - mkdir -p /app/lib/nightjar /app/bin /app/libexec /app/share
       - cp -a . /app/lib/nightjar/
       - cp -a /app/lib/nightjar/share/. /app/share/
       - rm -r /app/lib/nightjar/share
-      - ln -s /app/lib/nightjar/nightjar /app/bin/nightjar
+      - |
+        if [ "$(uname -m)" = "x86_64" ] && [ -f /app/lib/nightjar/flatpak/nightjar-gamescope-launcher.sh ]; then
+          install -Dm644 /app/lib/nightjar/flatpak/VkLayer_FROG_gamescope_wsi.x86_64.json /app/share/nightjar/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json
+          cc $CFLAGS $LDFLAGS /app/lib/nightjar/flatpak/probe-gamescope-wsi.c -o /app/libexec/probe-gamescope-wsi -ldl
+          install -m755 /app/lib/nightjar/flatpak/nightjar-gamescope-launcher.sh /app/bin/nightjar
+          rm -r /app/lib/nightjar/flatpak
+        else
+          rm -rf /app/lib/nightjar/flatpak
+          ln -s /app/lib/nightjar/nightjar /app/bin/nightjar
+        fi
     sources:
       - type: archive
         url: https://github.com/RamazanKara/nightjar/releases/download/v@VERSION@/nightjar-desktop-@VERSION@-linux-@ARCH@.tar.gz

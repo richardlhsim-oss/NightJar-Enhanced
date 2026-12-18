@@ -11,7 +11,9 @@ use super::uro;
 use super::{failure, Failure};
 
 /// Datagrams one [`BatchReceiver::receive`] takes at most.
-pub const RECEIVE_BATCH: usize = 32;
+/// Sized to 64 so a full 64 KiB Windows URO / Linux GRO coalesced read (~46 × 1392 B datagrams)
+/// drains in one lock section instead of splitting across two batches.
+pub const RECEIVE_BATCH: usize = 64;
 /// Large enough that no datagram is truncated: Windows fails a truncating receive. It holds a
 /// coalesced read too, which is at most `uro::MAX_COALESCED` bytes.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

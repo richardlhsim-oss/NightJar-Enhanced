@@ -49,6 +49,7 @@ fn a_link_cannot_add_arguments_and_errors_do_not_repeat_it() {
     }
 }
 
+// Linux and macOS (POSIX/unix): construct non-UTF-8 OsString bytes via OsStringExt.
 #[cfg(unix)]
 #[test]
 fn a_link_that_is_not_text_is_refused_without_being_repeated() {
@@ -146,10 +147,12 @@ fn moonlight_qt_options_follow_its_spelling_and_the_last_one_wins() {
     assert_eq!(options_of(&["--display-mode", "borderless", "stream", "pc", "app"]).window_mode, Some(WindowMode::Borderless));
     assert_eq!(options_of(&["--capture-system-keys", "fullscreen", "stream", "pc", "app"]).system_keys, Some((true, true)));
     assert_eq!(options_of(&["--packet-size=8192", "stream", "pc", "app"]).packet_size, Some(8192));
+    assert_eq!(options_of(&["--mute-on-focus-loss", "stream", "pc", "app"]).mute_on_focus_loss, Some(true));
+    assert_eq!(options_of(&["--no-mute-on-focus-loss", "stream", "pc", "app"]).mute_on_focus_loss, Some(false));
     // The action is found anywhere among the words, in any case, as moonlight-qt finds it.
     assert_eq!(args(&["STREAM", "pc", "Desktop"]), Ok(Parsed::Launch(launch_of("pc", "Desktop"))));
     // moonlight-qt's options Nightjar has no setting for are taken, so its command lines start.
-    for unused in ["--keep-awake", "--no-mouse-buttons-swap", "--touchscreen-trackpad", "--mute-on-focus-loss", "--reverse-scroll-direction"] {
+    for unused in ["--keep-awake", "--no-mouse-buttons-swap", "--touchscreen-trackpad", "--reverse-scroll-direction"] {
         assert_eq!(options_of(&[unused, "stream", "pc", "app"]), StreamOptions::default(), "{unused}");
     }
 }
@@ -248,9 +251,11 @@ fn moonlight_qt_options_change_one_streams_settings_as_moonlight_qt_does() {
         yuv444: Some(true),
         absolute_mouse: Some(true),
         system_keys: Some((true, false)),
+        mute_on_focus_loss: Some(true),
         ..Default::default()
     };
     options.apply(&mut settings);
+    assert!(settings.mute_on_focus_loss, "--mute-on-focus-loss");
     assert_eq!((settings.width, settings.height, settings.bitrate_kbps), (2560, 1600, 80000));
     assert_eq!(settings.packet_size, 8192, "the run's jumbo packet size");
     assert!(settings.hdr && !settings.vsync && settings.overlay);
@@ -732,4 +737,88 @@ fn list_falls_back_through_candidate_host_addresses() {
     .unwrap();
     assert_eq!(tried, candidates);
     assert_eq!(app_names(&apps), "Desktop\n");
+}
+
+#[test]
+fn disable_ui_gamepad_flag_splits_cleanly_for_gui_and_stream_launches() {
+    let os = |slice: &[&str]| slice.iter().map(OsString::from).collect::<Vec<_>>();
+    let (rest, disabled) = split_disable_ui_gamepad(os(&["--disable-ui-gamepad"]));
+    assert!(disabled);
+    assert_eq!(parse(rest), Ok(Parsed::Gui));
+
+    let (rest, disabled) = split_disable_ui_gamepad(os(&[
+        "--disable-ui-gamepad",
+        "--host",
+        "Office",
+        "--app",
+        "Desktop",
+    ]));
+    assert!(disabled);
+    assert!(matches!(parse(rest), Ok(Parsed::Launch(l)) if l.host == "Office" && l.app.as_deref() == Some("Desktop")));
+
+    let (rest, disabled) = split_disable_ui_gamepad(os(&["--host", "Office"]));
+    assert!(!disabled);
+    assert!(matches!(parse(rest), Ok(Parsed::Launch(l)) if l.host == "Office"));
+
+    // Pairing link stays standalone and untouched.
+    let (rest, disabled) = split_disable_ui_gamepad(os(&["rubylight://pair?otp=1234", "--disable-ui-gamepad"]));
+    assert!(!disabled);
+    assert_eq!(rest.len(), 2);
+}
+
+#[test]
+fn second_screen_join_launches_immediately_via_host_seen_without_waiting_for_applist() {
+    use std::sync::Arc;
+    use crate::hosts::{Apps, Hosts, Reach};
+    use nightjar_desktop_config::config::HostRecord;
+
+    for (apps, cli_app) in [
+        (Apps::NotLoaded, Some("GAME-UUID".to_owned())),
+        (Apps::Loaded(Arc::new(vec![app(77, "GAME-UUID", "Game")])), Some("GAME-UUID".to_owned())),
+        (Apps::Loading, None),
+    ] {
+        let mut hosts = Hosts::without_discovery(
+            vec![HostRecord {
+                unique_id: "uid-1".into(),
+                name: "PC".into(),
+                server_certificate: Some("CERT".into()),
+                ..Default::default()
+            }],
+            Arc::new(|| {}),
+        );
+        let id = hosts.list[0].id;
+        let info_xml = r#"<?xml version="1.0" encoding="utf-8"?><root status_code="200"><hostname>PC</hostname><uniqueid>uid-1</uniqueid><HttpsPort>47984</HttpsPort><ExternalPort>47989</ExternalPort><PairStatus>1</PairStatus><state>SUNSHINE_SERVER_FREE</state></root>"#;
+        hosts.list[0].reach = Reach::Online;
+        hosts.list[0].info = Some(
+            nightjar_core::http::ServerInfo::parse(info_xml, 47989)
+                .expect("valid host serverinfo"),
+        );
+        hosts.list[0].apps = apps;
+
+        let mut c = CliLaunch::new(
+            Launch {
+                host: "uid-1".into(),
+                app: cli_app,
+                quit_on_exit: true,
+                join: Some(77),
+                options: StreamOptions::default(),
+            },
+            &hosts,
+        )
+        .expect("paired saved host resolves");
+
+        let host_seen = c.host_seen(&hosts).expect("host is visible");
+        assert!(matches!(host_seen.apps, AppsSeen::NotLoaded));
+        assert_eq!(
+            c.next(&Seen {
+                identity: true,
+                host: Some(host_seen),
+                message: None,
+                busy: false,
+                confirming: false,
+            }),
+            Step::Launch(id, 77, true),
+            "--second-screen-join must launch immediately without stalling on LoadApps"
+        );
+    }
 }

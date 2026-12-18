@@ -280,4 +280,76 @@ public class OverlayPlacementTest {
             assertFalse("Portrait cutout overlay " + cutoutPlaced + " overlaps " + control, Rect.intersects(cutoutPlaced, control));
         }
     }
+
+    @Test
+    public void freeDragOverlayReclampsAfterHiddenOrientationChangeAndMirrorsRtlAlignment() {
+        // RTL alignment mirrors physical X so text hugs the physical edge it sits near.
+        assertEquals(OverlayPlacement.Spot.TOP_START, OverlayDragController.alignmentSpotForNormalizedX(0.05f, false));
+        assertEquals(OverlayPlacement.Spot.TOP_END, OverlayDragController.alignmentSpotForNormalizedX(0.95f, false));
+        assertEquals(OverlayPlacement.Spot.TOP_END, OverlayDragController.alignmentSpotForNormalizedX(0.05f, true));
+        assertEquals(OverlayPlacement.Spot.TOP_START, OverlayDragController.alignmentSpotForNormalizedX(0.95f, true));
+
+        // Simulate bottom-right free-drag in landscape (2400x1080), hide (GONE), rotate to
+        // portrait (1080x2400) while hidden, then show again with unchanged overlay pixel size.
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout parent = new FrameLayout(activity);
+        View overlay = new View(activity);
+        parent.addView(overlay, new FrameLayout.LayoutParams(400, 80, Gravity.TOP | Gravity.LEFT));
+        activity.setContentView(parent);
+
+        parent.measure(View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
+        parent.layout(0, 0, 2400, 1080);
+
+        assertTrue(OverlayDragController.applyNormalizedPosition(overlay, parent, 1.0f, 1.0f, 10));
+        FrameLayout.LayoutParams landscapeLp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
+        assertTrue("Landscape bottom-right should sit beyond portrait width", landscapeLp.leftMargin > 1080);
+
+        // Hide overlay and rotate to portrait while hidden -> applyNormalizedPosition refuses while GONE.
+        overlay.setVisibility(View.GONE);
+        parent.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY));
+        parent.layout(0, 0, 1080, 2400);
+        assertFalse(OverlayDragController.applyNormalizedPosition(overlay, parent, 1.0f, 1.0f, 10));
+
+        // Transition back to VISIBLE with unchanged overlay pixel size and re-apply normalized position.
+        overlay.setVisibility(View.VISIBLE);
+        overlay.layout(0, 0, 400, 80);
+        assertTrue(OverlayDragController.applyNormalizedPosition(overlay, parent, 1.0f, 1.0f, 10));
+        FrameLayout.LayoutParams portraitLp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
+        assertTrue("Portrait left margin must keep overlay on-screen (" + portraitLp.leftMargin + ")",
+                portraitLp.leftMargin >= 10 && portraitLp.leftMargin + 400 <= 1080);
+        assertTrue("Portrait top margin must keep overlay on-screen (" + portraitLp.topMargin + ")",
+                portraitLp.topMargin >= 10 && portraitLp.topMargin + 80 <= 2400);
+    }
+
+    /** AAU-24: attach skips obstacle collection while GONE and collects once per layout pass when visible. */
+    @Test
+    public void attachSkipsHiddenOverlayAndCollectsObstaclesOncePerLayout() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        FrameLayout parent = new FrameLayout(activity);
+        View overlay = new View(activity);
+        parent.addView(overlay, new FrameLayout.LayoutParams(WIDTH, HEIGHT, Gravity.TOP | Gravity.START));
+        activity.setContentView(parent);
+        parent.measure(View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
+        parent.layout(0, 0, 2400, 1080);
+
+        java.util.concurrent.atomic.AtomicInteger collects = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable detach = OverlayPlacement.attach(overlay, parent, out -> {
+            collects.incrementAndGet();
+            out.add(new Rect(0, 0, 50, 50));
+        }, () -> OverlayPlacement.Corner.TOP_LEFT, null);
+        try {
+            overlay.setVisibility(View.GONE);
+            parent.getViewTreeObserver().dispatchOnGlobalLayout();
+            assertEquals("no obstacle traversal while overlay is GONE", 0, collects.get());
+
+            overlay.setVisibility(View.VISIBLE);
+            parent.getViewTreeObserver().dispatchOnGlobalLayout();
+            assertEquals("single obstacle traversal per visible layout pass", 1, collects.get());
+        } finally {
+            detach.run();
+        }
+    }
 }

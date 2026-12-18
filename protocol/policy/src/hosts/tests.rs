@@ -120,7 +120,9 @@ impl HostNotice {
 
 #[test]
 fn sync_shared_from_slots_prefers_local_then_manual_then_ipv6_never_remote() {
-    use super::{sync_shared_from_slots, sync_slots_from_shared, EndpointSlot, HostSlots, SharedHostFields};
+    use super::{
+        EndpointSlot, HostSlots, SharedHostFields, sync_shared_from_slots, sync_slots_from_shared,
+    };
 
     // Remote-only MUST leave shared.address empty and never promote remote into shared.address.
     let mut shared = SharedHostFields::default();
@@ -226,17 +228,29 @@ fn site_local_and_public_ip_helpers_classify_rfc1918_v6_and_public() {
 #[test]
 fn poll_policy_probe_plan_punches_now_and_tuple_transitions() {
     use super::{
+        CandidateSlot, EndpointSlot, HostReachState, HostSlots, PollTupleState,
         accept_applist_response, port_matches_active_address, probe_plan, punches_now,
-        should_clear_cert_on_unpair, CandidateSlot, EndpointSlot, HostReachState, HostSlots,
-        PollTupleState,
+        should_clear_cert_on_unpair,
     };
 
     let slots = HostSlots {
-        local: Some(EndpointSlot { address: "192.168.1.10".into(), port: 47989 }),
-        manual: Some(EndpointSlot { address: "10.0.0.2".into(), port: 48000 }),
-        ipv6: Some(EndpointSlot { address: "2001:db8::2".into(), port: 47989 }),
+        local: Some(EndpointSlot {
+            address: "192.168.1.10".into(),
+            port: 47989,
+        }),
+        manual: Some(EndpointSlot {
+            address: "10.0.0.2".into(),
+            port: 48000,
+        }),
+        ipv6: Some(EndpointSlot {
+            address: "2001:db8::2".into(),
+            port: 47989,
+        }),
         // Duplicate of local to confirm dedup:
-        remote: Some(EndpointSlot { address: "192.168.1.10".into(), port: 47989 }),
+        remote: Some(EndpointSlot {
+            address: "192.168.1.10".into(),
+            port: 47989,
+        }),
         pinned: None,
     };
     let plan = probe_plan(&slots, true, Some(48000), 47984);
@@ -249,13 +263,19 @@ fn poll_policy_probe_plan_punches_now_and_tuple_transitions() {
 
     // Pinned suppresses all other slots.
     let mut pinned_slots = slots.clone();
-    pinned_slots.pinned = Some(EndpointSlot { address: "10.0.0.2".into(), port: 48000 });
+    pinned_slots.pinned = Some(EndpointSlot {
+        address: "10.0.0.2".into(),
+        port: 48000,
+    });
     let pinned_plan = probe_plan(&pinned_slots, true, Some(48000), 47984);
     assert_eq!(pinned_plan.len(), 1);
     assert_eq!(pinned_plan[0].slot, CandidateSlot::Pinned);
     assert_eq!(pinned_plan[0].https_port, 47984);
 
-    assert_eq!(port_matches_active_address(false, Some(47989), 47989, 47984), 0);
+    assert_eq!(
+        port_matches_active_address(false, Some(47989), 47989, 47984),
+        0
+    );
     assert!(!punches_now(false, false, false));
     assert!(punches_now(true, true, false));
     assert!(punches_now(true, false, true));
@@ -268,7 +288,7 @@ fn poll_policy_probe_plan_punches_now_and_tuple_transitions() {
     let mut tuple = PollTupleState::default();
     assert!(!tuple.record_poll_failure(true)); // 1
     assert!(!tuple.record_poll_failure(true)); // 2
-    assert!(tuple.record_poll_failure(true));  // offline after threshold
+    assert!(tuple.record_poll_failure(true)); // offline after threshold
     assert_eq!(tuple.state, HostReachState::Offline);
     tuple.record_poll_success(1_000);
     assert_eq!(tuple.state, HostReachState::Online);
@@ -289,19 +309,34 @@ fn poll_policy_probe_plan_punches_now_and_tuple_transitions() {
 #[test]
 fn power_and_update_tracker_handle_suspend_and_waiting_budgets() {
     use super::{
-        classify_sleep_unavailable, sleep_option, SleepOfferState, SleepUnavailableReason,
-        TokenStamp, UpdateStepAction, UpdateTracker, SLEEP_TOKEN_REFRESH_MS,
+        SLEEP_TOKEN_REFRESH_MS, SleepOfferState, SleepUnavailableReason, TokenStamp,
+        UpdateStepAction, UpdateTracker, classify_sleep_unavailable, sleep_option,
     };
     use crate::http::{Evidence, HostCapabilities, HostUpdate};
 
-    let stamp = TokenStamp { mono_ms: 10_000, wall_ms: 1_000_000 };
-    assert!(!stamp.is_stale(10_000 + SLEEP_TOKEN_REFRESH_MS - 1, 1_000_000 + SLEEP_TOKEN_REFRESH_MS - 1));
+    let stamp = TokenStamp {
+        mono_ms: 10_000,
+        wall_ms: 1_000_000,
+    };
+    assert!(!stamp.is_stale(
+        10_000 + SLEEP_TOKEN_REFRESH_MS - 1,
+        1_000_000 + SLEEP_TOKEN_REFRESH_MS - 1
+    ));
     // Wall clock jump triggers refresh even if monotonic didn't advance.
     assert!(stamp.is_stale(10_500, 1_000_000 + SLEEP_TOKEN_REFRESH_MS));
 
-    assert_eq!(classify_sleep_unavailable(false, false), SleepUnavailableReason::Unsupported);
-    assert_eq!(classify_sleep_unavailable(true, false), SleepUnavailableReason::NotAllowed);
-    assert_eq!(classify_sleep_unavailable(true, true), SleepUnavailableReason::Busy);
+    assert_eq!(
+        classify_sleep_unavailable(false, false),
+        SleepUnavailableReason::Unsupported
+    );
+    assert_eq!(
+        classify_sleep_unavailable(true, false),
+        SleepUnavailableReason::NotAllowed
+    );
+    assert_eq!(
+        classify_sleep_unavailable(true, true),
+        SleepUnavailableReason::Busy
+    );
 
     let caps_denied = HostCapabilities::from_evidence(Evidence {
         paired: true,
@@ -311,8 +346,14 @@ fn power_and_update_tracker_handle_suspend_and_waiting_budgets() {
         sleep_allowed: false,
         ..Evidence::default()
     });
-    assert_eq!(sleep_option(true, true, Some(&caps_denied)), SleepOfferState::PermissionDenied);
-    assert_eq!(sleep_option(false, true, Some(&caps_denied)), SleepOfferState::Hidden);
+    assert_eq!(
+        sleep_option(true, true, Some(&caps_denied)),
+        SleepOfferState::PermissionDenied
+    );
+    assert_eq!(
+        sleep_option(false, true, Some(&caps_denied)),
+        SleepOfferState::Hidden
+    );
 
     let caps_offered = HostCapabilities::from_evidence(Evidence {
         paired: true,
@@ -322,7 +363,10 @@ fn power_and_update_tracker_handle_suspend_and_waiting_budgets() {
         sleep_allowed: true,
         ..Evidence::default()
     });
-    assert_eq!(sleep_option(true, true, Some(&caps_offered)), SleepOfferState::Offered);
+    assert_eq!(
+        sleep_option(true, true, Some(&caps_offered)),
+        SleepOfferState::Offered
+    );
 
     let mut tracker = UpdateTracker::with_limits("3.5.0", 2, 4);
     let waiting_reply = HostUpdate {
@@ -334,30 +378,40 @@ fn power_and_update_tracker_handle_suspend_and_waiting_budgets() {
     };
     assert_eq!(
         tracker.step(None, Some(&waiting_reply)),
-        UpdateStepAction::Waiting { reason: "Stream running".into() }
+        UpdateStepAction::Waiting {
+            reason: "Stream running".into()
+        }
     );
     // Repeated waiting polls do not consume counted budget until max_polls.
-    assert_eq!(tracker.step(None, Some(&waiting_reply)), UpdateStepAction::Continue);
+    assert_eq!(
+        tracker.step(None, Some(&waiting_reply)),
+        UpdateStepAction::Continue
+    );
     assert_eq!(tracker.counted, 0);
     // Once gone and version matches target, it completes.
     assert_eq!(tracker.step(None, None), UpdateStepAction::Continue);
     assert!(tracker.gone);
     assert_eq!(
         tracker.step(Some("v3.5.0"), None),
-        UpdateStepAction::Back { version: "3.5.0".into() }
+        UpdateStepAction::Back {
+            version: "3.5.0".into()
+        }
     );
 }
 
 #[test]
 fn pairing_and_invite_policies_sanitize_classify_and_track_generations() {
     use super::{
-        already_paired, classify_invite_error, classify_pairing_failure, classify_unpair,
-        invite_claims_known_pc, is_tunnel_address, strip_bidi_controls, InviteErrorKind,
-        PairFailureKind, PairFailureState, PairingWatchCommand, PairingWatchFinish,
-        PairingWatchTracker, UnpairFailureKind, KNOWN_PC,
+        InviteErrorKind, KNOWN_PC, PairFailureKind, PairFailureState, PairingWatchCommand,
+        PairingWatchFinish, PairingWatchTracker, UnpairFailureKind, already_paired,
+        classify_invite_error, classify_pairing_failure, classify_unpair, invite_claims_known_pc,
+        is_tunnel_address, strip_bidi_controls,
     };
 
-    assert_eq!(strip_bidi_controls("PC\u{202E}txt\u{200D}🎮\u{2066}"), "PCtxt\u{200D}🎮");
+    assert_eq!(
+        strip_bidi_controls("PC\u{202E}txt\u{200D}🎮\u{2066}"),
+        "PCtxt\u{200D}🎮"
+    );
     assert!(!already_paired(true, true, false));
     assert!(already_paired(true, true, true));
     assert_eq!(
@@ -374,12 +428,21 @@ fn pairing_and_invite_policies_sanitize_classify_and_track_generations() {
         panic!("expected StartPoll");
     };
     watch.pause();
-    assert_eq!(watch.finish_poll(g1, vec!["req1".into()]), PairingWatchFinish::Stale);
+    assert_eq!(
+        watch.finish_poll(g1, vec!["req1".into()]),
+        PairingWatchFinish::Stale
+    );
     let PairingWatchCommand::StartPoll { generation: g2 } = watch.begin_poll(1_500, true) else {
         panic!("expected StartPoll after pause");
     };
-    assert_eq!(watch.finish_poll(g2, vec!["req1".into()]), PairingWatchFinish::Changed);
-    assert_eq!(watch.begin_poll(2_000, false), PairingWatchCommand::PublishEmpty);
+    assert_eq!(
+        watch.finish_poll(g2, vec!["req1".into()]),
+        PairingWatchFinish::Changed
+    );
+    assert_eq!(
+        watch.begin_poll(2_000, false),
+        PairingWatchCommand::PublishEmpty
+    );
 
     assert_eq!(classify_invite_error(KNOWN_PC), InviteErrorKind::KnownPc);
     assert!(invite_claims_known_pc(Some([1u8; 32]), [2u8; 32]));
@@ -391,7 +454,9 @@ fn pairing_and_invite_policies_sanitize_classify_and_track_generations() {
 
 #[test]
 fn sync_slots_from_shared_never_promotes_other_addresses_ipv6_with_default_port() {
-    use crate::hosts::{sync_shared_from_slots, sync_slots_from_shared, HostSlots, SharedHostFields};
+    use crate::hosts::{
+        HostSlots, SharedHostFields, sync_shared_from_slots, sync_slots_from_shared,
+    };
 
     let mut shared = SharedHostFields {
         unique_id: "u-v6-other".into(),
@@ -402,7 +467,10 @@ fn sync_slots_from_shared_never_promotes_other_addresses_ipv6_with_default_port(
     };
     let mut slots = HostSlots::default();
     sync_slots_from_shared(&shared, &mut slots);
-    assert_eq!(slots.ipv6, None, "other_addresses IPv6 must not become ipv6 slot");
+    assert_eq!(
+        slots.ipv6, None,
+        "other_addresses IPv6 must not become ipv6 slot"
+    );
 
     sync_shared_from_slots(&mut shared, &slots);
     assert_eq!(shared.address, "", "primary address must stay empty");
@@ -412,8 +480,8 @@ fn sync_slots_from_shared_never_promotes_other_addresses_ipv6_with_default_port(
 #[test]
 fn cgnat_tailscale_classification_and_extra_endpoint_probing() {
     use super::{
-        is_cgnat_ipv4, is_overlay_ip, is_site_local_ip, probe_plan_with_extras, public_ipv4,
-        CandidateSlot, EndpointSlot, HostSlots,
+        CandidateSlot, EndpointSlot, HostSlots, is_cgnat_ipv4, is_overlay_ip, is_site_local_ip,
+        probe_plan_with_extras, public_ipv4,
     };
     use std::net::{IpAddr, Ipv4Addr};
 
@@ -426,31 +494,52 @@ fn cgnat_tailscale_classification_and_extra_endpoint_probing() {
     assert_eq!(public_ipv4("100.127.255.254"), None);
     assert_eq!(public_ipv4("100.128.0.1"), Some("100.128.0.1".into()));
     assert!(is_overlay_ip("100.100.1.2".parse::<IpAddr>().unwrap()));
-    assert!(is_overlay_ip("fd7a:115c:a1e0::42".parse::<IpAddr>().unwrap()));
+    assert!(is_overlay_ip(
+        "fd7a:115c:a1e0::42".parse::<IpAddr>().unwrap()
+    ));
     assert!(!is_site_local_ip("100.100.1.2".parse::<IpAddr>().unwrap()));
-    assert!(!is_site_local_ip("fd7a:115c:a1e0::42".parse::<IpAddr>().unwrap()));
+    assert!(!is_site_local_ip(
+        "fd7a:115c:a1e0::42".parse::<IpAddr>().unwrap()
+    ));
     assert!(is_site_local_ip("fd12:3456::1".parse::<IpAddr>().unwrap()));
 
     // 3+ host endpoints: LAN + Tailscale + WAN + extra saved addresses are all probed.
     let slots = HostSlots {
-        local: Some(EndpointSlot { address: "192.168.1.10".into(), port: 47989 }),
-        manual: Some(EndpointSlot { address: "100.64.1.2".into(), port: 47989 }),
+        local: Some(EndpointSlot {
+            address: "192.168.1.10".into(),
+            port: 47989,
+        }),
+        manual: Some(EndpointSlot {
+            address: "100.64.1.2".into(),
+            port: 47989,
+        }),
         ipv6: None,
-        remote: Some(EndpointSlot { address: "8.8.4.4".into(), port: 47989 }),
+        remote: Some(EndpointSlot {
+            address: "8.8.4.4".into(),
+            port: 47989,
+        }),
         pinned: None,
     };
     let extras = vec![
-        "192.168.1.10".into(),      // duplicate of local
-        "10.0.0.50".into(),         // extra LAN
-        "100.100.5.6".into(),       // extra Tailscale
-        "1.1.1.1".into(),           // extra WAN
-        "2001:db8::9".into(),       // extra IPv6
+        "192.168.1.10".into(), // duplicate of local
+        "10.0.0.50".into(),    // extra LAN
+        "100.100.5.6".into(),  // extra Tailscale
+        "1.1.1.1".into(),      // extra WAN
+        "2001:db8::9".into(),  // extra IPv6
     ];
     let plan = probe_plan_with_extras(&slots, &extras, 47989, false, None, 0);
     let addrs: Vec<&str> = plan.iter().map(|c| c.address.as_str()).collect();
     assert_eq!(
         addrs,
-        vec!["192.168.1.10", "100.64.1.2", "8.8.4.4", "10.0.0.50", "100.100.5.6", "1.1.1.1", "2001:db8::9"]
+        vec![
+            "192.168.1.10",
+            "100.64.1.2",
+            "8.8.4.4",
+            "10.0.0.50",
+            "100.100.5.6",
+            "1.1.1.1",
+            "2001:db8::9"
+        ]
     );
     assert_eq!(plan[3].slot, CandidateSlot::Manual);
     assert_eq!(plan[4].slot, CandidateSlot::Manual);
@@ -459,8 +548,157 @@ fn cgnat_tailscale_classification_and_extra_endpoint_probing() {
 
     // Pinned address still suppresses all extra candidates.
     let mut pinned = slots;
-    pinned.pinned = Some(EndpointSlot { address: "100.64.1.2".into(), port: 47989 });
+    pinned.pinned = Some(EndpointSlot {
+        address: "100.64.1.2".into(),
+        port: 47989,
+    });
     let pinned_plan = probe_plan_with_extras(&pinned, &extras, 47989, false, None, 0);
     assert_eq!(pinned_plan.len(), 1);
     assert_eq!(pinned_plan[0].slot, CandidateSlot::Pinned);
+}
+
+#[test]
+fn filter_probe_plan_for_vpn_skips_wan_when_local_or_manual_present_and_keeps_remote_only() {
+    use super::{
+        CandidateSlot, EndpointSlot, HostSlots, filter_probe_plan_for_vpn, probe_plan_with_extras,
+    };
+
+    let mixed = HostSlots {
+        local: Some(EndpointSlot {
+            address: "192.168.178.20".into(),
+            port: 47989,
+        }),
+        manual: Some(EndpointSlot {
+            address: "100.64.1.2".into(),
+            port: 47989,
+        }),
+        ipv6: Some(EndpointSlot {
+            address: "2a02:8109::5".into(),
+            port: 47989,
+        }),
+        remote: Some(EndpointSlot {
+            address: "84.132.10.20".into(),
+            port: 47989,
+        }),
+        pinned: None,
+    };
+    let extras = vec![
+        "fd7a:115c:a1e0::42".into(), // Tailscale overlay IPv6 (non-WAN)
+        "fd00::10".into(),           // ULA IPv6 (non-WAN)
+        "fe80::1%wlan0".into(),      // link-local IPv6 (non-WAN)
+        "1.1.1.1".into(),            // extra public IPv4 WAN
+        "2001:db8::9".into(),        // extra global IPv6 WAN
+    ];
+    let full = probe_plan_with_extras(&mixed, &extras, 47989, false, None, 0);
+
+    // VPN off: every candidate remains in order.
+    let off = filter_probe_plan_for_vpn(full.clone(), false, None);
+    assert_eq!(off.len(), full.len());
+
+    // VPN on with Local/Manual present: public Remote and global WAN IPv6 are dropped,
+    // while Local, Manual, and private/overlay/link-local IPv6 stay.
+    let on = filter_probe_plan_for_vpn(full.clone(), true, None);
+    let on_addrs: Vec<&str> = on.iter().map(|c| c.address.as_str()).collect();
+    assert_eq!(
+        on_addrs,
+        vec![
+            "192.168.178.20",
+            "100.64.1.2",
+            "fd7a:115c:a1e0::42",
+            "fd00::10",
+            "fe80::1%wlan0",
+        ]
+    );
+    assert!(on.iter().all(|c| c.slot != CandidateSlot::Remote));
+
+    // VPN on while already Online on a WAN address: WAN candidates stay intact so
+    // enabling a commercial/ad-block VPN mid-session does not drop the online host.
+    let active_wan = filter_probe_plan_for_vpn(full, true, Some("84.132.10.20"));
+    assert!(active_wan.iter().any(|c| c.slot == CandidateSlot::Remote));
+
+    // VPN on with Manual-only + Remote: Remote is dropped so VPN probes only Manual.
+    let manual_plus_remote = HostSlots {
+        manual: Some(EndpointSlot {
+            address: "192.168.178.20".into(),
+            port: 47989,
+        }),
+        remote: Some(EndpointSlot {
+            address: "84.132.10.20".into(),
+            port: 47989,
+        }),
+        ..Default::default()
+    };
+    let manual_filtered = filter_probe_plan_for_vpn(
+        probe_plan_with_extras(&manual_plus_remote, &[], 47989, false, None, 0),
+        true,
+        None,
+    );
+    assert_eq!(
+        manual_filtered
+            .iter()
+            .map(|c| c.address.as_str())
+            .collect::<Vec<_>>(),
+        vec!["192.168.178.20"]
+    );
+
+    // VPN on with Remote-only (and global IPv6, no Local/Manual): WAN candidates stay
+    // intact so remote-only hosts remain reachable over ad-blocker/commercial VPNs.
+    let remote_only = HostSlots {
+        ipv6: Some(EndpointSlot {
+            address: "2a02:8109::5".into(),
+            port: 47989,
+        }),
+        remote: Some(EndpointSlot {
+            address: "84.132.10.20".into(),
+            port: 47989,
+        }),
+        ..Default::default()
+    };
+    let remote_filtered = filter_probe_plan_for_vpn(
+        probe_plan_with_extras(&remote_only, &[], 47989, false, None, 0),
+        true,
+        None,
+    );
+    assert_eq!(remote_filtered.len(), 2);
+
+    // VPN on with an explicit Pinned public endpoint: preserved (user explicitly pinned it).
+    let pinned_wan = HostSlots {
+        local: Some(EndpointSlot {
+            address: "192.168.178.20".into(),
+            port: 47989,
+        }),
+        remote: Some(EndpointSlot {
+            address: "84.132.10.20".into(),
+            port: 47989,
+        }),
+        pinned: Some(EndpointSlot {
+            address: "84.132.10.20".into(),
+            port: 47989,
+        }),
+        ..Default::default()
+    };
+    let pinned_wan_kept = filter_probe_plan_for_vpn(
+        probe_plan_with_extras(&pinned_wan, &[], 47989, false, None, 0),
+        true,
+        None,
+    );
+    assert_eq!(pinned_wan_kept.len(), 1);
+    assert_eq!(pinned_wan_kept[0].slot, CandidateSlot::Pinned);
+    assert_eq!(pinned_wan_kept[0].address, "84.132.10.20");
+
+    let pinned_lan = HostSlots {
+        pinned: Some(EndpointSlot {
+            address: "192.168.178.20".into(),
+            port: 47989,
+        }),
+        ..Default::default()
+    };
+    let pinned_lan_kept = filter_probe_plan_for_vpn(
+        probe_plan_with_extras(&pinned_lan, &[], 47989, false, None, 0),
+        true,
+        None,
+    );
+    assert_eq!(pinned_lan_kept.len(), 1);
+    assert_eq!(pinned_lan_kept[0].slot, CandidateSlot::Pinned);
+    assert_eq!(pinned_lan_kept[0].address, "192.168.178.20");
 }

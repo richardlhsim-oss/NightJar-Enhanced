@@ -10,6 +10,7 @@ import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
+import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.nvstream.wol.WakeTargets;
 import com.limelight.preferences.AddComputerManually;
 import com.limelight.preferences.HostStreamSettings;
@@ -62,13 +63,13 @@ final class PcViewActions {
     }
 
     void showPairingGuide() {
-        new NavigationDialogBuilder(view)
+        UiHelper.showDialog(view, new NavigationDialogBuilder(view)
                 .setTitle(R.string.guide_title)
                 .setMessage(R.string.guide_text)
                 .setPositiveButton(R.string.guide_done, null)
                 .setNeutralButton(R.string.guide_troubleshooting,
                         (dialog, which) -> HelpLauncher.showHelp(view))
-                .show();
+                .create());
     }
 
     void doAppList(ComputerDetails computer, boolean newlyPaired, boolean showHiddenGames) {
@@ -113,11 +114,17 @@ final class PcViewActions {
                 return true;
 
             case HostMenu.WAKE:
-                view.doWakeOnLan(computer.details);
+                if (WakeOnLanSender.isEnabled(view)) {
+                    view.doWakeOnLan(computer.details);
+                }
                 return true;
 
             case HostMenu.SLEEP:
                 view.hostActions.sleep(computer.details);
+                return true;
+
+            case HostMenu.HIBERNATE:
+                view.hostActions.pcPower(computer.details, NativePcPower.Action.HIBERNATE);
                 return true;
 
             case HostMenu.RESTART:
@@ -146,6 +153,10 @@ final class PcViewActions {
 
             case HostMenu.FILES:
                 view.startActivity(FileTransferActivity.forPc(view, computer.details.uuid));
+                return true;
+
+            case HostMenu.WEB_UI:
+                HostWebUiActivity.openForComputer(view, computer.details);
                 return true;
 
             case HostMenu.REMOVE:
@@ -209,7 +220,7 @@ final class PcViewActions {
                 break;
             case WAKING:
             case OFFLINE:
-                if (WakeTargets.hasMac(view, computer.details)) {
+                if (WakeOnLanSender.isEnabled(view) && WakeTargets.hasMac(view, computer.details)) {
                     view.doWakeOnLan(computer.details);
                 } else {
                     view.showComputerMenu(computer);

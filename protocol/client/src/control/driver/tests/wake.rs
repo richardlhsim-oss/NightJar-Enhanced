@@ -18,6 +18,7 @@ fn with_input_wakes_control_thread_and_flushes_immediately() {
         encryption_enabled: crate::control::negotiation::encryption::CONTROL_V2,
         control_messages: Vec::new(),
         client_roaming: false,
+        direct_input: false,
         cursor_shape_large: false,
         cursor_state: false,
     };

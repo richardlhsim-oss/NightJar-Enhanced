@@ -19,6 +19,10 @@ import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Map;
 
+/**
+ * Formats compact, micro, statistics, and debug performance-overlay text, stream health badges,
+ * and host hardware metrics for display over a stream.
+ */
 public final class PerformanceOverlay {
     /** One line: rendered FPS, network round trip and frame loss behind a health dot. The default. */
     public static final String MODE_COMPACT = "compact";
@@ -258,6 +262,46 @@ public final class PerformanceOverlay {
         return TextUtils.concat(statistics, "\n", context.getString(R.string.perf_overlay_decoder_drops, decoderDrops));
     }
 
+    /**
+     * Formats clock-synced end-to-end capture-to-display (or capture-to-submit) latency with a
+     * conservative upward-rounded uncertainty bound matching desktop's {@code CaptureLatencyStats::format_hud}.
+     * The detailed custom HUD uses localized strings and the context's {@link Locale} decimal
+     * formatting. Debug mode ({@code includeP95}) keeps the
+     * concise diagnostic English format with p95.
+     */
+    public static String captureLatencyLine(Context context, boolean displayConfirmed, long medianUs, long p95Us,
+                                            long uncertaintyUs, boolean includeP95) {
+        if (medianUs < 0 || uncertaintyUs < 0) return null;
+        long medTenths = (medianUs + 50L) / 100L;
+        long boundTenths = (uncertaintyUs + 99L) / 100L;
+        if (!includeP95 && context != null) {
+            Locale locale = context.getResources().getConfiguration().locale;
+            String medStr = String.format(locale, "%.1f", medTenths / 10.0);
+            String boundStr = String.format(locale, "%.1f", boundTenths / 10.0);
+            return context.getString(
+                    displayConfirmed ? R.string.stats_capture_to_display : R.string.stats_capture_to_submit,
+                    medStr, boundStr);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("Latency: ")
+                .append(medTenths / 10L).append('.').append(medTenths % 10L)
+                .append(" ms (±")
+                .append(boundTenths / 10L).append('.').append(boundTenths % 10L)
+                .append(" ms)");
+        if (includeP95 && p95Us >= 0) {
+            long p95Tenths = (p95Us + 50L) / 100L;
+            sb.append(" · p95 ").append(p95Tenths / 10L).append('.').append(p95Tenths % 10L).append(" ms");
+        }
+        sb.append(displayConfirmed ? " capture to display" : " capture to submit");
+        return sb.toString();
+    }
+
+    /** English diagnostic overload matching Debug overlay formatting. */
+    public static String captureLatencyLine(boolean displayConfirmed, long medianUs, long p95Us,
+                                            long uncertaintyUs, boolean includeP95) {
+        return captureLatencyLine(null, displayConfirmed, medianUs, p95Us, uncertaintyUs, includeP95);
+    }
+
     public static Health health(float shownFps, float receivedFps, float networkMs, float frameLossPercent,
                                 float decodeMs) {
         return health(shownFps, receivedFps, -1, networkMs, frameLossPercent, decodeMs);
@@ -486,13 +530,20 @@ public final class PerformanceOverlay {
             hardware.append('\n').append(context.getString(R.string.hardware_sample,
                     metrics.sampledAtUnixMs, metrics.intervalMs));
         }
-        for (HardwareMetrics.Gpu gpu : metrics.gpus) {
+        for (int i = 0; i < metrics.gpus.size(); i++) {
+            HardwareMetrics.Gpu gpu = metrics.gpus.get(i);
             Map<String, Double> values = gpu.metrics;
             if (!debug) {
-                hardware.append('\n').append(context.getString(R.string.hardware_gpu_summary, gpu.id,
-                        hardwareValue(locale, values, "gpu_usage_percent", "%.1f"),
-                        hardwareValue(locale, values, "gpu_temperature_c", "%.1f"),
-                        hardwareValue(locale, values, "gpu_power_w", "%.1f")));
+                String usage = hardwareValue(locale, values, "gpu_usage_percent", "%.1f");
+                String temp = hardwareValue(locale, values, "gpu_temperature_c", "%.1f");
+                String power = hardwareValue(locale, values, "gpu_power_w", "%.1f");
+                if (!gpu.label.isEmpty()) {
+                    hardware.append('\n').append(context.getString(R.string.hardware_gpu_summary_named,
+                            gpu.label, usage, temp, power));
+                } else {
+                    hardware.append('\n').append(context.getString(R.string.hardware_gpu_summary,
+                            i + 1, usage, temp, power));
+                }
                 // The encoder load is left out where the PC sends none, as older PCs do.
                 if (values.containsKey("gpu_encoder_percent")) {
                     hardware.append(" · ").append(context.getString(R.string.hardware_gpu_encoder_summary,

@@ -142,7 +142,8 @@ fn a_rebind_applies_at_once_and_off_and_reset_hold() {
     assert_eq!(key_action(Scope::Stream, SDL_SCANCODE_F9, SDL_KMOD_LCTRL), Some(Action::Disconnect));
     assert_eq!(key_action(Scope::Stream, SDL_SCANCODE_F9, SDL_KMOD_NONE), None, "F9 alone goes to the game");
     assert_eq!(key_action(Scope::Stream, SDL_SCANCODE_Q, ctrl_alt_shift), None);
-    assert_eq!(chord_for(Scope::Stream, Action::Disconnect).map(Chord::text).as_deref(), Some("Ctrl+F9"));
+    let ctrl = if cfg!(target_os = "macos") { "Control" } else { "Ctrl" };
+    assert_eq!(chord_for(Scope::Stream, Action::Disconnect).map(Chord::text), Some(format!("{ctrl}+F9")));
     assert_eq!(record_hotkey("capture", &["F9".into(), "CTRL".into()]), Err(trf("Already used by {}", &[&tr(Action::Disconnect.label())])));
     assert_eq!(record_hotkey("capture", &["F9".into(), "CTRL".into(), "ALT".into(), "SHIFT".into(), "Q".into()]), Err(tr("Use 2 to 4 keys.").to_owned()));
     turn_off_hotkey("overlay").unwrap();
@@ -241,7 +242,8 @@ fn stream_key(action: Action) -> String {
 #[test]
 fn qwerty_keeps_every_name() {
     use_layout(&[]);
-    assert_eq!(chord_for(Scope::Stream, Action::Capture).map(Chord::text).as_deref(), Some("Ctrl+Alt+Shift+Z"));
+    let prefix = if cfg!(target_os = "macos") { "Control+Option+Shift" } else { "Ctrl+Alt+Shift" };
+    assert_eq!(chord_for(Scope::Stream, Action::Capture).map(Chord::text), Some(format!("{prefix}+Z")));
     for (action, key) in [(Action::StreamControls, "Tab"), (Action::StreamShortcuts, "H"), (Action::Disconnect, "Q"), (Action::Capture, "Z"), (Action::MouseMode, "M"),
         (Action::MouseModeLock, "A"), (Action::Overlay, "S"), (Action::SendClipboard, "V"), (Action::FetchClipboard, "C"), (Action::Fullscreen, "X"), (Action::Minimize, "D")] {
         assert_eq!(stream_key(action), key, "{action:?}");
@@ -256,14 +258,16 @@ fn qwerty_keeps_every_name() {
 #[test]
 fn qwertz_names_the_key_at_the_chords_place() {
     use_layout(&[(SDL_SCANCODE_Z, SDLK_Y), (SDL_SCANCODE_Y, SDLK_Z), (SDL_SCANCODE_SLASH, SDLK_MINUS), (SDL_SCANCODE_MINUS, SDL_Keycode(0xDF)), (SDL_SCANCODE_SEMICOLON, SDL_Keycode(0xF6))]);
-    assert_eq!(chord_for(Scope::Stream, Action::Capture).map(Chord::text).as_deref(), Some("Ctrl+Alt+Shift+Y"));
+    let prefix = if cfg!(target_os = "macos") { "Control+Option+Shift" } else { "Ctrl+Alt+Shift" };
+    let ctrl = if cfg!(target_os = "macos") { "Control" } else { "Ctrl" };
+    assert_eq!(chord_for(Scope::Stream, Action::Capture).map(Chord::text), Some(format!("{prefix}+Y")));
     let ctrl_alt_shift = SDL_Keymod(SDL_KMOD_LCTRL.0 | SDL_KMOD_LALT.0 | SDL_KMOD_LSHIFT.0);
     assert_eq!(key_action(Scope::Stream, SDL_SCANCODE_Z, ctrl_alt_shift), Some(Action::Capture), "the binding keeps its place");
     assert_eq!(key_action(Scope::Stream, SDL_SCANCODE_Y, ctrl_alt_shift), None);
-    assert_eq!(Chord::of_keys(&["CTRL".into(), "Y".into()]).text(), "Ctrl+Z");
-    assert_eq!(Chord::of_keys(&["CTRL".into(), "SLASH".into()]).text(), "Ctrl+-");
-    assert_eq!(Chord::of_keys(&["CTRL".into(), "SEMICOLON".into()]).text(), "Ctrl+Ö");
-    assert_eq!(Chord::of_keys(&["CTRL".into(), "MINUS".into()]).text(), "Ctrl+ß", "ß has no one-letter capital");
+    assert_eq!(Chord::of_keys(&["CTRL".into(), "Y".into()]).text(), format!("{ctrl}+Z"));
+    assert_eq!(Chord::of_keys(&["CTRL".into(), "SLASH".into()]).text(), format!("{ctrl}+-"));
+    assert_eq!(Chord::of_keys(&["CTRL".into(), "SEMICOLON".into()]).text(), format!("{ctrl}+Ö"));
+    assert_eq!(Chord::of_keys(&["CTRL".into(), "MINUS".into()]).text(), format!("{ctrl}+ß"), "ß has no one-letter capital");
     assert_eq!(stream_key(Action::Disconnect), "Q");
     use_layout(&[]);
 }

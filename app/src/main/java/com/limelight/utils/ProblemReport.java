@@ -18,16 +18,24 @@ import com.limelight.nvstream.jni.StreamEngine;
 import com.limelight.ui.NavigationDialogBuilder;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * Collects redacted decoder, audio, microphone, controller, USB, and crash diagnostics and
+ * exports or sends problem reports and latency CSVs to a paired PC.
+ */
 public final class ProblemReport {
     private static volatile String decoderDiagnostics = "No decoder configured in this app process.";
     private static volatile String audioDiagnostics = "No audio output configured in this app process.";
+    private static volatile String microphoneDiagnostics = "";
     private static volatile String streamDiagnostics = "";
     private static final int MAX_CONTROLLER_RUMBLE_ENTRIES = 8;
     private static final java.util.LinkedHashMap<String, String> CONTROLLER_RUMBLE =
+            new java.util.LinkedHashMap<>();
+    private static final java.util.LinkedHashMap<String, String> CONTROLLER_MOTION =
             new java.util.LinkedHashMap<>();
 
     public static void setDecoderDiagnostics(String diagnostics) {
@@ -37,6 +45,19 @@ public final class ProblemReport {
 
     public static void setAudioDiagnostics(String diagnostics) {
         audioDiagnostics = diagnostics;
+    }
+
+    /** Records privacy-safe microphone input route and attached input kinds for ProblemReport. */
+    public static void setMicrophoneDiagnostics(String diagnostics) {
+        microphoneDiagnostics = diagnostics == null ? "" : diagnostics;
+    }
+
+    static String microphoneDiagnosticsSection() {
+        String raw = microphoneDiagnostics;
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String safe = RedactedLog.redact(raw.trim());
+        if (safe == null || safe.isEmpty()) return "";
+        return "Last microphone configuration:\n" + safe + "\n\n";
     }
 
     /** Records a redacted stream & device diagnostics snapshot from an active stream for ProblemReport. */
@@ -98,6 +119,45 @@ public final class ProblemReport {
         return out.length() > "Controller rumble diagnostics:\n".length() ? out.append('\n').toString() : "";
     }
 
+    /** Records privacy-safe controller and device gyroscope availability and fallback state for ProblemReport. */
+    public static void recordControllerMotion(String key, String summary) {
+        if (key == null || key.isEmpty() || summary == null || summary.isEmpty()) return;
+        synchronized (CONTROLLER_MOTION) {
+            CONTROLLER_MOTION.remove(key);
+            if (CONTROLLER_MOTION.size() >= MAX_CONTROLLER_RUMBLE_ENTRIES) {
+                java.util.Iterator<String> it = CONTROLLER_MOTION.keySet().iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            CONTROLLER_MOTION.put(key, summary);
+        }
+    }
+
+    static void clearControllerMotionForTests() {
+        synchronized (CONTROLLER_MOTION) {
+            CONTROLLER_MOTION.clear();
+        }
+    }
+
+    /** Controller/device gyroscope sensor availability and fallback routes seen in this app process, or empty when none. */
+    static String controllerMotionSection() {
+        java.util.List<String> lines;
+        synchronized (CONTROLLER_MOTION) {
+            if (CONTROLLER_MOTION.isEmpty()) return "";
+            lines = new java.util.ArrayList<>(CONTROLLER_MOTION.values());
+        }
+        StringBuilder out = new StringBuilder("Controller motion diagnostics:\n");
+        for (String line : lines) {
+            String safe = RedactedLog.redact(line);
+            if (safe != null && !safe.isEmpty()) {
+                out.append(safe).append('\n');
+            }
+        }
+        return out.length() > "Controller motion diagnostics:\n".length() ? out.append('\n').toString() : "";
+    }
+
     /** The engine of the last stream, and why it could not start the stream if it did not. */
     static String engineSection() {
         return "Streaming engine for the last stream:\n" + StreamEngine.summary() + "\n\n";
@@ -133,14 +193,14 @@ public final class ProblemReport {
     }
 
     public static void show(Activity activity) {
-        new NavigationDialogBuilder(activity)
+        UiHelper.showDialog(activity, new NavigationDialogBuilder(activity)
                 .setTitle(R.string.report_problem)
                 .setMessage(R.string.report_problem_details)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.report_problem_share, (dialog, which) -> share(activity))
                 // A TV's share sheet may offer no app that takes a file: the report goes to a PC directly.
                 .setNeutralButton(R.string.files_share_label, (dialog, which) -> sendToPc(activity))
-                .show();
+                .create());
     }
 
     static void share(Activity activity) {
@@ -175,22 +235,106 @@ public final class ProblemReport {
                 .setType("text/plain").putExtra(Intent.EXTRA_STREAM, report);
     }
 
+    public static Intent sendLatencyCsvToPcIntent(Context context, Uri csv) {
+        return new Intent(Intent.ACTION_SEND).setClassName(context, FileTransferActivity.REPORT_ALIAS)
+                .setType("text/csv").putExtra(Intent.EXTRA_STREAM, csv);
+    }
+
+    /**
+     * Copies a completed latency CSV into the reports provider folder off the UI thread and opens
+     * Send to PC through {@link FileTransferActivity#REPORT_ALIAS} so Android TV devices without a
+     * document picker can transfer diagnostics directly to a PC (nightjar#7).
+     */
+    public static void sendLatencyCsvToPc(Activity activity, File source) {
+        new Thread(() -> {
+            try {
+                Uri uri = copyLatencyCsv(activity, source);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    try {
+                        activity.startActivity(sendLatencyCsvToPcIntent(activity, uri));
+                    } catch (ActivityNotFoundException e) {
+                        Toast.makeText(activity, R.string.latency_csv_failed, Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (IOException e) {
+                LimeLog.warning("Unable to prepare latency CSV for Send to PC: " + e);
+                activity.runOnUiThread(() -> {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    Toast.makeText(activity, R.string.latency_csv_failed, Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "Latency CSV send to PC").start();
+    }
+
     /** The reports provider's root for the report (res/xml/report_paths.xml): cache-path "reports/" named so. */
     static final String REPORT_ROOT = "reports";
     static final String REPORT_NAME = "nightjar-problem.txt";
+    static final String LATENCY_CSV_REPORT_NAME = "nightjar-latency.csv";
 
     private static File reportFile(Context context) {
         return new File(new File(context.getCacheDir(), REPORT_ROOT), REPORT_NAME);
     }
 
+    private static File latencyCsvReportFile(Context context) {
+        return new File(new File(context.getCacheDir(), REPORT_ROOT), LATENCY_CSV_REPORT_NAME);
+    }
+
     /**
-     * The report's content URI, the one file of the reports provider that Send to PC may send: what
-     * FileProvider.getUriForFile gives for {@link #reportFile} (root name, then the file's path under the root),
-     * built here because FileProvider cannot place a Windows path under its root in unit tests.
+     * The report's content URI, one of the two fixed files of the reports provider that Send to PC may
+     * send: what FileProvider.getUriForFile gives for {@link #reportFile} (root name, then the file's
+     * path under the root), built here because FileProvider cannot place a Windows path under its root
+     * in unit tests.
      */
     public static Uri reportUri() {
         return new Uri.Builder().scheme("content").authority(BuildConfig.APPLICATION_ID + ".reports")
                 .appendPath(REPORT_ROOT).appendPath(REPORT_NAME).build();
+    }
+
+    /** The latency CSV's content URI served by the reports provider for Send to PC (nightjar#7). */
+    public static Uri latencyCsvUri() {
+        return new Uri.Builder().scheme("content").authority(BuildConfig.APPLICATION_ID + ".reports")
+                .appendPath(REPORT_ROOT).appendPath(LATENCY_CSV_REPORT_NAME).build();
+    }
+
+    /** The exact Nightjar-owned report URIs allowed through {@link FileTransferActivity#REPORT_ALIAS}. */
+    public static Uri[] reportUris() {
+        return new Uri[] {reportUri(), latencyCsvUri()};
+    }
+
+    private static final Object LATENCY_CSV_COPY_LOCK = new Object();
+
+    static Uri copyLatencyCsv(Context context, File source) throws IOException {
+        synchronized (LATENCY_CSV_COPY_LOCK) {
+            File target = latencyCsvReportFile(context);
+            File directory = target.getParentFile();
+            if (!directory.isDirectory() && !directory.mkdirs()) {
+                throw new IOException("Cannot create report directory");
+            }
+            File temp = new File(directory, LATENCY_CSV_REPORT_NAME + ".tmp");
+            try (FileInputStream input = new FileInputStream(source);
+                 FileOutputStream output = new FileOutputStream(temp)) {
+                byte[] buffer = new byte[16384];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            } catch (IOException e) {
+                temp.delete();
+                throw e;
+            }
+            if (!temp.renameTo(target)) {
+                if (target.exists() && !target.delete()) {
+                    temp.delete();
+                    throw new IOException("Cannot replace previous latency CSV");
+                }
+                if (!temp.renameTo(target)) {
+                    temp.delete();
+                    throw new IOException("Cannot move latency CSV into place");
+                }
+            }
+            return latencyCsvUri();
+        }
     }
 
     /** The report's opening lines; the device line names exactly what device-specific fixes are gated on. */
@@ -214,7 +358,9 @@ public final class ProblemReport {
                 + streamDiagnosticsSection()
                 + "Last decoder configuration:\n" + decoderDiagnostics + "\n\n"
                 + "Last audio configuration:\n" + audioDiagnostics + "\n\n"
+                + microphoneDiagnosticsSection()
                 + controllerRumbleSection()
+                + controllerMotionSection()
                 + usbDiagnosticsSection()
                 + LimeLog.getRedactedLog() + "\n\nLast crash record:\n" + CrashCapture.lastReport(activity);
         try (FileOutputStream output = new FileOutputStream(report)) {

@@ -24,6 +24,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarPolicyJni;
 import com.limelight.preferences.HdrFormatChoice;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.ui.StreamMessages;
 
 /**
  * Manages MediaCodec format creation, low-latency configuration and parameter
@@ -31,6 +32,9 @@ import com.limelight.preferences.PreferenceConfiguration;
  * metadata updates for {@link MediaCodecDecoderRenderer}.
  */
 final class MediaCodecSession {
+    // How long stop() waits for the renderer thread before abandoning it (see stop()).
+    private static final long RENDERER_JOIN_MS = 2000L;
+
     private final MediaCodecDecoderRenderer r;
 
     // Why the last setup() failed, for the stream dialog; null when it did not. The last codec
@@ -107,20 +111,10 @@ final class MediaCodecSession {
                     MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvav110 :
                     MediaCodecInfo.CodecProfileLevel.DolbyVisionProfileDvheSt;
             videoFormat.setInteger(MediaFormat.KEY_PROFILE, dvProfile);
-            if (av1) {
-                // Per AOSP MediaCodec::extractCSD (stops at the first missing csd-N) and AndroidX
-                // Media3 (#2830, #3153), AV1-based Dolby Vision Profile 10 delivers Sequence Header
-                // and RPU OBUs in-band with keyframes without csd-0/csd-2; forwarding synthetic
-                // av1C in csd-0 to the underlying AV1 decoder causes c2.dolby.vision.decoder to
-                // fail (nightjar#249).
-                int maxAdvertised = MediaCodecDiscovery.maxDolbyVisionLevel(r.dolbyVisionAv1Decoder, dvProfile);
-                if (maxAdvertised > 0) {
-                    int levelFlag = dolbyVisionLevelFlag(r.initialWidth, r.initialHeight, r.refreshRate, maxAdvertised);
-                    if (levelFlag != 0) {
-                        videoFormat.setInteger(MediaFormat.KEY_LEVEL, levelFlag);
-                    }
-                }
-            }
+            // Match Dolby's Media3 MediaCodecVideoRenderer, AOSP MediaCodec::extractCSD (stops at
+            // the first missing csd-N), AndroidX Media3 (#2830, #3153), and Nightjar's working
+            // HEVC Profile 8.1 path: omit KEY_LEVEL and synthetic csd-0/csd-2 for AV1 Dolby
+            // Vision Profile 10 (nightjar#249) — Sequence Header and RPU OBUs arrive in-band.
         } else if (shouldRequestHdr10PlusProfile(mimeType)) {
             videoFormat.setInteger(MediaFormat.KEY_PROFILE, hdr10PlusProfileForMime(mimeType));
         }
@@ -145,47 +139,6 @@ final class MediaCodecSession {
                 r.codecSelector.assumesHdr());
 
         return videoFormat;
-    }
-
-    /**
-     * Picks the lowest {@link MediaCodecInfo.CodecProfileLevel} Dolby Vision level flag that covers
-     * {@code width x height @ fps}, clamped to {@code maxAdvertised} when non-zero.
-     */
-    static int dolbyVisionLevelFlag(int width, int height, int fps, int maxAdvertised) {
-        long pixelsPerSec = (long) Math.max(1, width) * Math.max(1, height) * Math.max(1, fps);
-        int maxDim = Math.max(width, height);
-        int flag;
-        if (maxDim <= 1280 && pixelsPerSec <= 22_118_400L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelHd24;
-        } else if (maxDim <= 1280 && pixelsPerSec <= 27_648_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelHd30;
-        } else if (maxDim <= 1920 && pixelsPerSec <= 49_766_400L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd24;
-        } else if (maxDim <= 1920 && pixelsPerSec <= 62_208_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd30;
-        } else if (maxDim <= 1920 && pixelsPerSec <= 124_416_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelFhd60;
-        } else if (maxDim <= 3840 && pixelsPerSec <= 199_065_600L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd24;
-        } else if (maxDim <= 3840 && pixelsPerSec <= 248_832_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd30;
-        } else if (maxDim <= 3840 && pixelsPerSec <= 398_131_200L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd48;
-        } else if (maxDim <= 3840 && pixelsPerSec <= 497_664_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd60;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && maxDim <= 3840 && pixelsPerSec <= 995_328_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd120;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && maxDim <= 7680 && pixelsPerSec <= 995_328_000L) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevel8k30;
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevel8k60;
-        } else {
-            flag = MediaCodecInfo.CodecProfileLevel.DolbyVisionLevelUhd60;
-        }
-        if (maxAdvertised > 0 && flag > maxAdvertised) {
-            flag = maxAdvertised;
-        }
-        return flag;
     }
 
     static int hdr10PlusProfileForMime(String mimeType) {
@@ -254,10 +207,12 @@ final class MediaCodecSession {
             if (r.upscalingPolicy.getReason() != UpscalingPolicy.Reason.NONE) r.vulkanHelper.closeUpscaler();
         }
         if (r.wantVulkan && r.vulkanRenderer == null) {
-            r.vulkanRenderer = r.vulkanHelper.createVulkanRenderer();
+            VulkanRendererBridge created = r.vulkanHelper.createVulkanRenderer();
+            r.reconfigure.publishVulkanRenderer(created);
             if (r.vulkanRenderer != null) {
                 // Vulkan paces its own frames; stop any Choreographer thread started before a mid-stream switch.
                 r.vsyncPacer.quitChoreographerThread();
+                r.colorLut.applyToActivePresenter();
             } else {
                 r.wantVulkan = false;
                 String detail = VulkanRendererBridge.getLastError();
@@ -271,6 +226,7 @@ final class MediaCodecSession {
                 if (r.fullRangeFallbackAttempted) {
                     r.vulkanHelper.notifyFullRange(R.string.full_range_vulkan_unavailable);
                 }
+                r.colorLut.onPresenterHandedBackToDirect();
             }
         }
         Surface surface = r.vulkanRenderer != null ? r.vulkanRenderer.getDecoderSurface() :
@@ -373,7 +329,7 @@ final class MediaCodecSession {
     }
 
     private void noteConfigureError(MediaCodecInfo decoder, MediaFormat format, Exception e) {
-        e.printStackTrace();
+        LimeLog.severe("Decoder configure failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         lastConfigureError = e;
         LimeLog.warning("Decoder " + decoder.getName() + " rejected " + format + ": " + DecoderSetupFailure.describe(e));
     }
@@ -381,6 +337,12 @@ final class MediaCodecSession {
     boolean tryConfigureDecoder(MediaCodecInfo selectedDecoderInfo, MediaFormat format, boolean throwOnCodecError) {
         boolean configured = false;
         try {
+            if (r.decoderAbandoned) {
+                // The abandoned instance was dropped in cleanup and is never reused; this
+                // configure always creates a fresh one below.
+                LimeLog.warning("Configuring a fresh decoder after the previous one was abandoned unreleased");
+                r.decoderAbandoned = false;
+            }
             r.videoDecoder = MediaCodec.createByCodecName(selectedDecoderInfo.getName());
             if (!configureAndStartDecoder(format)) {
                 return false;
@@ -425,16 +387,18 @@ final class MediaCodecSession {
 
     static boolean lowLatencyOptions(MediaFormat format, MediaCodecInfo decoder, int tryNumber,
                                      PreferenceConfiguration prefs, boolean vendorLowLatency) {
+        int hevcLowLatencyMode = prefs != null ? prefs.hevcLowLatency() : PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO;
         return MediaCodecHelper.setDecoderLowLatencyOptions(format, decoder, tryNumber,
                 !MediaCodecHelper.hasLowLatencyCorruptingDecoder(),
-                vendorLowLatency, true, PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO);
+                vendorLowLatency, true, hevcLowLatencyMode);
     }
 
     private List<String> vendorAddedKeys(List<String> triedKeys, String mimeType, MediaCodecInfo decoder, int tryNumber,
                                          List<String> vendorParams) {
+        int hevcLowLatencyMode = r.prefs != null ? r.prefs.hevcLowLatency() : PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO;
         return MediaCodecHelper.vendorAddedKeys(triedKeys, createBaseMediaFormat(mimeType), decoder, tryNumber,
                 !MediaCodecHelper.hasLowLatencyCorruptingDecoder(), true,
-                PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO, vendorParams);
+                hevcLowLatencyMode, vendorParams);
     }
 
     boolean dropsVendorKeysAfterHang(String decoderName, String mimeType) {
@@ -639,6 +603,7 @@ final class MediaCodecSession {
         }
         if (!hevcLowLatencyAutoNoticeShown && "video/hevc".equals(mimeType) &&
                 selectedDecoderInfo != null && r.prefs != null &&
+                r.prefs.hevcLowLatency() == PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO &&
                 MediaCodecHelper.autoOmitsHevcLowLatencyFlags(selectedDecoderInfo.getName())) {
             hevcLowLatencyAutoNoticeShown = true;
             LimeLog.info("HEVC low-latency flags and RFI skipped automatically for " +
@@ -647,9 +612,14 @@ final class MediaCodecSession {
             Context toastContext = r.context != null ? r.context : activity;
             if (activity != null && toastContext != null && !r.stopping) {
                 activity.runOnUiThread(() -> {
-                    if (!r.stopping) {
-                        Toast.makeText(toastContext, R.string.hevc_low_latency_auto_disabled_notice,
-                                Toast.LENGTH_LONG).show();
+                    if (r.stopping) return;
+                    String text = toastContext.getString(R.string.hevc_low_latency_auto_disabled_notice);
+                    StreamMessages messages = StreamMessages.activeFor(activity);
+                    if (messages != null) {
+                        if (r.prefs != null && r.prefs.disableWarnings) messages.note(text);
+                        else messages.alert(text, Toast.LENGTH_LONG);
+                    } else {
+                        Toast.makeText(toastContext, text, Toast.LENGTH_LONG).show();
                     }
                 });
             }
@@ -700,8 +670,11 @@ final class MediaCodecSession {
             r.streamStartMs = System.currentTimeMillis();
             r.streamStartUptimeMs = SystemClock.uptimeMillis();
         }
-        r.streamFrameRateMilliHz = FramePacingPolicy.negotiatedFrameRateMilliHz(
-                r.streamFrameRateMilliHz, redrawRate);
+        synchronized (r.reconfigure.vulkanRateLock) {
+            r.streamFrameRateMilliHz = FramePacingPolicy.negotiatedFrameRateMilliHz(
+                    r.streamFrameRateMilliHz, redrawRate);
+            r.reconfigure.syncVulkanFrameRateLocked(r.vulkanRenderer);
+        }
         long refreshNs;
         synchronized (r.vsyncMonitor) {
             refreshNs = r.vsyncIntervalNs;
@@ -730,7 +703,15 @@ final class MediaCodecSession {
             if (r.packing == null && r.prefs.enableYuv444 && r.codecSelector.native444Picked &&
                     (format & MoonBridge.VIDEO_FORMAT_MASK_YUV444) == 0) {
                 int fallback = MediaCodecCodecSelector.yuv444FallbackMessage(format, r.codecSelector.sdr10);
-                r.activity.runOnUiThread(() -> Toast.makeText(r.context, fallback, Toast.LENGTH_LONG).show());
+                r.activity.runOnUiThread(() -> {
+                    StreamMessages messages = StreamMessages.activeFor(r.activity);
+                    if (messages != null) {
+                        if (r.prefs != null && r.prefs.disableWarnings) messages.note(r.context.getString(fallback));
+                        else messages.alert(fallback, Toast.LENGTH_LONG);
+                    } else {
+                        Toast.makeText(r.context, fallback, Toast.LENGTH_LONG).show();
+                    }
+                });
             }
             r.telemetry.startLatencyThread();
             if (r.videoDecoder != null) setFrameRenderedListener();
@@ -818,6 +799,10 @@ final class MediaCodecSession {
             if (diagnostics != null) r.vulkanHelper.vulkanDiagnostics = diagnostics;
             vulkan.stop();
         }
+        // Volatile read, never the recovery monitor: a publish racing this stop is either seen
+        // here or refused by publishUpscaler (stopping is already set above) and closed by its
+        // builder. Taking the monitor here would freeze on a hung reset (#69), on the UI thread
+        // and on the shutdown worker alike.
         GlesUpscaler upscaler = r.upscaler;
         if (upscaler != null) {
             // Non-blocking: prevents further EGL swaps onto a dying Surface without waiting on EGL.
@@ -837,12 +822,18 @@ final class MediaCodecSession {
         // Shut down the async callback thread (if active) before codec release.
         r.asyncMode.stopAndJoin();
 
-        // Wait for the renderer thread to shut down
+        // Wait for the renderer thread to shut down, bounded: a thread hung in the decoder must
+        // not hang teardown (often the connection's stop path) forever.
         if (r.rendererThread == null) return;
         try {
-            r.rendererThread.join();
+            r.rendererThread.join(RENDERER_JOIN_MS);
+            if (r.rendererThread.isAlive()) {
+                LimeLog.severe("Renderer thread did not end within " + RENDERER_JOIN_MS +
+                        " ms on stop; abandoning it (it observes stopping and exits when the decoder returns)");
+            }
         } catch (InterruptedException e) {
-            e.printStackTrace();
+            LimeLog.severe("Interrupted waiting for the renderer thread to stop: " +
+                    e.getClass().getSimpleName() + ": " + e.getMessage());
             Thread.currentThread().interrupt();
         }
     }
@@ -856,14 +847,32 @@ final class MediaCodecSession {
         r.reconfigure.reconfigureLimits = null;
         SubmitHandoff<MediaCodecDecodeLoop.HandedUnit> handoff = r.submitHandoff;
         boolean workerEnded = handoff == null || r.decodeLoop.awaitSubmitWorker(handoff);
-        r.asyncMode.stopAndJoin();
+        // An abandoned renderer thread (stop() gave up waiting on it) may still be inside
+        // dequeue/present on this decoder: releasing or destroying under it is what the
+        // worker gate already prevents for the input worker, so gate on both threads.
+        boolean rendererEnded = r.rendererThread == null || !r.rendererThread.isAlive();
+        // Both components retain their live workers. Recheck them here so a callback
+        // or drain that exited after stop's timeout no longer ties up the decoder.
+        boolean asyncEnded = r.asyncMode.stopAndJoin();
+        boolean choreographerEnded = r.vsyncPacer.joinChoreographerThread();
+        boolean mayRelease = workerEnded && rendererEnded && asyncEnded && choreographerEnded;
         // Stop latency/callback thread BEFORE releasing MediaCodec and Vulkan so 1 Hz ticks and
         // OnFrameRenderedListener callbacks cannot race teardown.
         r.telemetry.stopLatencyThread();
         MediaCodec decoder = r.videoDecoder;
-        if (decoder != null && workerEnded) {
+        if (decoder != null && mayRelease) {
             r.videoDecoder = null;
             decoder.release();
+        } else if (decoder != null) {
+            // The input worker outlived its 30 s grace, or the renderer, async drain/callback or
+            // Choreographer thread was abandoned still inside this decoder: never release or reuse
+            // it. Drop the reference so no later callback or configure can offer it, and mark it
+            // abandoned until a fresh instance is configured.
+            r.videoDecoder = null;
+            r.decoderAbandoned = true;
+            LimeLog.severe("Leaving decoder " + decoder.getName() +
+                    " unreleased and marked abandoned: its worker, renderer, async drain/callback or "
+                    + "choreographer thread did not end during teardown");
         }
         // The stopped codec has invalidated these outputs; never offer them to a later callback.
         synchronized (r.outputBufferQueue) {
@@ -871,16 +880,16 @@ final class MediaCodecSession {
         }
         // Only once the decoder has let go of the renderer's surface
         VulkanRendererBridge vulkan = r.vulkanRenderer;
-        if (vulkan != null && workerEnded) {
+        if (vulkan != null && mayRelease) {
             r.vulkanRenderer = null;
             vulkan.destroy();
         }
         VulkanRendererBridge handedBack = r.vulkanHelper.handedBackVulkan;
-        if (handedBack != null && workerEnded) {
+        if (handedBack != null && mayRelease) {
             r.vulkanHelper.handedBackVulkan = null;
             handedBack.destroy();
         }
-        if (workerEnded) {
+        if (mayRelease) {
             r.vulkanHelper.closeUpscaler();
         }
         r.framePresenter.cadenceGuard.resetDisplayCallbacks();

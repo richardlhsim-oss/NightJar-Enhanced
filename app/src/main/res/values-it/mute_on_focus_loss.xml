@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">Silenzia in background</string>
+    <string name="summary_checkbox_mute_on_focus_loss">Silenzia lo stream mentre un’altra app o finestra è in primo piano; l’audio torna quando ritorni. Attivalo se lasci uno stream in esecuzione mentre fai altro.</string>
+</resources>

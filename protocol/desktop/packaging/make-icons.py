@@ -20,8 +20,10 @@ HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2] / "fastlane" / "metadata" / "android" / "en-US" / "images" / "icon.png"
 OUT = HERE / "icons"
 MACOS_OUT = OUT / "macos"
+IOS_OUT = OUT / "ios"
 PNG_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 MACOS_SIZES = (16, 32, 64, 128, 256, 512, 1024)
+IOS_SIZES = (120, 152, 167, 180, 1024)
 ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 # Apple macOS HIG icon grid: 824 x 824 continuous-curvature squircle centered on a 1024 x 1024
@@ -121,8 +123,18 @@ def main() -> None:
         )
         img.save(MACOS_OUT / f"{size}.png", optimize=True)
 
-    # Inno Setup's side panel is 164 x 314 at 100 %; twice that stays sharp at 200 %.
+    # iOS App Icons must be full-bleed opaque RGB PNGs (iOS applies its own squircle mask and
+    # rejects transparent alpha channels).
+    IOS_OUT.mkdir(exist_ok=True)
     source_rgba = source.convert("RGBA")
+    ios_bg = Image.new("RGBA", source_rgba.size, source_rgba.getpixel((0, 0)))
+    ios_master = Image.alpha_composite(ios_bg, source_rgba).convert("RGB")
+    for size in IOS_SIZES:
+        ios_master.resize((size, size), Image.Resampling.LANCZOS).save(
+            IOS_OUT / f"{size}.png", optimize=True
+        )
+
+    # Inno Setup's side panel is 164 x 314 at 100 %; twice that stays sharp at 200 %.
     panel = Image.new("RGBA", (328, 628), source_rgba.getpixel((0, 0)))
     mark = source_rgba.resize((256, 256), Image.Resampling.LANCZOS)
     panel.alpha_composite(mark, ((328 - 256) // 2, (628 - 256) // 2))

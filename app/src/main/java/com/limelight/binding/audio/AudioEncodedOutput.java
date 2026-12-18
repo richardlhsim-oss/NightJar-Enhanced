@@ -15,6 +15,11 @@ import com.limelight.utils.ProblemReport;
  * Handles format validation, route-change rebuilds, late-frame dropping, and diagnostics on Android 10+.
  */
 final class AudioEncodedOutput {
+    /** Each AC3/E-AC3 frame is 1536 samples at 48 kHz (32 ms). */
+    static final int ENCODED_FRAME_DURATION_MS = 32;
+    /** Late-drop threshold for compressed frames (>= 3 frames / 96 ms, rounded to 100 ms) so 2 queued frames (64 ms) never trigger perpetual drops. */
+    static final int LATE_BOUND_MS = Math.max(100, ENCODED_FRAME_DURATION_MS * 3);
+
     private final AndroidAudioRenderer renderer;
     private volatile AudioTrack track;
     private int codec, bufferBytes;
@@ -85,12 +90,20 @@ final class AudioEncodedOutput {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     static AudioTrack createTrack(int encoding, int channelMask, int bufferBytes) {
+        return createTrack(encoding, channelMask, bufferBytes, null);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    static AudioTrack createTrack(int encoding, int channelMask, int bufferBytes, AudioDeviceInfo preferredDevice) {
         AudioTrack created = new AudioTrack.Builder()
                 .setAudioFormat(AudioPassthrough.format(encoding, channelMask))
                 .setAudioAttributes(AudioPassthrough.attributes())
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .setBufferSizeInBytes(bufferBytes)
                 .build();
+        if (preferredDevice != null) {
+            created.setPreferredDevice(preferredDevice);
+        }
         return startTrack(created);
     }
 
@@ -106,8 +119,8 @@ final class AudioEncodedOutput {
 
     // A lost frame never reaches here: the sink hears a gap, never a broken frame.
     void play(byte[] frame, int length) {
-        // The same 40 ms bound on pending audio as decoded packets.
-        if (renderer.pendingAudioMs() >= 40) {
+        // AC3/E-AC3 frames are 32 ms each; allow multiple queued frames before dropping late audio.
+        if (renderer.pendingAudioMs() >= LATE_BOUND_MS) {
             renderer.lateDropped++;
             return;
         }

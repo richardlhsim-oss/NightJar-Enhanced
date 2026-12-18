@@ -21,6 +21,8 @@ pub const NV12: u32 = fourcc(b"NV12");
 pub const P010: u32 = fourcc(b"P010");
 pub const ARGB8888: u32 = fourcc(b"AR24");
 pub const XRGB8888: u32 = fourcc(b"XR24");
+pub const XRGB2101010: u32 = fourcc(b"XR30");
+pub const XBGR2101010: u32 = fourcc(b"XB30");
 /// `DRM_FORMAT_MOD_LINEAR`.
 pub const MOD_LINEAR: u64 = 0;
 /// `DRM_FORMAT_MOD_INVALID`: a buffer whose layout the driver knows without a modifier.

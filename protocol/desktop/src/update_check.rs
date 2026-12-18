@@ -1,11 +1,12 @@
 //! The update check and its notice, ported from Moonlight V+ PC's AutoUpdateChecker
 //! (qiin2333/moonlight-qt, `app/backend/autoupdatechecker.cpp`) and pointed at
-//! RamazanKara/nightjar: once per launch, when the setting is on and the PC is online, it asks
+//! RamazanKara/nightjar: at most once every 12 hours (`nightjar-policy`'s `is_check_due`, the
+//! last check kept beside the skipped version), when the setting is on and the PC is online, it asks
 //! GitHub for the latest release and, when that is a stable version newer than this one, the
-//! launcher says so. A copy the setup installed and an AppImage also get Update now, which starts
-//! the download only when clicked (self_update.rs does the work); a portable Windows copy keeps the
-//! link to the release page. A deb, rpm, Flatpak or archive gets updates from elsewhere, so it
-//! doesn't check.
+//! launcher says so. A copy the setup installed, an AppImage and a Mac's app bundle that its user
+//! can replace also get Update now, which starts the download only when clicked (self_update.rs
+//! does the work); a portable Windows copy and any other Mac copy keep the link to the release
+//! page. A deb, rpm, Flatpak or archive gets updates from elsewhere, so it doesn't check.
 //!
 //! The launcher holds the update back for a stream: a stream starting cancels a running download
 //! and nothing is handed over until the launcher is back.
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::self_update::{self, Asset, Attempt, CopyKind, Failure, Progress, Steps};
 use crate::strings::{tr, trf};
@@ -98,6 +99,8 @@ struct Asker {
     copy: CopyKind,
     current: &'static str,
     online: fn() -> bool,
+    /// Where the last check's time is kept (`update-last-check.txt`), for the 12-hour gate.
+    last_check_file: Option<PathBuf>,
 }
 
 /// The launch's one check, what it found and where the update stands.
@@ -109,6 +112,8 @@ pub struct Updates {
     /// Check for updates now, waiting for GitHub.
     asked: Option<Receiver<Result<Option<Release>, String>>>,
     answer: Option<Answer>,
+    /// Last manual-check status shown live in Settings -> App and About.
+    last_check_status: crate::ui::UpdateCheckStatus,
     found: Option<Release>,
     /// None for a copy that keeps the link.
     steps: Option<Steps>,
@@ -124,9 +129,6 @@ pub struct Updates {
     skip_file: Option<PathBuf>,
 }
 
-/// How often a launch before the network was up asks the system again whether it is.
-const OFFLINE_RETRY: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(30) };
-
 impl Updates {
     /// Starts the check on its own thread; `wake` redraws the launcher when it has an answer. With
     /// the setting off the thread only clears what an earlier update left.
@@ -137,7 +139,9 @@ impl Updates {
         let agent = user_agent(crate::VERSION, std::env::consts::OS);
         let net: Arc<dyn Transport> = Arc::new(Native::new(agent));
         let steps = Steps::for_copy(copy, net.clone());
-        Self::begin(enabled, copy.clone(), net, steps, crate::VERSION, online, wake).with_skip_file(skip_file)
+        // The 12-hour gate's last-check time lives beside the skipped version's file.
+        let last_check_file = skip_file.with_file_name("update-last-check.txt");
+        Self::begin_inner(enabled, copy.clone(), net, steps, crate::VERSION, online, wake, Some(last_check_file)).with_skip_file(skip_file)
     }
 
     /// Reads the version skipped earlier from `file`, where Skip this version keeps it.
@@ -151,29 +155,49 @@ impl Updates {
     fn skip(&mut self) {
         let Some(release) = self.found.take() else { return };
         self.failure = None;
+        if matches!(self.last_check_status, crate::ui::UpdateCheckStatus::Available(_)) {
+            self.last_check_status = crate::ui::UpdateCheckStatus::Idle;
+        }
         if let Some(file) = &self.skip_file
             && let Err(e) = std::fs::write(file, &release.version) { eprintln!("nightjar: update: {}: {e}", file.display()); }
         eprintln!("nightjar: update: Nightjar {} skipped", release.version);
         self.skipped = Some(release.version);
     }
 
+    #[cfg(test)]
     fn begin(enabled: bool, copy: CopyKind, net: Arc<dyn Transport>, steps: Option<Steps>, current: &'static str, online: fn() -> bool, wake: crate::hosts::Waker) -> Self {
+        Self::begin_inner(enabled, copy, net, steps, current, online, wake, None)
+    }
+
+    // Eight arguments mirror the Asker fields plus enabled/steps/wake; bundling them would
+    // churn the test call sites for no gain at this single production caller.
+    #[allow(clippy::too_many_arguments)]
+    fn begin_inner(enabled: bool, copy: CopyKind, net: Arc<dyn Transport>, steps: Option<Steps>, current: &'static str, online: fn() -> bool, wake: crate::hosts::Waker, last_check_file: Option<PathBuf>) -> Self {
         let (mut found, mut failure) = (None, None);
         if let Some(attempt) = steps.as_ref().filter(|_| enabled).and_then(|s| s.marker.as_deref()).and_then(|marker| failed_attempt(marker, current)) {
             eprintln!("nightjar: update: Nightjar {} did not install", attempt.version);
             found = Some(Release { version: attempt.version, url: attempt.url, asset: Err(Failure::NotInstalled) });
             failure = Some(Failure::NotInstalled);
         }
-        let leftovers = steps.as_ref().map(|s| (s.dir.clone(), s.own_dir));
-        let asker = Asker { net: net.clone(), copy: copy.clone(), current, online };
+        let leftovers: Vec<(PathBuf, bool)> = steps.iter().flat_map(|s| [Some((s.dir.clone(), s.own_dir)), s.beside.clone().map(|dir| (dir, false))]).flatten().collect();
+        let asker = Asker { net: net.clone(), copy: copy.clone(), current, online, last_check_file: last_check_file.clone() };
         let (send, receive) = channel();
         let waker = wake.clone();
         let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-            if let Some((dir, own_dir)) = leftovers { self_update::remove_stale(&dir, own_dir); }
+            for (dir, own_dir) in leftovers { self_update::remove_stale(&dir, own_dir); }
             if !enabled { return; }
-            // A launch before the network was up (a laptop opened before its Wi-Fi) checks once it is.
-            if !online() { eprintln!("nightjar: update check: offline, asking again when online"); }
-            while !online() { std::thread::sleep(OFFLINE_RETRY); }
+            // At most one automatic check every 12 hours, as on Android: a launch inside the
+            // interval asks nothing (Check for updates now still does, and records its check).
+            if let Some(file) = &last_check_file {
+                let now = now_ms();
+                if !nightjar_policy::update::UpdatePolicy::is_check_due(true, read_last_check(file), now) {
+                    eprintln!("nightjar: update check: checked recently, the next due launch checks again");
+                    return;
+                }
+                write_last_check(file, now);
+            }
+            // One attempt: offline fails fast in `check`, and the next due launch tries again
+            // (no waiting here for a network that is not up yet).
             match check(&*net, &copy, current, online) {
                 Ok(Some(release)) => {
                     eprintln!("nightjar: update check: Nightjar {} is available", release.version);
@@ -197,17 +221,23 @@ impl Updates {
         if self.asked.is_some() || self.job.is_some() { return false; }
         let Some(asker) = &self.asker else { return false };
         let (net, copy, current, online) = (asker.net.clone(), asker.copy.clone(), asker.current, asker.online);
+        let last_check_file = asker.last_check_file.clone();
         let wake = self.wake.clone();
         let (send, receive) = channel();
         let spawned = std::thread::Builder::new().name("update-check-now".into()).spawn(move || {
+            if let Some(file) = &last_check_file { write_last_check(file, now_ms()); }
             let _ = send.send(check(&*net, &copy, current, online));
             if let Some(wake) = wake { wake(); }
         });
         match spawned {
-            Ok(_) => self.asked = Some(receive),
+            Ok(_) => {
+                self.asked = Some(receive);
+                self.last_check_status = crate::ui::UpdateCheckStatus::Checking;
+            }
             Err(e) => {
                 eprintln!("nightjar: update check: no thread: {e}");
                 self.answer = Some(Answer::Failed);
+                self.last_check_status = crate::ui::UpdateCheckStatus::Failed(e.to_string());
             }
         }
         true
@@ -217,6 +247,20 @@ impl Updates {
     #[cfg(test)]
     pub fn checking(&self) -> bool {
         self.asked.is_some()
+    }
+
+    /// Live status for the Settings -> App and About "Check for updates now" controls.
+    pub fn ui_status(&self) -> crate::ui::UpdateCheckStatus {
+        if self.asked.is_some() {
+            return crate::ui::UpdateCheckStatus::Checking;
+        }
+        if !matches!(self.last_check_status, crate::ui::UpdateCheckStatus::Idle) {
+            return self.last_check_status.clone();
+        }
+        if let Some(release) = &self.found {
+            return crate::ui::UpdateCheckStatus::Available(release.version.clone());
+        }
+        crate::ui::UpdateCheckStatus::Idle
     }
 
     /// Check for updates now's answer, once.
@@ -258,8 +302,11 @@ impl Updates {
         let progress = Arc::new(Progress { cancel: AtomicBool::new(false), received: AtomicU64::new(0), wake: wake.clone() });
         let (send, done) = channel();
         let (net, allow, part, shared, size) = (steps.net.clone(), steps.allow, steps.part(), progress.clone(), asset.size);
+        let prepare = steps.prepare.clone();
         let spawned = std::thread::Builder::new().name("update-download".into()).spawn(move || {
-            let result = self_update::download(&*net, allow, &asset, &part, &shared).map(|()| part);
+            let downloaded = self_update::download(&*net, allow, &asset, &part, &shared);
+            let prepared = downloaded.and_then(|()| prepare.map_or(Ok(()), |prepare| prepare(&part, &asset, &shared.cancel)));
+            let result = prepared.map(|()| part);
             // Nobody waits any more: Cancel arrived after the last check. cancel() sets the flag
             // before it looks in the channel, so one of the two always sees the file.
             let part = result.as_ref().ok().cloned();
@@ -306,6 +353,8 @@ impl Updates {
             self.answer = Some(match answer {
                 Ok(Some(release)) => {
                     eprintln!("nightjar: update check now: Nightjar {} is available", release.version);
+                    self.last_check_status =
+                        crate::ui::UpdateCheckStatus::Available(release.version.clone());
                     // A notice dismissed earlier shows again; a download in progress keeps its own.
                     if self.job.is_none() {
                         self.failure = None;
@@ -315,10 +364,12 @@ impl Updates {
                 }
                 Ok(None) => {
                     eprintln!("nightjar: update check now: up to date");
+                    self.last_check_status = crate::ui::UpdateCheckStatus::UpToDate;
                     Answer::UpToDate
                 }
                 Err(e) => {
                     eprintln!("nightjar: update check now: {e}");
+                    self.last_check_status = crate::ui::UpdateCheckStatus::Failed(e);
                     Answer::Failed
                 }
             });
@@ -334,8 +385,8 @@ impl Updates {
         self.settle(ready)
     }
 
-    /// True when Nightjar should exit now for the update: the installer is running or the new
-    /// AppImage has started.
+    /// True when Nightjar should exit now for the update: the installer is running, or the new
+    /// AppImage or Mac app has started.
     pub fn hand_over(&mut self, part: &Path) -> bool {
         let result = self.apply(part);
         self.settle(result).is_some()
@@ -448,14 +499,11 @@ fn check(net: &dyn Transport, copy: &CopyKind, current: &str, online: fn() -> bo
     }
 }
 
-/// Builds the HTTP User-Agent string for update checks for a given version and `std::env::consts::OS`.
-pub fn user_agent(version: &str, target_os: &str) -> String {
-    let os = match target_os {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        _ => "Linux",
-    };
-    format!("Nightjar/{version} ({os})")
+/// The HTTP User-Agent for update checks: plain `Nightjar`, with no version or OS, so GitHub
+/// learns nothing about which Nightjar version or platform asked. Both arguments are accepted
+/// (and ignored) so existing callers keep their shape.
+pub fn user_agent(_version: &str, _target_os: &str) -> String {
+    "Nightjar".into()
 }
 
 /// Windows says the internet is reachable (not only a local network).
@@ -467,9 +515,80 @@ fn online() -> bool {
         .is_ok_and(|level| level == NetworkConnectivityLevel::InternetAccess)
 }
 
+/// Interleaves IPv6 and IPv4 socket addresses (preserving order within each family, starting
+/// with whichever family appeared first) so one unreachable address family does not starve the other.
+#[cfg(any(not(windows), test))]
+fn order_probe_addresses(
+    addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Vec<std::net::SocketAddr> {
+    let mut v4 = std::collections::VecDeque::new();
+    let mut v6 = std::collections::VecDeque::new();
+    let mut first_v6 = None;
+    for addr in addresses {
+        if first_v6.is_none() {
+            first_v6 = Some(addr.is_ipv6());
+        }
+        if addr.is_ipv6() {
+            v6.push_back(addr);
+        } else {
+            v4.push_back(addr);
+        }
+    }
+    let mut ordered = Vec::with_capacity(v4.len() + v6.len());
+    let mut take_v6 = first_v6.unwrap_or(false);
+    while !v4.is_empty() || !v6.is_empty() {
+        let next = if take_v6 {
+            v6.pop_front().or_else(|| v4.pop_front())
+        } else {
+            v4.pop_front().or_else(|| v6.pop_front())
+        };
+        if let Some(addr) = next {
+            ordered.push(addr);
+        }
+        take_v6 = !take_v6;
+    }
+    ordered
+}
+
+#[cfg(any(not(windows), test))]
+fn any_address_reachable(
+    addresses: impl IntoIterator<Item = std::net::SocketAddr>,
+    timeout: std::time::Duration,
+) -> bool {
+    order_probe_addresses(addresses)
+        .into_iter()
+        .take(6)
+        .any(|addr| std::net::TcpStream::connect_timeout(&addr, timeout).is_ok())
+}
+
+/// Off Windows there is no connectivity API to ask: a short TCP probe of the host the check
+/// itself would ask (GitHub's API, port 443) says whether a request could go out at all.
 #[cfg(not(windows))]
 fn online() -> bool {
-    true
+    use std::net::ToSocketAddrs;
+    let Ok(addresses) = ("api.github.com", 443).to_socket_addrs() else {
+        return false;
+    };
+    any_address_reachable(addresses, std::time::Duration::from_secs(2))
+}
+
+/// The time now in milliseconds since the Unix epoch (0 when the clock is before it).
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |span| span.as_millis() as i64)
+}
+
+/// The last automatic or manual check's time, or 0 (never checked) when the file is missing
+/// or unreadable.
+fn read_last_check(file: &Path) -> i64 {
+    std::fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
+}
+
+/// Keeps `ms` as the last check's time, beside the skipped version. Best effort: a failed
+/// write only means the next launch checks again.
+fn write_last_check(file: &Path, ms: i64) {
+    if let Err(e) = std::fs::write(file, ms.to_string()) {
+        eprintln!("nightjar: update check: {}: {e}", file.display());
+    }
 }
 
 #[cfg(test)]

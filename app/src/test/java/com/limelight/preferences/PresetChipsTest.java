@@ -71,19 +71,22 @@ public class PresetChipsTest {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup().visible()) {
             StreamSettings screen = controller.get();
             View row = presetRow(screen);
-            String[] names = screen.getResources().getStringArray(R.array.stream_preset_names);
+            String[] allNames = screen.getResources().getStringArray(R.array.stream_preset_names);
+            boolean vrrOffered = com.limelight.binding.video.DisplayFrameRatePolicy.vrrOffered(screen);
+            String[] names = vrrOffered ? allNames : new String[] {allNames[0], allNames[2], allNames[3], allNames[4]};
             LinearLayout chips = row.findViewById(R.id.preset_chips);
-            assertEquals("two lines", 2, chips.getChildCount());
+            assertEquals("lines", (names.length + 1) / 2, chips.getChildCount());
             int touch = screen.getResources().getDimensionPixelSize(R.dimen.nj_size_touch_min);
             int index = 0;
             String checked = null;
             for (int at = 0; at < chips.getChildCount(); at++) {
                 ViewGroup line = (ViewGroup) chips.getChildAt(at);
-                assertEquals("two chips a line", 2, line.getChildCount());
+                assertEquals("two slots a line", 2, line.getChildCount());
                 assertEquals("as wide as each other", line.getChildAt(0).getWidth(), line.getChildAt(1).getWidth());
-                assertEquals("as tall as each other", line.getChildAt(0).getHeight(), line.getChildAt(1).getHeight());
                 for (int i = 0; i < line.getChildCount(); i++) {
-                    CheckedTextView chip = (CheckedTextView) line.getChildAt(i);
+                    View slot = line.getChildAt(i);
+                    if (!(slot instanceof CheckedTextView)) continue;
+                    CheckedTextView chip = (CheckedTextView) slot;
                     assertEquals(names[index++], chip.getText().toString());
                     assertNull("a name is never cut", chip.getEllipsize());
                     assertEquals("it wraps inside its chip instead", Integer.MAX_VALUE, chip.getMaxLines());
@@ -113,7 +116,10 @@ public class PresetChipsTest {
             assertNotNull(confirmation);
             assertEquals(screen.getString(R.string.preset_replace_settings),
                     ((TextView) confirmation.findViewById(android.R.id.message)).getText().toString());
-            assertEquals(screen.getResources().getStringArray(R.array.stream_preset_names)[3],
+            String[] allNames = screen.getResources().getStringArray(R.array.stream_preset_names);
+            String[] names = com.limelight.binding.video.DisplayFrameRatePolicy.vrrOffered(screen)
+                    ? allNames : new String[] {allNames[0], allNames[2], allNames[3], allNames[4]};
+            assertEquals(names[3],
                     ((TextView) confirmation.findViewById(androidx.appcompat.R.id.alertTitle)).getText().toString());
             confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
         }

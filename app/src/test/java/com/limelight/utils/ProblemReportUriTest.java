@@ -24,6 +24,11 @@ public class ProblemReportUriTest {
     public void theReportUriNamesTheProvidersCacheRootForTheReportsFolder() throws Exception {
         assertEquals("content://" + BuildConfig.APPLICATION_ID + ".reports/reports/nightjar-problem.txt",
                 ProblemReport.reportUri().toString());
+        assertEquals("content://" + BuildConfig.APPLICATION_ID + ".reports/reports/nightjar-latency.csv",
+                ProblemReport.latencyCsvUri().toString());
+        assertEquals(2, ProblemReport.reportUris().length);
+        assertEquals(ProblemReport.reportUri(), ProblemReport.reportUris()[0]);
+        assertEquals(ProblemReport.latencyCsvUri(), ProblemReport.reportUris()[1]);
         // FileProvider gives <authority>/<root name>/<path under the root>: the root named "reports" must be the
         // cache folder the report is written to, or Send to PC would refuse the report it was opened with.
         boolean found = false;
@@ -39,5 +44,13 @@ public class ProblemReportUriTest {
             }
         }
         assertTrue(found);
+
+        android.content.Intent csvIntent = ProblemReport.sendLatencyCsvToPcIntent(
+                RuntimeEnvironment.getApplication(), ProblemReport.latencyCsvUri());
+        assertEquals("text/csv", csvIntent.getType());
+        assertEquals(com.limelight.files.FileTransferActivity.REPORT_ALIAS,
+                csvIntent.getComponent().getClassName());
+        assertEquals(ProblemReport.latencyCsvUri(),
+                csvIntent.getParcelableExtra(android.content.Intent.EXTRA_STREAM));
     }
 }

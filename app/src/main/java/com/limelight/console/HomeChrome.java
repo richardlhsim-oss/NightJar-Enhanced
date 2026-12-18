@@ -127,12 +127,20 @@ final class HomeChrome {
 
     /** The backdrop bakes for this look and fades to the canvas where this layout's lists begin. */
     void setUpBackdrop(BackdropView backdrop, int canvas) {
-        setUpBackdrop(activity, host, form, backdrop, canvas);
+        setUpBackdrop(activity, host, form, backdrop, canvas, !AppTheme.isHomeArtworkEnabled(activity));
     }
 
     /** The ambient's look on this form factor, and the glass tinted from it. */
     static void setUpBackdrop(Activity activity, com.limelight.ui.GlassHost host, GlassForm form, BackdropView backdrop, int canvas) {
-        setUpBackdrop(activity, form, backdrop, canvas);
+        setUpBackdrop(activity, host, form, backdrop, canvas, false);
+    }
+
+    static void setUpBackdrop(Activity activity, com.limelight.ui.GlassHost host, GlassForm form, BackdropView backdrop, int canvas, boolean suppressArt) {
+        setUpBackdrop(activity, form, backdrop, canvas, suppressArt);
+        if (suppressArt) {
+            host.setAmbient(null, false, 0);
+            return;
+        }
         int fadeMs = com.limelight.ui.Motion.reduced(activity) ? 0
                 : activity.getResources().getInteger(R.integer.nj_motion_ambient_ms);
         backdrop.setAmbientListener((bitmap, animate) -> host.setAmbient(bitmap, animate, fadeMs));
@@ -140,11 +148,15 @@ final class HomeChrome {
 
     /** The ambient's look on this form factor, for a page without glass chrome of its own (a game's page). */
     static void setUpBackdrop(Activity activity, GlassForm form, BackdropView backdrop, int canvas) {
+        setUpBackdrop(activity, form, backdrop, canvas, false);
+    }
+
+    static void setUpBackdrop(Activity activity, GlassForm form, BackdropView backdrop, int canvas, boolean suppressArt) {
         AppTheme.Look look = AppTheme.look(activity);
         backdrop.setBake(look == AppTheme.Look.DAY, form == GlassForm.PHONE);
         float[] stops = form == GlassForm.PHONE ? PHONE_STOPS : form == GlassForm.HANDHELD ? HANDHELD_STOPS : TV_STOPS;
         float[] alphas = form == GlassForm.PHONE ? PHONE_ALPHAS : form == GlassForm.HANDHELD ? HANDHELD_ALPHAS : TV_ALPHAS;
-        backdrop.setFade(canvas, stops, look == AppTheme.Look.HIGH_CONTRAST ? SOLID_ALPHAS : alphas);
+        backdrop.setFade(canvas, stops, look == AppTheme.Look.HIGH_CONTRAST || suppressArt ? SOLID_ALPHAS : alphas);
     }
 
     /** The PC capsule: its host's name and whether it answers; hidden until there is a host to name. */
@@ -245,6 +257,8 @@ final class HomeChrome {
             tab.setIconTint(tab.getTextColors());
             tab.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, phone ? 11f : 13f);
             if (phone) {
+                tab.setMaxLines(1);
+                tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 tab.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_TOP);
                 tab.setIconPadding(Math.round(2 * density));
                 tab.setIconSize(Math.round(24 * density));
@@ -457,7 +471,8 @@ final class HomeChrome {
         if (search == null) return;
         // The covers line up under the field: each card stands in its slot by this much on every side.
         int inset = res.getDimensionPixelSize(R.dimen.space_s);
-        search.place(left + side - inset, rowTop + capsule, gap, right + side - inset, foot);
+        int barHeight = bar.height > 0 ? bar.height : capsule;
+        search.place(left + side - inset, rowTop + barHeight, gap, right + side - inset, foot);
     }
 
     private boolean bannerRestsOnHints;

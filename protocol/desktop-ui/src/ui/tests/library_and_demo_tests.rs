@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// Run with `--release --lib pc_library_redraw -- --ignored --nocapture`.
+/// Includes egui layout and tessellation, but no SDL renderer, network or display.
+#[test]
+#[ignore = "manual release timing for a PC with a large library"]
+fn pc_library_redraw() {
+    let mut f = home_with_games(1000);
+    let host = &mut f.hosts.list[0];
+    let games = &host.native.library.as_ref().unwrap().games;
+    host.apps = Apps::Loaded(Arc::new(games.iter().map(|g| nightjar_policy::http::App {
+        uuid: g.install_id.clone(),
+        name: g.title.clone(),
+        ..game(g.app_id as i32)
+    }).collect()));
+    let last = games.last().unwrap();
+    let hidden = crate::config::Favourite {
+        host: host.record.unique_id.clone(),
+        install_id: last.install_id.clone(),
+        app_id: last.app_id,
+        title: last.title.clone(),
+    };
+    f.l.go(Screen::Apps(host.id));
+    for hidden_games in [vec![], vec![hidden]] {
+        f.l.hidden_games = hidden_games;
+        f.settle();
+        let mut times = Vec::new();
+        for i in 0..100 {
+            let start = std::time::Instant::now();
+            f.frame(vec![egui::Event::PointerMoved(egui::pos2(100.0 + i as f32, 300.0))]);
+            let shapes = std::mem::take(&mut f.shapes);
+            std::hint::black_box(f.ctx.tessellate(shapes, f.ctx.pixels_per_point()));
+            times.push(start.elapsed());
+        }
+        times.sort_unstable();
+        eprintln!("1000 games, {} hidden: median {:?}, p95 {:?}", f.l.hidden_games.len(), times[49], times[94]);
+    }
+}
+
 #[test]
 fn the_pin_screen_has_its_keys_in_the_window_delete_at_the_bottom_right() {
     let dir = std::env::temp_dir().join(format!("nightjar-pin-keys-{}", std::process::id()));
@@ -271,10 +308,11 @@ fn the_button_hints_follow_the_last_input() {
         f.settle();
     }
     assert!(says(&f, "Options"), "a card with options takes focus by Tab: {:?}", f.placed);
-    assert!(says(&f, "F") && says(&f, "Enter"), "the keyboard's caps: {:?}", f.placed);
+    let go = if cfg!(target_os = "macos") { "Return" } else { "Enter" };
+    assert!(says(&f, "F") && says(&f, go), "the keyboard's caps: {:?}", f.placed);
     f.l.input_source = crate::input_source::InputSource::Pad(crate::glyphs::Style::PlayStation);
     f.settle();
-    assert!(says(&f, "Options") && !says(&f, "Enter"), "a pad's own labels: {:?}", f.placed);
+    assert!(says(&f, "Options") && !says(&f, go), "a pad's own labels: {:?}", f.placed);
     f.l.input_source = crate::input_source::InputSource::None;
     f.settle();
     assert!(!says(&f, "Options"), "none for a mouse");
@@ -419,7 +457,8 @@ fn the_search_field_takes_nothing_under_a_dialog() {
     f.settle();
     f.l.open_search();
     f.settle();
-    let field = f.placed.iter().find(|(t, ..)| t == "Search").map(|p| p.1).expect("the field");
+    let stage_id = egui::Id::unique(crate::ui::search::STAGE_SEARCH_ID);
+    let field = f.ctx.read_response(stage_id).expect("the stage search field").rect;
     f.frame(vec![egui::Event::Text("a".into())]);
     assert_eq!(f.l.library_query, "a", "the field has the keys while nothing covers it");
     f.l.add_host_dialog();
@@ -428,7 +467,7 @@ fn the_search_field_takes_nothing_under_a_dialog() {
     assert!(f.l.library_query == "a", "typing under a dialog: {}", f.l.library_query);
     f.click_at(field.center(), egui::PointerButton::Primary);
     f.settle();
-    f.ctx.memory_mut(|m| m.request_focus(egui::Id::unique(chrome::SEARCH_ID)));
+    f.ctx.memory_mut(|m| m.request_focus(stage_id));
     f.frame(Vec::new());
     f.frame(vec![egui::Event::Text("c".into())]);
     assert!(f.l.library_query == "a", "a click, then typing, under a dialog: {}", f.l.library_query);

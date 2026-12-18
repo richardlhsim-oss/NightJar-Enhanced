@@ -2,8 +2,9 @@
 //! reports, the microphone encoder and the present clock. The JNI entry points in `lib.rs`
 //! are thin wrappers over these functions.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use nightjar_core::control::ClientMessage;
@@ -13,8 +14,11 @@ use nightjar_core::control::clipboard_sync::{
 use nightjar_core::rtsp::MicrophoneState;
 use nightjar_core::sdp::{self, StreamConfig};
 use nightjar_core::session::{
-    AudioGauges, HostInfo, Interrupt, NetworkChange, NetworkHint, Session, SessionConfig,
-    VideoGauges,
+    AudioGauges, HostInfo, InputHandle, Interrupt, NetworkChange, NetworkHint, Session,
+    SessionConfig, VideoGauges,
+};
+use rubylight_protocol::capture_latency::{
+    CaptureClockReply, CaptureClockTracker, CaptureLatencyStats, CaptureLatencyTracker,
 };
 use rubylight_protocol::clipboard_sync::{CLIPBOARD_SYNC_MESSAGE_TYPE, Frame};
 use rubylight_protocol::control::ClockSyncReply;
@@ -51,19 +55,129 @@ struct Microphone {
     errors: u32,
 }
 
+struct CaptureLatencyState {
+    clock: CaptureClockTracker,
+    tracker: CaptureLatencyTracker,
+    /// Unwrapped 90 kHz RTP clock fallback when 0x5537 is active without 16-byte capture headers.
+    rtp_anchor: Option<(u32, u64)>,
+    /// Recent `(frame_number, host_capture_us)` pairs bounded to 64 frames.
+    recent_captures: VecDeque<(u32, u64)>,
+    last_clock_sync_probe_us: u64,
+}
+
+impl CaptureLatencyState {
+    fn reset(&mut self) {
+        self.clock.reset();
+        self.tracker.clear();
+        self.rtp_anchor = None;
+        self.recent_captures.clear();
+        self.last_clock_sync_probe_us = 0;
+    }
+
+    fn rtp_to_host_us(&mut self, rtp: u32) -> u64 {
+        let ticks = match self.rtp_anchor {
+            Some((prev_rtp, prev_ticks)) => {
+                let delta = rtp.wrapping_sub(prev_rtp) as i32;
+                let next = if delta >= 0 {
+                    prev_ticks.saturating_add(delta as u64)
+                } else {
+                    prev_ticks.saturating_sub(delta.unsigned_abs() as u64)
+                };
+                self.rtp_anchor = Some((rtp, next));
+                next
+            }
+            None => {
+                let initial = u64::from(rtp);
+                self.rtp_anchor = Some((rtp, initial));
+                initial
+            }
+        };
+        ticks.saturating_mul(100) / 9
+    }
+}
+
+/// Serializes phase-lock report collection, dispatch, reset, and explicit VRR/ARR release so a
+/// concurrent flush can never transmit an obsolete report after `Report::RELEASE`. Locked before
+/// `ENGINE.session` when both are held (same lock order as `clipboard`).
+#[derive(Default)]
+struct PhaseLockState {
+    reports: PhaseLockReports,
+    reported: bool,
+}
+
+impl PhaseLockState {
+    fn reset(&mut self) {
+        self.reports.reset();
+    }
+
+    fn clear_all(&mut self) {
+        self.reports.reset();
+        self.reported = false;
+    }
+
+    fn flush_with(
+        &mut self,
+        now_ms: u64,
+        mut send_fn: impl FnMut(ClientMessage) -> bool,
+    ) -> bool {
+        let Some(report) = self.reports.take(now_ms) else {
+            return false;
+        };
+        if send_fn(ClientMessage::PhaseLockReport(report)) {
+            self.reported = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release_with(
+        &mut self,
+        supported: bool,
+        mut send_fn: impl FnMut(ClientMessage) -> bool,
+    ) -> bool {
+        self.reports.reset();
+        if supported
+            && self.reported
+            && send_fn(ClientMessage::PhaseLockReport(
+                rubylight_protocol::phase_lock::Report::RELEASE,
+            ))
+        {
+            self.reported = false;
+            return true;
+        }
+        false
+    }
+}
+
 struct Engine {
-    /// Held only for one short call (input, a query, a send). Stop takes the session out
+    /// Held only for one short call (a query, a send, microphone). Stop takes the session out
     /// before tearing it down, so callbacks that query it while threads join cannot deadlock.
     /// Each session has its own id, from 1: USB forwarding tells this stream from the last.
     session: Mutex<Option<(u64, Session)>>,
+    /// Dedicated reader-writer slot for the running session's [`InputHandle`], published with
+    /// `session` so 120–1000 Hz JNI input takes a shared read lock and never serializes against
+    /// microphone sends, telemetry queries, or clock-sync probes on `ENGINE.session`.
+    input: RwLock<Option<(u64, InputHandle)>>,
     sessions: AtomicU64,
     active_session_id: AtomicU64,
+    /// Bumped by every [`stop`]; a start captures it on entry and refuses to publish when
+    /// it moved, so a stop that landed during the handshake cannot be overwritten by the
+    /// publish that follows it.
+    stop_generation: AtomicU64,
+    /// Held across a publish (and across `stop`'s clear), so generation check, input,
+    /// session and active id move together with stop's clear — never interleaved.
+    publish: Mutex<()>,
     interrupt: Mutex<Interrupt>,
-    phase_lock: Mutex<PhaseLockReports>,
+    phase_lock: Mutex<PhaseLockState>,
     phase_lock_lead_us: AtomicI32,
     microphone: Mutex<Option<Microphone>>,
     microphone_state: AtomicI32,
     present_clock: Mutex<Option<PresentClock>>,
+    /// Whether RTSP negotiated the 16-byte capture-timing video frame header extension.
+    capture_timing: AtomicBool,
+    /// Clock-synced end-to-end capture-to-display latency tracker (0x5537 and 0x5510/0x5511).
+    capture_latency: Mutex<CaptureLatencyState>,
     /// The session's video gauges, for the decoder's own calls: MediaCodec's submit runs on the
     /// receive thread under the receiver's lock, so it must not take `session` (another thread
     /// may hold it while it waits for that lock). Never held across another lock.
@@ -89,14 +203,28 @@ struct Engine {
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine {
     session: Mutex::new(None),
+    input: RwLock::new(None),
     sessions: AtomicU64::new(0),
     active_session_id: AtomicU64::new(0),
+    stop_generation: AtomicU64::new(0),
+    publish: Mutex::new(()),
     interrupt: Mutex::new(Interrupt::default()),
-    phase_lock: Mutex::new(PhaseLockReports::default()),
+    phase_lock: Mutex::new(PhaseLockState {
+        reports: PhaseLockReports::default(),
+        reported: false,
+    }),
     phase_lock_lead_us: AtomicI32::new(i32::MIN),
     microphone: Mutex::new(None),
     microphone_state: AtomicI32::new(MIC_STATE_OFF),
     present_clock: Mutex::new(None),
+    capture_timing: AtomicBool::new(false),
+    capture_latency: Mutex::new(CaptureLatencyState {
+        clock: CaptureClockTracker::new(),
+        tracker: CaptureLatencyTracker::new(),
+        rtp_anchor: None,
+        recent_captures: VecDeque::new(),
+        last_clock_sync_probe_us: 0,
+    }),
     video_gauges: Mutex::new(None),
     audio_gauges: Mutex::new(None),
     host_messages: Mutex::new(Vec::new()),
@@ -123,9 +251,20 @@ pub fn with_session<R>(default: R, f: impl FnOnce(&Session) -> R) -> R {
     }
 }
 
+/// Runs `f` on the running session's input queue under a shared read lock without taking
+/// `ENGINE.session`, or returns `default` without an active stream.
+pub fn with_input<R>(default: R, f: impl FnOnce(&mut nightjar_core::input::InputQueue) -> R) -> R {
+    let guard = ENGINE.input.read().unwrap_or_else(|p| p.into_inner());
+    match guard.as_ref() {
+        Some((_, handle)) => handle.input(f),
+        None => default,
+    }
+}
+
 /// The running session's id, unique in this process, or None without one.
 pub fn session_id() -> Option<u64> {
-    lock(&ENGINE.session).as_ref().map(|(id, _)| *id)
+    let id = ENGINE.active_session_id.load(Ordering::Acquire);
+    (id != 0).then_some(id)
 }
 
 /// Sends a control message; false when it was not sent (no stream, not announced, invalid).
@@ -152,6 +291,10 @@ pub struct StartParams {
     pub codec_direct: bool,
     /// The host takes controller identities and the C button (`ControllerIdentityVersion`).
     pub controller_identity: bool,
+    /// The host takes pen barrel roll (`PenBarrelRollVersion`, serverinfo).
+    /// The queue sends a roll only when the DESCRIBE offer agrees too
+    /// (`outcome.host_pen_barrel_roll`), as on desktop.
+    pub pen_barrel_roll: bool,
 }
 
 /// Builds the stream as `callbacks.c` fills STREAM_CONFIGURATION.
@@ -201,7 +344,10 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
     // A stream still stored here was never stopped; stop it first like a new C start would
     // find a stopped core.
     stop();
-    *lock(&ENGINE.phase_lock) = PhaseLockReports::default();
+    // Captured after that stop: any stop from here on bumps the generation, and the
+    // publish below refuses (and stops the just-started session) when it moved.
+    let start_generation = ENGINE.stop_generation.load(Ordering::SeqCst);
+    lock(&ENGINE.phase_lock).clear_all();
     ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
     *lock(&ENGINE.microphone) = None;
     ENGINE
@@ -212,6 +358,8 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
     set_host_messages(&[]);
     ENGINE.host_packed444_modes.store(-1, Ordering::SeqCst);
     ENGINE.announced_hdr_format.store(0, Ordering::SeqCst);
+    ENGINE.capture_timing.store(false, Ordering::SeqCst);
+    lock(&ENGINE.capture_latency).reset();
     *lock(&ENGINE.clipboard) = None;
     // Before the session starts: the renderers ask for it as the video starts.
     crate::frame_warp::begin(params.config.frame_warp.clone());
@@ -227,7 +375,11 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
 
     let microphone_requested = params.config.stream.microphone;
     let controller_identity = params.controller_identity;
+    let pen_barrel_roll = params.pen_barrel_roll;
     let audio_passthrough = params.config.stream.audio_passthrough;
+    // Bound right after the session starts, so per-packet audio reads take the session's
+    // lock-free gauge instead of `ENGINE.audio_gauges`.
+    let audio_gauges_slot = Arc::new(OnceLock::new());
     let id = ENGINE.sessions.fetch_add(1, Ordering::SeqCst) + 1;
     let events = Arc::new(Events::new(Arc::clone(&bridge), id));
     platform::info(&format!(
@@ -246,7 +398,11 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
             params.early_records,
             params.codec_direct,
         )),
-        Box::new(Audio::new(Arc::clone(&bridge), audio_passthrough)),
+        Box::new(Audio::new(
+            Arc::clone(&bridge),
+            audio_passthrough,
+            Arc::clone(&audio_gauges_slot),
+        )),
         events.clone(),
         &interrupt,
     ) {
@@ -268,6 +424,8 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
         }
     };
 
+    let gauges = session.audio_gauges();
+    let _ = audio_gauges_slot.set(gauges.clone());
     let outcome = session.outcome();
     let query_quick_suspend = should_query_quick_suspend(&outcome.host_control_messages);
     platform::info(&format!(
@@ -309,10 +467,38 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
         .store(microphone_state, Ordering::SeqCst);
     // Before the session is published: no controller arrives before the queue knows.
     session.input(|q| q.set_controller_identity(controller_identity));
+    // Both gates, as on desktop: serverinfo's `PenBarrelRollVersion` (passed
+    // in `StartParams`) and the DESCRIBE host capability from the handshake.
+    // Android pens carry no roll axis today (`jni_input` sends
+    // `ROLL_UNKNOWN`), so this wires the capability without sending rolls.
+    session.input(|q| q.set_pen_barrel_roll(pen_barrel_roll && outcome.host_pen_barrel_roll));
+    let input_handle = session.input_handle();
     *lock(&ENGINE.video_gauges) = session.video_gauges();
-    *lock(&ENGINE.audio_gauges) = Some(session.audio_gauges());
-    ENGINE.active_session_id.store(id, Ordering::SeqCst);
-    *lock(&ENGINE.session) = Some((id, session));
+    *lock(&ENGINE.audio_gauges) = Some(gauges);
+    // One publish, under the lock `stop` clears under: `stop` either lands wholly before
+    // this (the generation moved, and the just-started session is stopped here instead
+    // of being orphaned live) or wholly after it (and takes this session out itself).
+    let replaced = {
+        let publish = lock(&ENGINE.publish);
+        if ENGINE.stop_generation.load(Ordering::SeqCst) != start_generation {
+            drop(publish);
+            platform::warn(
+                "Stream start finished after stop landed; stopping the just-started \
+                 session instead of publishing it",
+            );
+            session.stop();
+            crate::frame_warp::end();
+            return -1;
+        }
+        *ENGINE.input.write().unwrap_or_else(|p| p.into_inner()) = Some((id, input_handle));
+        let replaced = lock(&ENGINE.session).replace((id, session));
+        ENGINE.active_session_id.store(id, Ordering::SeqCst);
+        replaced
+    };
+    if let Some((old_id, old_session)) = replaced {
+        crate::usb::end(old_id);
+        old_session.stop();
+    }
     crate::frame_warp::after_start();
     if events.started.load(Ordering::SeqCst) {
         bridge.post(bridge.m.connection_started, &[]);
@@ -337,8 +523,16 @@ pub(crate) fn is_current_session(session_id: u64) -> bool {
 
 /// `LiStopConnection`.
 pub fn stop() {
-    ENGINE.active_session_id.store(0, Ordering::SeqCst);
-    let session = lock(&ENGINE.session).take();
+    // Bumped before the publish lock: a start holding it publishes first and this stop
+    // then takes that session out; a start that reaches it afterwards sees the moved
+    // generation and stops its own session instead of publishing.
+    ENGINE.stop_generation.fetch_add(1, Ordering::SeqCst);
+    let session = {
+        let _publish = lock(&ENGINE.publish);
+        ENGINE.active_session_id.store(0, Ordering::SeqCst);
+        *ENGINE.input.write().unwrap_or_else(|p| p.into_inner()) = None;
+        lock(&ENGINE.session).take()
+    };
     *lock(&ENGINE.video_gauges) = None;
     *lock(&ENGINE.audio_gauges) = None;
     *lock(&ENGINE.clipboard) = None;
@@ -346,6 +540,8 @@ pub fn stop() {
     crate::frame_warp::end();
     ENGINE.host_packed444_modes.store(-1, Ordering::SeqCst);
     ENGINE.announced_hdr_format.store(0, Ordering::SeqCst);
+    ENGINE.capture_timing.store(false, Ordering::SeqCst);
+    lock(&ENGINE.capture_latency).reset();
     if let Some(microphone) = lock(&ENGINE.microphone).take() {
         platform::info(&format!(
             "Microphone: stopped after {} packets sent ({} errors)",
@@ -430,21 +626,30 @@ pub fn report_frame_slack(slack_ns: i64, period_ns: i64) -> bool {
     if !ENGINE.phase_lock_supported.load(Ordering::SeqCst) {
         return false;
     }
-    let mut reports = lock(&ENGINE.phase_lock);
-    let ready = reports.push(slack_ns, period_ns, now_ms());
-    if ready {
-        ENGINE
-            .phase_lock_lead_us
-            .store(reports.lead_us(), Ordering::SeqCst);
+    let mut state = lock(&ENGINE.phase_lock);
+    let ready = state.reports.push(slack_ns, period_ns, now_ms());
+    let lead = state.reports.lead_us();
+    if ready || lead == i32::MIN {
+        ENGINE.phase_lock_lead_us.store(lead, Ordering::SeqCst);
     }
     ready
 }
 
+pub fn reset_phase_lock() {
+    lock(&ENGINE.phase_lock).reset();
+    ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
+}
+
+pub fn release_phase_lock() {
+    let mut state = lock(&ENGINE.phase_lock);
+    ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
+    let supported = ENGINE.phase_lock_supported.load(Ordering::SeqCst);
+    state.release_with(supported, send);
+}
+
 pub fn flush_phase_lock_report() {
-    let report = lock(&ENGINE.phase_lock).take(now_ms());
-    if let Some(report) = report {
-        send(ClientMessage::PhaseLockReport(report));
-    }
+    let mut state = lock(&ENGINE.phase_lock);
+    state.flush_with(now_ms(), send);
 }
 
 pub fn phase_lock_lead_us() -> i32 {
@@ -606,11 +811,16 @@ pub fn present_clock_offset(now_us: u64) -> Option<(i64, i64)> {
 /// clipboard here as it is (`current`, None when it could not be read) stays here; the hello
 /// starts the host's copies.
 pub fn clipboard_sync_start(current: Option<String>) -> i32 {
+    clipboard_sync_start_with_images(current, false)
+}
+
+/// Starts clipboard sync with optional live bidirectional PNG image support.
+pub fn clipboard_sync_start_with_images(current: Option<String>, images: bool) -> i32 {
     if !host_supports(CLIPBOARD_SYNC_MESSAGE_TYPE) {
         *lock(&ENGINE.clipboard) = None;
         return CLIPBOARD_SYNC_NOT_OFFERED;
     }
-    let mut sync = ClipboardSync::new(false);
+    let mut sync = ClipboardSync::new(images);
     sync.baseline(
         current
             .filter(|text| !text.is_empty())
@@ -632,11 +842,29 @@ pub fn clipboard_sync_start(current: Option<String>) -> i32 {
 
 /// `RustBridge.clipboardSyncLocal`: text copied here, sent unless the sync knows it.
 pub fn clipboard_sync_local(text: String) -> i32 {
+    clipboard_sync_local_item(ClipboardItem::Text(text))
+}
+
+/// Sends a small inline PNG image copied locally on Android (`KIND_PNG`).
+pub fn clipboard_sync_local_png(png: Vec<u8>) -> i32 {
+    clipboard_sync_local_item(ClipboardItem::Png(png))
+}
+
+/// Sends an out-of-band uploaded clipboard blob reference (`KIND_REF`).
+pub fn clipboard_sync_local_blob_ref(id: String, mime: String, size: u64) -> i32 {
+    let reference = rubylight_protocol::clipboard_sync::BlobRef { id, mime, size };
+    clipboard_sync_local_item(ClipboardItem::BlobRef {
+        reference,
+        compound_text: None,
+    })
+}
+
+fn clipboard_sync_local_item(item: ClipboardItem) -> i32 {
     let mut clipboard = lock(&ENGINE.clipboard);
     let Some(sync) = clipboard.as_mut() else {
         return CLIPBOARD_COPY_FAILED;
     };
-    match sync.prepare_local(ClipboardItem::Text(text), Instant::now()) {
+    match sync.prepare_local(item, Instant::now()) {
         PreparedLocal::Send(pending) => {
             if send(pending.message().clone()) {
                 sync.confirm_local(&pending);
@@ -656,6 +884,21 @@ pub fn clipboard_sync_local(text: String) -> i32 {
     }
 }
 
+/// Records an inbound image/content hash so Android's `OnPrimaryClipChangedListener` does not
+/// echo a host-originated copy back.
+pub fn clipboard_sync_record_hash(hash: u64) {
+    if let Some(sync) = lock(&ENGINE.clipboard).as_mut() {
+        sync.record_content_hash(hash, Instant::now());
+    }
+}
+
+/// Whether `hash` was recently received from the host within the echo-suppression window.
+pub fn clipboard_sync_is_recent_hash(hash: u64) -> bool {
+    lock(&ENGINE.clipboard)
+        .as_mut()
+        .is_some_and(|sync| sync.is_recent_hash(hash, Instant::now()))
+}
+
 /// A clipboard frame from the host, through the sync's rules; None while the sync is off.
 pub fn clipboard_sync_received(frame: Frame) -> Option<Received> {
     lock(&ENGINE.clipboard)
@@ -668,6 +911,114 @@ pub fn clock_sync(reply: &ClockSyncReply, received_us: u64) {
     if let Some(clock) = lock(&ENGINE.present_clock).as_mut() {
         clock.offset.add(reply, received_us);
     }
+    lock(&ENGINE.capture_latency)
+        .clock
+        .accept_clock_sync_reply(reply, received_us);
+}
+
+/// Records whether RTSP negotiated the capture-timing video header extension and resets per-stream
+/// capture latency state.
+pub fn set_capture_timing(enabled: bool) {
+    ENGINE.capture_timing.store(enabled, Ordering::SeqCst);
+    lock(&ENGINE.capture_latency).reset();
+}
+
+/// A Vibepollo / Rubylight capture-clock reply (`0x5511`) from the control thread.
+pub fn capture_clock_reply(reply: &CaptureClockReply, received_us: u64) {
+    lock(&ENGINE.capture_latency)
+        .clock
+        .accept_capture_reply(reply, received_us);
+}
+
+/// Records the host capture-start timestamp (or 90 kHz RTP fallback) for `frame_number` when a
+/// video frame is handed to the decoder. Never takes `ENGINE.session`.
+pub fn record_frame_capture_host_us(
+    frame_number: u32,
+    rtp_timestamp: u32,
+    capture_start_host_us: u64,
+) {
+    let mut state = lock(&ENGINE.capture_latency);
+    let host_us = if capture_start_host_us != 0 {
+        capture_start_host_us
+    } else {
+        state.rtp_to_host_us(rtp_timestamp)
+    };
+    if host_us == 0 {
+        return;
+    }
+    if state.recent_captures.len() >= 64 {
+        state.recent_captures.pop_front();
+    }
+    state.recent_captures.push_back((frame_number, host_us));
+}
+
+/// Sends a clock-sync (`0x5537`) or capture-clock (`0x5510`) probe if one is due.
+pub fn tick_capture_clock_probe() -> bool {
+    let now_us = platform::monotonic_us();
+    let supports_clock_sync = host_supports(rubylight_protocol::control::CLOCK_SYNC_MESSAGE_TYPE);
+    if supports_clock_sync {
+        let should_send = {
+            let mut state = lock(&ENGINE.capture_latency);
+            if now_us.saturating_sub(state.last_clock_sync_probe_us) >= 250_000 {
+                state.last_clock_sync_probe_us = now_us;
+                true
+            } else {
+                false
+            }
+        };
+        if should_send {
+            return with_session(false, |s| s.send_clock_sync_probe(now_us).is_ok());
+        }
+        return false;
+    }
+    if !ENGINE.capture_timing.load(Ordering::Acquire) {
+        return false;
+    }
+    let should_send = lock(&ENGINE.capture_latency).clock.begin_probe(now_us);
+    if should_send {
+        return with_session(false, |s| s.send_capture_clock_probe(now_us).is_ok());
+    }
+    false
+}
+
+/// Records a frame submitted for presentation at `submit_us` (`CLOCK_MONOTONIC` microseconds).
+pub fn capture_latency_record_submit(frame_number: u32, submit_us: u64) {
+    let now_us = platform::monotonic_us();
+    let mut state = lock(&ENGINE.capture_latency);
+    let Some(host_capture_us) = state
+        .recent_captures
+        .iter()
+        .rev()
+        .find(|&&(num, _)| num == frame_number)
+        .map(|&(_, ts)| ts)
+    else {
+        return;
+    };
+    let Some(estimate) = state.clock.estimate(now_us, host_capture_us) else {
+        return;
+    };
+    state.tracker.record_submit(
+        Some(u64::from(frame_number)),
+        submit_us,
+        host_capture_us,
+        estimate,
+    );
+}
+
+/// Records display confirmation for `frame_number` at `display_us` (`CLOCK_MONOTONIC` microseconds).
+pub fn capture_latency_record_display(frame_number: u32, display_us: u64) {
+    lock(&ENGINE.capture_latency)
+        .tracker
+        .record_display(u64::from(frame_number), display_us, 0);
+}
+
+/// Returns current rolling 5-second capture-to-display latency stats if a fresh clock exists.
+pub fn capture_latency_stats() -> Option<CaptureLatencyStats> {
+    let now_us = platform::monotonic_us();
+    let state = lock(&ENGINE.capture_latency);
+    state
+        .tracker
+        .stats(now_us, state.clock.active_generation(now_us))
 }
 
 /// The tests that share the engine's global state (here and in `frame_warp`) run one at a time.

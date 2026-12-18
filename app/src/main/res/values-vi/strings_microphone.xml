@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Không có trên thiết bị này: %1$s. Micrô được gửi mà không có xử lý này.</string>
     <string name="mic_effect_not_on_device">Không có trên thiết bị này</string>
     <string name="mic_failed">Micrô đã ngừng hoạt động nên hiện đang bị tắt tiếng. Bật tiếng để thử lại.</string>
+    <string name="title_list_mic_input_device">Đầu vào micrô</string>
+    <string name="summary_list_mic_input_device">Chọn đầu vào micrô Android để gửi. Tự động giữ tai nghe Bluetooth cổ điển ở chế độ stereo bằng cách dùng micrô tích hợp.</string>
+    <string name="mic_input_auto">Tự động</string>
+    <string name="mic_input_builtin">Micrô tích hợp</string>
+    <string name="mic_input_wired">Tai nghe có dây</string>
+    <string name="mic_input_usb">Micrô USB</string>
+    <string name="mic_input_bluetooth">Tai nghe Bluetooth</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Cho phép micrô tai nghe Bluetooth</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Thu âm từ tai nghe Bluetooth cổ điển (HFP/SCO). Khi hoạt động, âm thanh game Bluetooth cổ điển chuyển từ stereo sang mono rảnh tay; tai nghe LE Audio vẫn giữ stereo.</string>
+    <string name="stream_mic_input_menu">Đầu vào micrô</string>
+    <string name="mic_input_sheet_active">Đầu vào đang dùng: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Chưa kết nối</string>
+    <string name="mic_input_sheet_a2dp_protected">Tai nghe Bluetooth cổ điển được giữ ở chế độ stereo (đang dùng micrô tích hợp).</string>
+    <string name="mic_input_sheet_bt_sco_active">Micrô tai nghe Bluetooth cổ điển đang hoạt động (âm thanh game dùng chế độ rảnh tay mono).</string>
+    <string name="mic_input_sheet_bt_blocked">Bật \"Cho phép micrô tai nghe Bluetooth\" bên dưới để thu âm từ tai nghe Bluetooth cổ điển.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Bật tùy chọn này cho phép thu âm từ tai nghe Bluetooth cổ điển, nhưng âm thanh Bluetooth cổ điển sẽ chuyển từ stereo (A2DP) sang mono (HFP) khi bật mic. LE Audio vẫn giữ stereo.</string>
 </resources>

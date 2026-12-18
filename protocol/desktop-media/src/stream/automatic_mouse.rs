@@ -99,6 +99,9 @@ impl Streaming {
     /// itself, and lets the recentring window run out.
     pub fn follow_mouse(&mut self, window: *mut SDL_Window) {
         if self.mouse_auto.is_none() {
+            if self.settings.pointer_region_lock || self.confined_rect.is_some() {
+                self.sync_confinement(window);
+            }
             return;
         }
         if self.captured && self.focused && self.cursor_request_changed(window) {
@@ -108,6 +111,9 @@ impl Streaming {
             // States of a request that is off are stale.
             if let Some(auto) = self.mouse_auto.as_mut() {
                 auto.pending.clear();
+            }
+            if self.settings.pointer_region_lock || self.confined_rect.is_some() {
+                self.sync_confinement(window);
             }
             return;
         }
@@ -135,13 +141,24 @@ impl Streaming {
             auto.policy.set_picture(map.picture);
         }
         let tolerance = echo_tolerance(map.picture, map.stream_pixels_per_unit());
+        let follow_tolerance = nightjar_policy::cursor_mode::controller_follow_tolerance(map.picture);
+        let controller_mouse = self.controller_mouse_active;
         let mut follow = None;
         let mut redraw = false;
         for state in std::mem::take(&mut auto.pending) {
-            if let Some(target) =
+            let target = if controller_mouse {
+                auto.policy.on_controller_mouse_state(
+                    now,
+                    mouse_mode::host_state(&state),
+                    local,
+                    tolerance,
+                    follow_tolerance,
+                )
+            } else {
                 auto.policy
                     .on_state(now, mouse_mode::host_state(&state), local, tolerance)
-            {
+            };
+            if let Some(target) = target {
                 // The pointer goes there: a later state of this pass is read against it.
                 follow = Some(target);
                 local = Some(target);
@@ -321,30 +338,45 @@ impl Streaming {
         }
     }
 
-    /// Confines the local pointer to the PC's clip in absolute input while the policy says so (a
-    /// visible cursor kept in a window, never a lock or a hidden cursor), clamped to the picture;
-    /// otherwise frees it. Called on every state, mode switch, capture change and pass (resizes).
+    /// Confines the local pointer in absolute input when either automatic mouse mode's host
+    /// policy requests a clip or explicit `pointer_region_lock` is enabled; releases confinement
+    /// cleanly on unfocus, Control Center, input release, relative mode, or stream exit.
     pub(super) fn sync_confinement(&mut self, window: *mut SDL_Window) {
-        let Some(auto) = self.mouse_auto.as_ref() else {
-            return;
-        };
-        let active = self.cursor.automatic && self.captured && self.focused && self.absolute;
-        let clip = auto
-            .policy
-            .confinement(recovery::now_ms())
-            .filter(|_| active);
-        let rect = clip.and_then(|clip| {
+        let active_absolute = self.captured
+            && self.focused
+            && !self.menu_visible
+            && !self.curtain_down()
+            && !self.plan.mic_only
+            && self.absolute;
+        let auto_clip = (active_absolute && self.cursor.automatic)
+            .then(|| {
+                self.mouse_auto
+                    .as_ref()
+                    .and_then(|auto| auto.policy.confinement(recovery::now_ms()))
+            })
+            .flatten();
+        let rect = if active_absolute && (auto_clip.is_some() || self.settings.pointer_region_lock)
+        {
             // SAFETY: a live window.
             let renderer = unsafe { SDL_GetRenderer(window) };
-            (!renderer.is_null()).then(|| self.pointer_map(window, renderer).confinement(clip))
-        });
-        let Some(auto) = self.mouse_auto.as_mut() else {
-            return;
+            (!renderer.is_null()).then(|| {
+                self.pointer_map(window, renderer).effective_confinement(
+                    active_absolute,
+                    auto_clip,
+                    self.settings.pointer_region_lock,
+                )
+            })
+            .flatten()
+        } else {
+            None
         };
-        if rect == auto.confined {
+        if let Some(auto) = self.mouse_auto.as_mut() {
+            auto.confined = rect;
+        }
+        if rect == self.confined_rect {
             return;
         }
-        auto.confined = rect;
+        self.confined_rect = rect;
         // SAFETY: a live window; SDL copies the rectangle.
         let set = unsafe {
             match rect {
@@ -354,7 +386,7 @@ impl Streaming {
         };
         if !set {
             eprintln!(
-                "nightjar: automatic mouse: could not confine the pointer: {}",
+                "nightjar: pointer confinement: could not confine the pointer: {}",
                 crate::sdl::error()
             );
         }

@@ -4,6 +4,7 @@ import android.content.Context;
 
 import androidx.annotation.StringRes;
 
+import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.nvstream.jni.Json;
 import com.limelight.nvstream.jni.NightjarJni;
@@ -24,6 +25,11 @@ import java.util.Set;
  * {@code nightjar_policy::http::HostCapabilities} via {@link NightjarJni#capabilitiesCall}.
  */
 public final class HostCapabilities {
+    private static final java.util.concurrent.atomic.AtomicBoolean WARNED_ENHANCEMENT_PARAMS =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private static final java.util.concurrent.atomic.AtomicBoolean WARNED_FROM_JSON =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     /** The host software, for labels and wire-format quirks. Never gates a feature. */
     public enum Family { GAMESTREAM, SUNSHINE, APOLLO, VIBEPOLLO, RUBYLIGHT, UNKNOWN }
 
@@ -80,8 +86,10 @@ public final class HostCapabilities {
         COOP(0),
         NEURAL_FRAME_GENERATION(0),
         MIC_ONLY(0),
+        CONTINUE_HERE(0),
         PC_RESTART(0),
         PC_SHUTDOWN(0),
+        PC_HIBERNATE(0),
         HOST_UPDATE(0),
         PAIRING_APPROVE(0),
         QUICK_SUSPEND(0),
@@ -90,7 +98,17 @@ public final class HostCapabilities {
         STREAM_DOCTOR_V2(0),
         LAUNCH_CURTAIN(0),
         HUB_SYNC(0),
-        PARTY_AUDIO(0);
+        PARTY_AUDIO(0),
+        GF16_FEC(0),
+        HI_RES_PCM(0),
+        AUDIO_REDUNDANCY(0),
+        PAKE_PAIRING(0),
+        CHACHA_CIPHER(0),
+        AEAD_AUDIO(0),
+        ACKED_LTR(0),
+        HDR_CALIBRATION(0),
+        GAMEPAD_OVERRIDE(0),
+        WIFI_KEEP_AWAKE(0);
 
         @StringRes public final int label;
 
@@ -187,6 +205,9 @@ public final class HostCapabilities {
     private final int maxVideoPacket;
     private final int nvidiaEnhancements;
     private final int nativeFeatures;
+    private final boolean oneByteServerCommands;
+    private final boolean supportsClientWirelessHint;
+    private final boolean mayProbeFoundationAbr;
     private final Map<Feature, Availability> availabilities;
 
     private HostCapabilities() {
@@ -198,6 +219,9 @@ public final class HostCapabilities {
         this.maxVideoPacket = 0;
         this.nvidiaEnhancements = 0;
         this.nativeFeatures = 0;
+        this.oneByteServerCommands = false;
+        this.supportsClientWirelessHint = false;
+        this.mayProbeFoundationAbr = true;
         EnumMap<Feature, Availability> map = new EnumMap<>(Feature.class);
         for (Feature f : Feature.values()) {
             map.put(f, Availability.UNKNOWN);
@@ -214,6 +238,9 @@ public final class HostCapabilities {
         this.maxVideoPacket = snap.getInt("max_video_packet");
         this.nvidiaEnhancements = snap.getInt("nvidia_enhancements");
         this.nativeFeatures = snap.getInt("native_features");
+        this.oneByteServerCommands = snap.optBoolean("one_byte_server_commands", false);
+        this.supportsClientWirelessHint = snap.optBoolean("supports_client_wireless_hint", false);
+        this.mayProbeFoundationAbr = snap.optBoolean("may_probe_foundation_abr", true);
         Json.Obj features = snap.getObject("features");
         EnumMap<Feature, Availability> map = new EnumMap<>(Feature.class);
         for (Feature feature : Feature.values()) {
@@ -278,6 +305,9 @@ public final class HostCapabilities {
             if (rtxVideo != null) req.put("rtx_video", rtxVideo.booleanValue());
             return Json.parseObject(NightjarJni.capabilitiesCall(req.toString())).optString("ok", "");
         } catch (Json.SyntaxException e) {
+            if (WARNED_ENHANCEMENT_PARAMS.compareAndSet(false, true)) {
+                LimeLog.warning("HostCapabilities: enhancement parameters unavailable, using none: " + e.getMessage());
+            }
             return "";
         }
     }
@@ -293,6 +323,9 @@ public final class HostCapabilities {
     }
     public int hdrFormats() { return hdrFormats; }
     public int nativeFeatures() { return nativeFeatures; }
+    public boolean oneByteServerCommands() { return oneByteServerCommands; }
+    public boolean supportsClientWirelessHint() { return supportsClientWirelessHint; }
+    public boolean mayProbeFoundationAbr() { return mayProbeFoundationAbr; }
     public int trustedCodecModeSupport(int serverCodecModeSupport) {
         return has(Feature.PYROWAVE) ? serverCodecModeSupport : serverCodecModeSupport & ~PYROWAVE_CODEC_BITS;
     }
@@ -323,9 +356,18 @@ public final class HostCapabilities {
         try {
             Json.Obj req = Json.obj().put("op", "from_json").put("json", json);
             Json.Obj reply = Json.parseObject(NightjarJni.capabilitiesCall(req.toString()));
-            if (reply.has("error")) return UNKNOWN;
+            if (reply.has("error")) {
+                if (WARNED_FROM_JSON.compareAndSet(false, true)) {
+                    LimeLog.warning("HostCapabilities: stored capabilities rejected, using unknown: "
+                            + reply.optString("message", "error"));
+                }
+                return UNKNOWN;
+            }
             return new HostCapabilities(reply.getObject("ok"));
         } catch (Json.SyntaxException e) {
+            if (WARNED_FROM_JSON.compareAndSet(false, true)) {
+                LimeLog.warning("HostCapabilities: stored capabilities unreadable, using unknown: " + e.getMessage());
+            }
             return UNKNOWN;
         }
     }

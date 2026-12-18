@@ -1,4 +1,4 @@
-//! Controller slot reservation, active gamepad bitmask calculation, 3-pass launch
+//! Controller slot reservation, active gamepad bitmask calculation, 4-pass launch
 //! preparation classification, phantom-pad suppression, and multi-context input
 //! fusion matching `ControllerHandler`.
 
@@ -238,14 +238,24 @@ pub fn announces_onscreen_pad(
     !has_slot_zero_device
 }
 
-/// Launch preparation pass (`0`: external with sticks, `1`: external buttons-only, `2`: built-in).
+/// Launch preparation pass indices matching `ControllerSlotRouter.prepareInputDevices()`.
+/// External pads with sticks (`0`) and USB-driver pads (`1`) always claim slots ahead of
+/// external button-only pads (`2`), and built-in controls (`3`) run last so they see
+/// external pads already in place.
+pub const LAUNCH_PASS_EXTERNAL_STICKS: u8 = 0;
+pub const LAUNCH_PASS_USB_DRIVER: u8 = 1;
+pub const LAUNCH_PASS_EXTERNAL_BUTTONS: u8 = 2;
+pub const LAUNCH_PASS_BUILTIN: u8 = 3;
+
+/// Launch preparation pass (`0`: external with sticks, `2`: external buttons-only, `3`: built-in;
+/// pass `1` is reserved for USB-driver pads).
 pub fn launch_pass_for_input_device(external: bool, has_joystick_axes: bool) -> u8 {
     if external && has_joystick_axes {
-        0
+        LAUNCH_PASS_EXTERNAL_STICKS
     } else if external {
-        1
+        LAUNCH_PASS_EXTERNAL_BUTTONS
     } else {
-        2
+        LAUNCH_PASS_BUILTIN
     }
 }
 
@@ -391,10 +401,18 @@ mod tests {
     }
 
     #[test]
-    fn launch_pass_orders_external_sticks_before_buttons_before_builtin() {
-        assert_eq!(launch_pass_for_input_device(true, true), 0);
-        assert_eq!(launch_pass_for_input_device(true, false), 1);
-        assert_eq!(launch_pass_for_input_device(false, true), 2);
-        assert_eq!(launch_pass_for_input_device(false, false), 2);
+    fn launch_pass_orders_external_sticks_then_usb_then_buttons_then_builtin() {
+        let ext_sticks = launch_pass_for_input_device(true, true);
+        let ext_buttons = launch_pass_for_input_device(true, false);
+        let builtin_sticks = launch_pass_for_input_device(false, true);
+        let builtin_buttons = launch_pass_for_input_device(false, false);
+        assert_eq!(ext_sticks, 0);
+        assert_eq!(LAUNCH_PASS_USB_DRIVER, 1);
+        assert_eq!(ext_buttons, 2);
+        assert_eq!(builtin_sticks, 3);
+        assert_eq!(builtin_buttons, 3);
+        assert!(ext_sticks < LAUNCH_PASS_USB_DRIVER);
+        assert!(LAUNCH_PASS_USB_DRIVER < ext_buttons);
+        assert!(ext_buttons < builtin_sticks);
     }
 }

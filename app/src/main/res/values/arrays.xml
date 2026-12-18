@@ -196,4 +196,98 @@
         <item>fsr1</item>
         <item>sgsr1</item>
     </string-array>
+    <string-array name="audio_output_device_names">
+        <item>@string/audio_output_auto</item>
+        <item>@string/audio_output_hdmi</item>
+        <item>@string/audio_output_speaker</item>
+        <item>@string/audio_output_bluetooth</item>
+        <item>@string/audio_output_usb</item>
+    </string-array>
+    <string-array name="audio_output_device_values" translatable="false">
+        <item>auto</item>
+        <item>hdmi</item>
+        <item>speaker</item>
+        <item>bluetooth</item>
+        <item>usb</item>
+    </string-array>
+    <string-array name="stylus_button_action_names">
+        <item>@string/stylus_action_default</item>
+        <item>@string/stylus_action_mouse_right</item>
+        <item>@string/stylus_action_mouse_middle</item>
+        <item>@string/stylus_action_mouse_x1</item>
+        <item>@string/stylus_action_mouse_x2</item>
+        <item>@string/stylus_action_key_ctrl_z</item>
+        <item>@string/stylus_action_key_ctrl_y</item>
+        <item>@string/stylus_action_key_shift</item>
+        <item>@string/stylus_action_key_ctrl</item>
+        <item>@string/stylus_action_key_alt</item>
+        <item>@string/stylus_action_key_space</item>
+        <item>@string/stylus_action_key_escape</item>
+        <item>@string/stylus_action_control_center</item>
+    </string-array>
+    <string-array name="stylus_button_action_values" translatable="false">
+        <item>default</item>
+        <item>mouse_right</item>
+        <item>mouse_middle</item>
+        <item>mouse_x1</item>
+        <item>mouse_x2</item>
+        <item>key_ctrl_z</item>
+        <item>key_ctrl_y</item>
+        <item>key_shift</item>
+        <item>key_ctrl</item>
+        <item>key_alt</item>
+        <item>key_space</item>
+        <item>key_escape</item>
+        <item>control_center</item>
+    </string-array>
+    <string-array name="emulated_controller_names">
+        <item>@string/emulated_controller_auto</item>
+        <item>@string/emulated_controller_xbox</item>
+        <item>@string/emulated_controller_playstation</item>
+        <item>@string/emulated_controller_nintendo</item>
+        <item>@string/emulated_controller_steam</item>
+        <item>@string/emulated_controller_vhf_xbox_one</item>
+        <item>@string/emulated_controller_vigem_x360</item>
+        <item>@string/emulated_controller_vhf_ds4</item>
+        <item>@string/emulated_controller_usbip_ds5</item>
+        <item>@string/emulated_controller_usbip_switch2</item>
+        <item>@string/emulated_controller_vigem_ds4</item>
+    </string-array>
+    <string-array name="emulated_controller_values" translatable="false">
+        <item>auto</item>
+        <item>xbox</item>
+        <item>playstation</item>
+        <item>nintendo</item>
+        <item>steam</item>
+        <item>vhf_xbox_one</item>
+        <item>vigem_x360</item>
+        <item>vhf_ds4</item>
+        <item>usbip_ds5</item>
+        <item>usbip_switch2</item>
+        <item>vigem_ds4</item>
+    </string-array>
+    <string-array name="decoder_cpu_warmup_names">
+        <item>@string/decoder_cpu_warmup_off</item>
+        <item>@string/decoder_cpu_warmup_light</item>
+        <item>@string/decoder_cpu_warmup_balanced</item>
+        <item>@string/decoder_cpu_warmup_strong</item>
+        <item>@string/decoder_cpu_warmup_sustained</item>
+    </string-array>
+    <string-array name="decoder_cpu_warmup_values" translatable="false">
+        <item>off</item>
+        <item>light</item>
+        <item>balanced</item>
+        <item>strong</item>
+        <item>sustained</item>
+    </string-array>
+    <string-array name="hevc_low_latency_mode_names">
+        <item>@string/hevc_low_latency_auto</item>
+        <item>@string/hevc_low_latency_on</item>
+        <item>@string/hevc_low_latency_off</item>
+    </string-array>
+    <string-array name="hevc_low_latency_mode_values" translatable="false">
+        <item>auto</item>
+        <item>on</item>
+        <item>off</item>
+    </string-array>
 </resources>

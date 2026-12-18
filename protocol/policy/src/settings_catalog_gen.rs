@@ -6,7 +6,7 @@ use std::ops::RangeInclusive;
 /// Total Android settings rows documented in `settings.toml`.
 pub const ANDROID_SETTING_COUNT: usize = 194;
 /// Total Desktop `Settings` fields declared in `settings.toml`.
-pub const DESKTOP_SETTING_COUNT: usize = 125;
+pub const DESKTOP_SETTING_COUNT: usize = 167;
 
 /// Default Hold Guide to open the Control Center duration in milliseconds.
 pub const DEFAULT_GUIDE_MENU_HOLD_MS: u32 = 1000;
@@ -108,8 +108,6 @@ pub const ANDROID_RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "checkbox_codec_low_latency", replacement: "" },
     RetiredKey { key: "checkbox_vendor_low_latency", replacement: "" },
     RetiredKey { key: "checkbox_codec_performance", replacement: "" },
-    RetiredKey { key: "list_hevc_low_latency_mode", replacement: "" },
-    RetiredKey { key: "checkbox_disable_hevc_low_latency", replacement: "" },
     RetiredKey { key: "checkbox_submit_hint", replacement: "" },
     RetiredKey { key: "checkbox_codec_direct", replacement: "" },
     RetiredKey { key: "checkbox_receive_decode_priority", replacement: "" },
@@ -146,7 +144,6 @@ pub const DESKTOP_RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "drop_late_frames", replacement: "" },
     RetiredKey { key: "host_frame_times", replacement: "" },
     RetiredKey { key: "present_at_host_times", replacement: "vrr" },
-    RetiredKey { key: "vrr_tear_free", replacement: "vrr" },
     RetiredKey { key: "vrr_wait", replacement: "" },
     RetiredKey { key: "early_decode", replacement: "" },
     RetiredKey { key: "vulkan_video_first", replacement: "" },
@@ -296,6 +293,12 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "checkbox_phase_lock",
+        desktop_key: "phase_lock",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
         android_key: "upscaling_mode",
         desktop_key: "upscaling",
         tier: "more",
@@ -434,6 +437,12 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "list_emulated_controller",
+        desktop_key: "emulated_controller",
+        tier: "more",
+        scope: "layer",
+    },
+    SharedSetting {
         android_key: "list_gamepad_menu_combo",
         desktop_key: "gamepad_menu_combo",
         tier: "more",
@@ -542,8 +551,20 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "audio_output_device",
+        desktop_key: "audio_output_device",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
         android_key: "checkbox_mute_audio",
         desktop_key: "mute_audio",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
+        android_key: "checkbox_mute_on_focus_loss",
+        desktop_key: "mute_on_focus_loss",
         tier: "more",
         scope: "global",
     },
@@ -596,8 +617,20 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "checkbox_wifi_keepawake",
+        desktop_key: "wifi_keepawake",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
         android_key: "checkbox_internet_play",
         desktop_key: "internet_play",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
+        android_key: "checkbox_wake_on_lan",
+        desktop_key: "wake_on_lan",
         tier: "more",
         scope: "global",
     },
@@ -651,6 +684,12 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "checkbox_ui_sounds",
+        desktop_key: "ui_sounds",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
         android_key: "checkbox_check_updates",
         desktop_key: "check_updates",
         tier: "more",
@@ -659,6 +698,12 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
     SharedSetting {
         android_key: "checkbox_small_icon_mode",
         desktop_key: "home_card_size",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
+        android_key: "checkbox_home_artwork",
+        desktop_key: "home_artwork",
         tier: "more",
         scope: "global",
     },

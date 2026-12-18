@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">No disponible en este dispositivo: %1$s. El micrófono se envía sin este procesamiento.</string>
     <string name="mic_effect_not_on_device">No disponible en este dispositivo</string>
     <string name="mic_failed">El micrófono dejó de funcionar y ahora está silenciado. Actívalo para volver a intentarlo.</string>
+    <string name="title_list_mic_input_device">Entrada de micrófono</string>
+    <string name="summary_list_mic_input_device">Elige qué micrófono de Android enviar. Automático mantiene los auriculares Bluetooth clásicos en estéreo usando el micrófono integrado.</string>
+    <string name="mic_input_auto">Automático</string>
+    <string name="mic_input_builtin">Micrófono integrado</string>
+    <string name="mic_input_wired">Auriculares con cable</string>
+    <string name="mic_input_usb">Micrófono USB</string>
+    <string name="mic_input_bluetooth">Auriculares Bluetooth</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Permitir micrófono de auriculares Bluetooth</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Captura desde auriculares Bluetooth clásicos (HFP/SCO). Mientras está activo, el audio Bluetooth clásico cambia de estéreo a mono manos libres; los auriculares LE Audio siguen en estéreo.</string>
+    <string name="stream_mic_input_menu">Entrada de micrófono</string>
+    <string name="mic_input_sheet_active">Entrada activa: %1$s</string>
+    <string name="mic_input_sheet_not_connected">No conectado</string>
+    <string name="mic_input_sheet_a2dp_protected">Los auriculares Bluetooth clásicos siguen en estéreo (usando el micrófono integrado).</string>
+    <string name="mic_input_sheet_bt_sco_active">El micrófono Bluetooth clásico está activo (el audio del juego usa perfil mono manos libres).</string>
+    <string name="mic_input_sheet_bt_blocked">Activa \"Permitir micrófono de auriculares Bluetooth\" abajo para usar un auricular Bluetooth clásico.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Permite capturar desde auriculares Bluetooth clásicos, lo que cambia el audio Bluetooth clásico de estéreo (A2DP) a mono (HFP) sin silencio. LE Audio sigue en estéreo.</string>
 </resources>

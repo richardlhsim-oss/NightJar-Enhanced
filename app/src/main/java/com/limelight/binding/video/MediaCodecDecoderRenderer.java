@@ -34,6 +34,10 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarPolicyJni;
 import com.limelight.preferences.PreferenceConfiguration;
 
+/**
+ * Android hardware video decoder and renderer coordinating {@link MediaCodec}, Vulkan/PyroWave
+ * output paths, V-Sync pacing, HDR, and codec recovery.
+ */
 public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements Choreographer.FrameCallback {
 
     public static final int PYROWAVE_NOT_OFFERED = -1, PYROWAVE_FULL_CHROMA = -2, PYROWAVE_NO_HDR_ON_PC = -3;
@@ -57,6 +61,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     Context context;
     Activity activity;
     volatile MediaCodec videoDecoder;
+    // The previous videoDecoder was abandoned unreleased (its input worker outlived teardown):
+    // it is never reused — the reference is dropped in cleanup and the next configure creates a
+    // fresh instance — and the flag says so until the next successful configure.
+    volatile boolean decoderAbandoned;
     Thread rendererThread;
     boolean adaptivePlayback, refFrameInvalidationHevc, refFrameInvalidationHevc10, refFrameInvalidationAv110, refFrameInvalidationActive, coveringRefused, wantVulkan, vulkanHdr10Plus, vulkanHandedBack, restartRecreates, refreshSlotsEnabled, directHdr10Plus, directHdr10PlusProfileSupported, directHdr10PlusParamRefused, hdr10PlusProfileRefused;
     volatile boolean outputHasArrSupport, directHdr10PlusParamApplied, directHdr10PlusOutputConfirmed;
@@ -66,6 +74,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     volatile int maxDecodeWidth, maxDecodeHeight, expectedWidth, expectedHeight, framesOutAtHangReset = -1, hottestThermalLevel = ThermalMonitor.NORMAL, thermalLevel = ThermalMonitor.NORMAL, refreshRate, streamFrameRateMilliHz, streamBitrateKbps, heldAnchorRefreshes = 1, numFramesIn, numFramesOut, decoderDepthBase;
     int[] coveringSize;
     Surface renderTarget;
+    // Published under codecRecoveryMonitor (MediaCodecVulkanHelper.publishUpscaler, which drops
+    // the candidate when stopping); volatile for the unsynchronized readers (presenter, pacing,
+    // prepareForStop on the UI thread, which must not wait on that monitor).
     volatile GlesUpscaler upscaler;
     volatile UpscalingPolicy upscalingPolicy;
     volatile VulkanRendererBridge vulkanRenderer;
@@ -137,6 +148,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     final DisplayManager.DisplayListener displayListener = vsyncPacer.createDisplayListener();
     final CodecRecoverySteps.Codec recoveryCodec = recovery.createRecoveryCodec();
     final ScheduledRelease scheduledRelease = new ScheduledRelease(presentScheduler, inFlight, vsyncPacer.createReleasePort());
+    final MediaCodecColorLut colorLut = new MediaCodecColorLut(this);
 
     public MediaCodecDecoderRenderer(Activity activity, PreferenceConfiguration prefs,
                                      CrashListener crashListener, int consecutiveCrashCount,
@@ -202,6 +214,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public LatencyProbe getLatencyProbe() { return frameLatencyStats.latencyProbe; }
     public int getThermalLevel() { return thermalLevel; }
     public void setHeatEffects(boolean holdsBitrate, boolean easesLoad) { heatHoldsBitrate = holdsBitrate; heatEasesLoad = easesLoad; }
+    public void onOutputDisplayChanged(Display display) { colorLut.onOutputDisplayChanged(display); }
+    public boolean canToggleColorLut() { return colorLut.canToggleInStream(); }
+    public boolean isColorLutSessionEnabled() { return colorLut.isSessionEnabled(); }
+    public boolean toggleColorLutSession() { return colorLut.toggleSessionEnabled(); }
     public void setStreamBitrateKbps(int kbps) { streamBitrateKbps = kbps; }
     private void noteVideoReceiveBuffer(long info) { telemetry.noteVideoReceiveBuffer(info); }
     private String thermalStats() { return telemetry.thermalStats(); }
@@ -256,6 +272,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
     public String takeCompositorWatchEvent() { return compositorWatch.takeEvent(); }
     public boolean isCompositorKeepaliveLockedOn() { return compositorWatch.isLockedOn(); }
+    public boolean isCallbackRecoveryLocked() { return compositorWatch.isCallbackRecoveryLocked(); }
+    public boolean startRememberedCompositorProbe() {
+        return compositorWatch.startRememberedProbe(System.nanoTime());
+    }
+
+    /** A frame callback describes the screen only when the codec outputs straight to the display. */
+    public String directCompositorTarget() {
+        String decoder = activeDecoderName;
+        if (decoder == null || !session.frameRenderedListenerSet || vulkanRenderer != null
+                || upscaler != null || packing != null || vsyncPacer.streamExceedsDisplayRefresh()) return null;
+        return decoder + "|" + videoFormat + "|" + initialWidth + "x" + initialHeight + "@"
+                + streamFrameRateMilliHz + "|" + prefs.framePacing;
+    }
     public void setRenderTarget(Surface renderTarget, int width, int height) { this.renderTarget = renderTarget; renderWidth = width; renderHeight = height; }
     public void updateRenderSize(int width, int height) { if (width > 0 && height > 0) { renderWidth = width; renderHeight = height; } }
     void noteFrameRendered() { pendingRenderedFrames.incrementAndGet(); }
@@ -297,8 +326,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (stopping) return false;
             boolean ready = pyroWaveRenderer.setup(renderTarget, candidate, width, height, fps, displayRefreshRate,
                     topRefreshRate, pyroWavePacing, prefs.fullRange, prefs.stretchVideo,
-                    prefs.upscalingMode, prefs.upscalingSharpness, context, false,
-                    false) && !stopping;
+                    prefs.upscalingMode, prefs.upscalingSharpness, context, false, false,
+                    MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true)) && !stopping;
             if (!ready) LimeLog.warning("PyroWave surface not created for format " + Integer.toHexString(candidate));
             return ready;
         });
@@ -423,6 +452,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     LimeLog.warning("Dolby Vision decoder " + selectedDecoderInfo.getName() +
                             " refused the stream; decoding it as " + codecSelector.dolbyVisionBaseCodec() + " with its " +
                             HdrFormatPolicy.baseLayerName(announcedHdrFormat) + " base layer");
+                    if (!stopping) {
+                        MoonBridge.bridgeClDisplayMessage("Dolby Vision is unavailable on this device; " +
+                                "showing the base layer picture instead.");
+                    }
                     return initializeDecoder(throwOnCodecError);
                 }
                 if (upscaler != null && packing == null) {
@@ -449,18 +482,33 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             this.submitHints = prefs.phonePerformanceHints && (format & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) == 0 &&
                     MediaCodecHelper.debugSwitch(DecoderPerformanceHints.SUBMIT_SWITCH, true);
             LimeLog.info("Speed up frame hand-off: " + (submitHints ? "on" : "off"));
+        }
+        // GL upscaler creation (EGL init, bounded in GlesUpscaler) runs outside the monitor so
+        // recovery and stop are not held behind a slow or hung driver. The state it reads was
+        // published under the monitor above; configure below re-checks stopping under it.
+        setupUpscaling();
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                // setupUpscaling may have published just before the stop landed (and before
+                // prepareForStop's read): close it here rather than strand its GL thread.
+                vulkanHelper.closeUpscaler();
+                return -1;
+            }
             if ((format & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0) {
-                setupUpscaling();
                 result = pyroWaveRenderer.getFormat() == format ? 0 : -1;
+                if (result == 0 && MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true) &&
+                        !pyroWaveRenderer.isFrontBufferActive()) {
+                    vulkanHelper.notifyFrontBufferUnavailable();
+                }
                 if (result == 0 && vulkanHelper.frameWarp && !pyroWaveRenderer.setFrameWarp(MoonBridge.frameWarpApi())) {
                     vulkanHelper.declineFrameWarp(R.string.frame_warp_reason_renderer);
                 }
                 if (result == 0) pyroWaveRenderer.setTransfer(getStreamTransfer() == MediaFormat.COLOR_TRANSFER_HLG);
                 if (result == 0 && currentHdrMode != null) pyroWaveRenderer.setHdrMode(currentHdrMode, currentHdrMetadata);
+                if (result == 0) colorLut.applyToActivePresenter();
                 if (result == 0) telemetry.updateDecoderDiagnostics();
             } else {
                 pyroWaveRenderer.cleanup();
-                setupUpscaling();
                 result = initializeDecoder(false);
             }
         }
@@ -502,17 +550,27 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY);
                 try (DecoderPerformanceHints performanceHints =
                              new DecoderPerformanceHints(context, prefs.phonePerformanceHints, refreshRate)) {
-                    boolean hintsActive = performanceHints.isActive();
-                    boolean cpuTime = hintsActive && prefs.phonePerformanceHints &&
+                    boolean cpuTime = prefs.phonePerformanceHints &&
                             MediaCodecHelper.debugSwitch(DecoderPerformanceHints.CPU_TIME_SWITCH, true);
                     BufferInfo info = new BufferInfo();
+                    int idlePolls = 0;
                     while (!stopping) {
                         long workStartNs = 0, workCpuStartNs = 0;
+                        boolean hintsActive = false;
                         try {
-                            int outIndex = videoDecoder.dequeueOutputBuffer(info, 50000);
+                            // Idle streams poll slower than busy ones; stopping still lands
+                            // within one poll, and recovery checks run in the finally below.
+                            int pollUs = idlePolls > 20 ? 250000 : 50000;
+                            int outIndex = videoDecoder.dequeueOutputBuffer(info, pollUs);
+                            if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                                if (idlePolls++ == 0) recovery.onOutputPollTimeout();
+                            } else {
+                                idlePolls = 0;
+                            }
                             if (outIndex >= 0) {
+                                hintsActive = performanceHints.isActive();
                                 workStartNs = nowNs();
-                                if (cpuTime) workCpuStartNs = Debug.threadCpuTimeNanos();
+                                if (hintsActive && cpuTime) workCpuStartNs = Debug.threadCpuTimeNanos();
                                 long outputDrainStartNs = elapsedNs();
                                 outIndex = framePresenter.handleDecodedOutput(outIndex, workStartNs, info, outputDrainStartNs);
                             }
@@ -550,7 +608,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         hostFrameTimes = prefs.vrr;
         boolean trackContentRate = prefs.contentRateFrameRate && hostAnnouncesClockSync();
         session.trackContentRate = trackContentRate;
-        hostPhaseLock = MoonBridge.hostSupportsControlMessage(MoonBridge.CONTROL_MESSAGE_PHASE_LOCK);
+        hostPhaseLock = prefs.phaseLock
+                && MoonBridge.hostSupportsControlMessage(MoonBridge.CONTROL_MESSAGE_PHASE_LOCK);
         refreshSlotsEnabled = MediaCodecHelper.debugSwitch("refresh_slots", true);
         boolean adaptive;
         synchronized (vsyncMonitor) {
@@ -571,7 +630,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private float maxDisplayRefreshRate() { return session.maxDisplayRefreshRate(); }
     public void prepareForStop() { session.prepareForStop(); }
     @Override public void stop() { session.stop(); }
-    @Override public void cleanup() { session.cleanup(); }
+    @Override public void cleanup() {
+        colorLut.shutdown();
+        session.cleanup();
+    }
     @Override public void setHdrMode(boolean enabled, byte[] hdrMetadata) { MediaCodecHdrControl.setHdrMode(this, enabled, hdrMetadata); }
     static HdrChange hdrChange(boolean previousMode, boolean enabled, byte[] previousMetadata, byte[] metadata, int sdkInt) { return HdrChange.values()[NightjarPolicyJni.videoHdrChange(previousMode, enabled, previousMetadata, metadata, sdkInt)]; }
     static boolean restartRecreates(String decoderName, List<String> tuningKeys) { return MediaCodecHdrControl.restartRecreates(decoderName, tuningKeys); }
@@ -622,7 +684,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return queueDecodeUnit(decodeUnitData, decodeUnitLength, decodeUnitType, frameNumber, frameType,
                     frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs, receiveTimeNs, presentationTimeUs);
         } finally {
-            submitWork.add(Process.myTid(), Debug.threadCpuTimeNanos() - cpuStartNs);
+            submitWork.add(Debug.threadCpuTimeNanos() - cpuStartNs);
         }
     }
 
@@ -642,13 +704,33 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         ByteBuffer direct = decodeUnitData == null ? directInput : null;
         boolean dolbyVision = dolbyVisionActive && HdrBitstream.endsAtRpu(videoFormat);
+        boolean av1DolbyVision = dolbyVisionActive && (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0;
         int rpuTrimmedLength = -1;
+        int av1TdEnd = 0;
         if (dolbyVision && decodeUnitType == MoonBridge.BUFFER_TYPE_PICDATA) {
             rpuTrimmedLength = direct != null ?
                     HdrBitstream.rpuQueuedLength(direct, decodeUnitLength) :
                     HdrBitstream.rpuQueuedLength(decodeUnitData, decodeUnitLength);
             if (rpuTrimmedLength < 0) {
                 return recovery.leaveDolbyVision();
+            }
+        } else if (av1DolbyVision && decodeUnitType == MoonBridge.BUFFER_TYPE_PICDATA) {
+            if (!decodeLoop.dolbyVisionPaddingLogged) {
+                decodeLoop.dolbyVisionPaddingLogged = true;
+                HdrBitstream.Av1ObuSummary summary = direct != null ?
+                        HdrBitstream.inspectAv1(direct, decodeUnitLength) :
+                        HdrBitstream.inspectAv1(decodeUnitData, decodeUnitLength);
+                av1TdEnd = summary.leadingTdBytes;
+                LimeLog.info("Dolby Vision decoder AV1 first frame: OBUs=[" + summary.obuTypes +
+                        "], dvRpu=" + summary.hasDolbyVisionRpu +
+                        ", strippedTd=" + av1TdEnd + "B, bytes=" + decodeUnitLength);
+                if (!summary.hasDolbyVisionRpu) {
+                    return recovery.leaveDolbyVision();
+                }
+            } else {
+                av1TdEnd = direct != null ?
+                        HdrBitstream.av1TemporalDelimiterEnd(direct, decodeUnitLength) :
+                        HdrBitstream.av1TemporalDelimiterEnd(decodeUnitData, decodeUnitLength);
             }
         }
         int csd = decodeLoop.handleIdrCsd(decodeUnitData, decodeUnitLength, decodeUnitType, frameType);
@@ -675,16 +757,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     HdrBitstream.tail(direct, queuedLength, 8) : HdrBitstream.tail(decodeUnitData, queuedLength, 8)) +
                     ", dropped " + (decodeUnitLength - queuedLength) + " zero bytes after it");
         }
-        int[] vividRange = vividDecoder != null && hdrPossible && (direct != null ?
+        int[] dropRange = vividDecoder != null && hdrPossible && (direct != null ?
                 HdrBitstream.findVividSei(direct, queuedLength, decodeLoop.vividSeiRange) :
                 HdrBitstream.findVividSei(decodeUnitData, queuedLength, decodeLoop.vividSeiRange)) ? decodeLoop.vividSeiRange : null;
-        decodeLoop.logVividDropIfNeeded(vividDecoder, vividRange);
-        int putLength = HdrBitstream.putLength(queuedLength, vividRange);
+        decodeLoop.logVividDropIfNeeded(vividDecoder, dropRange);
+        if (dropRange == null && av1TdEnd > 0 && av1TdEnd < queuedLength) {
+            decodeLoop.vividSeiRange[0] = 0;
+            decodeLoop.vividSeiRange[1] = av1TdEnd;
+            dropRange = decodeLoop.vividSeiRange;
+        }
+        int putLength = HdrBitstream.putLength(queuedLength, dropRange);
         if (!decodeLoop.ensureInputCapacity(putLength)) return MoonBridge.DR_NEED_IDR;
         if (direct != null) {
-            HdrBitstream.put(nextInputBuffer, direct, queuedLength, vividRange);
+            HdrBitstream.put(nextInputBuffer, direct, queuedLength, dropRange);
         } else {
-            HdrBitstream.put(nextInputBuffer, decodeUnitData, queuedLength, vividRange);
+            HdrBitstream.put(nextInputBuffer, decodeUnitData, queuedLength, dropRange);
         }
         if (vulkanHelper.frameWarp) MoonBridge.frameWarpNoteFrame(timestampUs, frameNumber);
         VulkanRendererBridge vulkan = vulkanRenderer;

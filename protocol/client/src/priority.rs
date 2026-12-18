@@ -1,8 +1,8 @@
 //! Socket and thread priorities, as moonlight-common-c and Nightjar's `latency.c` set them.
 //!
-//! Three socket layers, on Linux, Android and macOS (elsewhere they do nothing) except the
+//! Three socket layers, on Linux, Android, macOS and iOS (elsewhere they do nothing) except the
 //! control socket's marking, which Windows gets through qWAVE, and the thread priorities, which
-//! Windows gets through `SetThreadPriority` and macOS gets through `pthread_set_qos_class_self_np`
+//! Windows gets through `SetThreadPriority` and macOS/iOS get through `pthread_set_qos_class_self_np`
 //! ([`thread_level`]):
 //!
 //! - Socket QoS (`setSocketQos` in `PlatformSockets.c`) is always on: the audio and microphone
@@ -179,7 +179,7 @@ impl<S: std::os::fd::AsRawFd> PriorityTarget for S {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 impl<S: std::os::fd::AsRawFd> PriorityTarget for S {
     fn set_priority(&self, value: i32) -> io::Result<()> {
         set_int_option(
@@ -206,7 +206,13 @@ impl<S: std::os::fd::AsRawFd> PriorityTarget for S {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+))]
 fn set_int_option(
     fd: std::os::fd::RawFd,
     level: libc::c_int,
@@ -229,7 +235,13 @@ fn set_int_option(
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
+)))]
 impl<S> PriorityTarget for S {
     fn set_priority(&self, _value: i32) -> io::Result<()> {
         Ok(())
@@ -436,7 +448,15 @@ impl std::fmt::Display for RaisedBy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             RaisedBy::Os if cfg!(windows) => "SetThreadPriority",
-            RaisedBy::Os if cfg!(target_os = "macos") => "pthread_set_qos_class_self_np",
+            RaisedBy::Os
+                if cfg!(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "tvos"
+                )) =>
+            {
+                "pthread_set_qos_class_self_np"
+            }
             RaisedBy::Os => "setpriority",
             RaisedBy::Portal => "the desktop portal",
             RaisedBy::RealtimeKit => "RealtimeKit",
@@ -456,7 +476,12 @@ impl std::fmt::Display for Raised {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = if cfg!(windows) {
             "priority"
-        } else if cfg!(target_os = "macos") && self.by == RaisedBy::Os {
+        } else if cfg!(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )) && self.by == RaisedBy::Os
+        {
             "QoS relative priority"
         } else {
             "nice"
@@ -483,7 +508,7 @@ pub fn raise_current_thread(level: ThreadLevel) -> io::Result<Option<Raised>> {
             })
         }),
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     let result = match macos_thread_qos(level) {
         None => Ok(None),
         Some((qos_class, relative_priority)) => {
@@ -495,7 +520,7 @@ pub fn raise_current_thread(level: ThreadLevel) -> io::Result<Option<Raised>> {
             })
         }
     };
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "tvos")))]
     let result = {
         let (nice, fallback) = match level {
             ThreadLevel::Normal => return Ok(None),
@@ -547,7 +572,10 @@ const SERVICE_BUDGET: Duration = Duration::from_millis(500);
 /// Tries `set_nice(nice)`, then `set_nice(fallback)`, then, only when the kernel refused for lack
 /// of privilege (EPERM, EACCES), `ask(nice)` ([`ask_services`] behind a [`Broker`] on Linux).
 /// The error lists every reason.
-#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    any(windows, target_os = "macos", target_os = "ios", target_os = "tvos"),
+    allow(dead_code)
+)]
 fn raise_nice_with(
     nice: i32,
     fallback: Option<i32>,
@@ -719,7 +747,9 @@ fn current_thread_id() -> u64 {
     target_os = "linux",
     target_os = "android",
     windows,
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
 )))]
 fn current_thread_id() -> u64 {
     0
@@ -759,7 +789,7 @@ mod windows_thread {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
 mod macos_thread {
     use std::io;
 
@@ -820,7 +850,9 @@ fn set_thread_nice(nice: i32) -> io::Result<()> {
     target_os = "linux",
     target_os = "android",
     windows,
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos"
 )))]
 fn set_thread_nice(_nice: i32) -> io::Result<()> {
     Err(io::Error::new(

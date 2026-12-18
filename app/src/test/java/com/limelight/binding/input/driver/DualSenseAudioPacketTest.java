@@ -24,12 +24,28 @@ public class DualSenseAudioPacketTest {
     @Test public void speakerAndHapticsCanShareAUsbTransferWithoutOverwritingEachOther() {
         DualSenseHapticsQueue haptics = new DualSenseHapticsQueue();
         DualSenseHapticsQueue speaker = new DualSenseHapticsQueue();
-        haptics.offer(0, new byte[] {1, 2, 3, 4}, 100);
-        speaker.offer(0, new byte[] {5, 6, 7, 8}, 100);
+        byte[] hapticsPcm = new byte[960];
+        byte[] speakerPcm = new byte[960];
+        for (int i = 0; i < 240; i++) {
+            hapticsPcm[i * 4] = 1;
+            hapticsPcm[i * 4 + 1] = 2;
+            hapticsPcm[i * 4 + 2] = 3;
+            hapticsPcm[i * 4 + 3] = 4;
+            speakerPcm[i * 4] = 5;
+            speakerPcm[i * 4 + 1] = 6;
+            speakerPcm[i * 4 + 2] = 7;
+            speakerPcm[i * 4 + 3] = 8;
+        }
+        // Two 5 ms packets reach the start watermark; frames from FADE_FRAMES onward play unattenuated.
+        haptics.offer(0, hapticsPcm, 100);
+        haptics.offer(1, hapticsPcm, 100);
+        speaker.offer(0, speakerPcm, 100);
+        speaker.offer(1, speakerPcm, 100);
         byte[] usb = new byte[DualSenseHapticsQueue.USB_BYTES];
-        haptics.render(usb, 100);
-        speaker.render(usb, 100, 0, false);
-        assertArrayEquals(new byte[] {5, 6, 7, 8, 1, 2, 3, 4}, Arrays.copyOf(usb, 8));
+        assertTrue(haptics.render(usb, 100));
+        assertTrue(speaker.render(usb, 100, 0, false));
+        int offset = DualSenseHapticsQueue.FADE_FRAMES * 8;
+        assertArrayEquals(new byte[] {5, 6, 7, 8, 1, 2, 3, 4}, Arrays.copyOfRange(usb, offset, offset + 8));
     }
 
     @Test public void audioControlsPreserveTriggersAndLocalMuteWins() {

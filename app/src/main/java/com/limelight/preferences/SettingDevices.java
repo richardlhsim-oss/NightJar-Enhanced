@@ -18,6 +18,9 @@ interface SettingDevices {
     /** A mouse: its speed and Back and Forward buttons (GameTouchInput, GameKeyboardInput). */
     boolean mouse();
 
+    /** A stylus or Bluetooth pen: its barrel and tail button mappings (StylusButtonMapper). */
+    default boolean stylus() { return false; }
+
     /** A physical keyboard whose Back key KeyboardTranslator.isKeyboardBack takes. */
     boolean keyboard();
 
@@ -48,6 +51,11 @@ interface SettingDevices {
             @Override public boolean mouse() {
                 return any(app, device -> device.supportsSource(InputDevice.SOURCE_MOUSE) ||
                         device.supportsSource(InputDevice.SOURCE_MOUSE_RELATIVE));
+            }
+
+            @Override public boolean stylus() {
+                return any(app, device -> device.supportsSource(InputDevice.SOURCE_STYLUS) ||
+                        device.supportsSource(InputDevice.SOURCE_BLUETOOTH_STYLUS));
             }
 
             @Override public boolean keyboard() {

@@ -442,4 +442,22 @@ proptest! {
             prop_assert_eq!(pairing_uri::PairingUri::parse(&uri.to_uri()), Some(uri));
         }
     }
+
+    /// Arbitrary bytes fed to clipboard sync JSON decoders never panic, and valid encodings
+    /// survive a decode -> encode -> decode round-trip.
+    #[test]
+    fn clipboard_offers_never_panic(bytes in vec(any::<u8>(), 0..512)) {
+        if let Some(r) = crate::clipboard_sync::BlobRef::decode_json(&bytes) {
+            let re = r.encode_json().unwrap();
+            prop_assert_eq!(crate::clipboard_sync::BlobRef::decode_json(re.as_bytes()), Some(r));
+        }
+        if let Some(o) = crate::clipboard_sync::FileOffer::decode_json(&bytes) {
+            let re = o.encode_json().unwrap();
+            prop_assert_eq!(crate::clipboard_sync::FileOffer::decode_json(re.as_bytes()), Some(o));
+        }
+        if let Some(q) = crate::clipboard_sync::FileChunkRequest::decode_json(&bytes) {
+            let re = q.encode_json().unwrap();
+            prop_assert_eq!(crate::clipboard_sync::FileChunkRequest::decode_json(re.as_bytes()), Some(q));
+        }
+    }
 }

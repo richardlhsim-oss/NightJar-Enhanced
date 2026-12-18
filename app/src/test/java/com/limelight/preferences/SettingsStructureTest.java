@@ -240,7 +240,11 @@ public class SettingsStructureTest {
             prefs().edit().putBoolean("checkbox_usb_dualsense", true).commit();
             usb = (PreferenceGroup) open(screen, "controller").findPreference("category_usb_controllers");
             assertEquals(Arrays.asList("checkbox_usb_driver", "checkbox_usb_bind_all", "checkbox_usb_dualsense",
-                    "checkbox_usb_dualsense_haptics", "checkbox_usb_switch_pro", "checkbox_usb_forwarding"), keys(usb));
+                    "checkbox_usb_dualsense_haptics", "checkbox_usb_switch_pro",
+                    "checkbox_usb_forwarding"), keys(usb));
+            // The waveform-to-rumble fallback sits with audio-to-haptics, whose output it outranks (#339).
+            PreferenceGroup audio = (PreferenceGroup) open(screen, "audio").findPreference("category_audio_settings");
+            assertEquals("checkbox_waveform_rumble_fallback", keys(audio).get(keys(audio).size() - 1));
             // Sharper colored text is Video's one row for 4:4:4, native or packed.
             PreferenceGroup video = (PreferenceGroup) open(screen, "video").findPreference("category_basic_settings");
             assertTrue(keys(video).contains(StreamSettings.SHARP_COLOR_KEY));
@@ -519,6 +523,41 @@ public class SettingsStructureTest {
             help.getOnPreferenceClickListener().onPreferenceClick(help);
             assertEquals(HelpTopicsActivity.class.getName(),
                     shadowOf(screen).getNextStartedActivity().getComponent().getClassName());
+        }
+    }
+
+    @Test
+    public void steamHapticsTargetIsHiddenOnTvAndDevicesWithoutAVibrator() {
+        touchscreen();
+        // Standard phone with vibrator: shown in Controller > Controllers.
+        android.os.Vibrator vibrator = (android.os.Vibrator)
+                RuntimeEnvironment.getApplication().getSystemService(android.content.Context.VIBRATOR_SERVICE);
+        shadowOf(vibrator).setHasVibrator(true);
+        shadowOf(RuntimeEnvironment.getApplication().getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_LEANBACK, false);
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            PreferenceScreen prefs = open(controller.get(), StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();
+            assertNotNull(prefs.findPreference(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING));
+        }
+
+        // Android TV: hidden.
+        shadowOf(RuntimeEnvironment.getApplication().getPackageManager())
+                .setSystemFeature(PackageManager.FEATURE_LEANBACK, true);
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            PreferenceScreen prefs = open(controller.get(), StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();
+            assertNull(prefs.findPreference(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING));
+        } finally {
+            shadowOf(RuntimeEnvironment.getApplication().getPackageManager())
+                    .setSystemFeature(PackageManager.FEATURE_LEANBACK, false);
+        }
+
+        // Device without vibrator: hidden.
+        shadowOf(vibrator).setHasVibrator(false);
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            PreferenceScreen prefs = open(controller.get(), StreamSettings.CONTROLLER_SECTION).getPreferenceScreen();
+            assertNull(prefs.findPreference(PreferenceConfiguration.STEAM_HAPTICS_TARGET_PREF_STRING));
+        } finally {
+            shadowOf(vibrator).setHasVibrator(true);
         }
     }
 

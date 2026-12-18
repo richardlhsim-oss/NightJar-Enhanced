@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Mute in background: Settings > Audio (GameLifecycle.followFocusForAudio). -->
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">Mute in background</string>
+    <string name="summary_checkbox_mute_on_focus_loss">Silences the stream while another app or window is in front; the sound comes back when you return. Turn on if you keep a stream running while you do something else.</string>
+</resources>

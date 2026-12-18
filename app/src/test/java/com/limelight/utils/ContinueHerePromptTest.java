@@ -104,4 +104,54 @@ public class ContinueHerePromptTest {
     private static void frame() {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
     }
+
+    @Test
+    public void streamHereTooNeutralButtonRequestsJoinRunningResume() {
+        try (ActivityController<ToolbarIconTintTest.Screen> controller =
+                     Robolectric.buildActivity(ToolbarIconTintTest.Screen.class).setup().visible()) {
+            boolean[] joined = {false};
+            android.content.Context[] fromRef = {null};
+            AlertDialog dialog = ContinueHereGate.prompt(controller.get(), new ComputerDetails(), null,
+                    StreamMoveFixtures.playing("Phone", 7), (from, joinRunning) -> {
+                        fromRef[0] = from;
+                        joined[0] = joinRunning;
+                    });
+            dialog.show();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            dialog.getButton(DialogInterface.BUTTON_NEUTRAL).performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(controller.get(), fromRef[0]);
+            assertTrue("Stream here too / Join must request /resume via joinRunning=true", joined[0]);
+        }
+    }
+
+    @Test
+    public void serverHelperStartStreamSetsExtraJoinRunningOnlyWhenJoining() {
+        try (ActivityController<ToolbarIconTintTest.Screen> controller =
+                     Robolectric.buildActivity(ToolbarIconTintTest.Screen.class).setup().visible()) {
+            ComputerDetails pc = new ComputerDetails();
+            pc.uuid = "pc-uuid-join";
+            pc.name = "Desktop";
+            pc.state = ComputerDetails.State.ONLINE;
+            pc.activeAddress = new ComputerDetails.AddressTuple("127.0.0.1", 47989);
+            com.limelight.nvstream.http.NvApp app = new com.limelight.nvstream.http.NvApp("Game", 7, false);
+            com.limelight.computers.ComputerManagerService service = new com.limelight.computers.ComputerManagerService();
+            com.limelight.computers.ComputerManagerService.ComputerManagerBinder binder =
+                    service.new ComputerManagerBinder() {
+                        @Override public String getUniqueId() { return "0123456789abcdef"; }
+                    };
+
+            ServerHelper.startStream(controller.get(), controller.get(), app, pc, binder,
+                    false, true, null, LaunchSource.LIBRARY_TAP);
+            android.content.Intent joinIntent = Shadows.shadowOf(controller.get()).getNextStartedActivity();
+            assertTrue("Join start must set Game.EXTRA_JOIN_RUNNING",
+                    joinIntent.getBooleanExtra(com.limelight.Game.EXTRA_JOIN_RUNNING, false));
+
+            ServerHelper.startStream(controller.get(), controller.get(), app, pc, binder,
+                    false, false, null, LaunchSource.LIBRARY_TAP);
+            android.content.Intent normalIntent = Shadows.shadowOf(controller.get()).getNextStartedActivity();
+            assertTrue("Normal start must not set Game.EXTRA_JOIN_RUNNING",
+                    !normalIntent.getBooleanExtra(com.limelight.Game.EXTRA_JOIN_RUNNING, false));
+        }
+    }
 }

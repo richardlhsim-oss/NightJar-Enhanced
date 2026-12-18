@@ -64,6 +64,13 @@ final class StreamMenuCatalog {
             entries.add(entry(Section.QUICK, Item.MICROPHONE, R.string.stream_microphone,
                     o.microphoneMuted ? R.drawable.ic_mic_off : R.drawable.ic_mic, !o.microphoneMuted));
         }
+        if (o.micInputSwitcherAvailable) {
+            entries.add(action(Section.QUICK, Item.MIC_INPUT_DEVICE, R.string.stream_mic_input_menu, R.drawable.ic_mic));
+        }
+        if (o.audioHapticsAvailable) {
+            entries.add(entry(Section.QUICK, Item.AUDIO_HAPTICS, R.string.stream_audio_haptics_menu,
+                    R.drawable.ic_pulse, o.audioHapticsEnabled));
+        }
         // The host's audio processing for this stream, once the host has said it may change now.
         if (o.role == NvApp.Role.STREAM && o.hostAudio != null) {
             NativeAudio.Setting night = o.hostAudio.get(NativeCapabilities.NIGHT_MODE);
@@ -191,6 +198,9 @@ final class StreamMenuCatalog {
         }
         // The controller editor, Settings' Controller section: opening it leaves the stream, as Files does.
         entries.add(action(Section.INPUT, Item.CONTROLLER_SETTINGS, R.string.controller_settings_menu, R.drawable.ic_settings));
+        if (o.waveformHapticsAvailable) {
+            entries.add(action(Section.INPUT, Item.WAVEFORM_HAPTICS, R.string.stream_waveform_haptics_menu, R.drawable.ic_pulse));
+        }
         // Only the device playing (or one with Host control) manages who joined its game.
         if (o.role == NvApp.Role.STREAM && o.sessionGuests) {
             entries.add(action(Section.HOST, Item.GUESTS, R.string.guests_title, R.drawable.ic_guests));
@@ -464,7 +474,7 @@ final class StreamMenuCatalog {
                 editor.putString(name, buttonChoice(saved));
             }
         }
-        if (editor != null) editor.commit();
+        if (editor != null) editor.apply();
     }
 
     /**

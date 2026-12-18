@@ -121,18 +121,36 @@ public class DisplayQueueWatchTest {
 
     @Test
     public void theWaitThatClockDriftAddsWithinOneRefreshNeverDrops() {
-        // Lowest latency with the host 45 ppm faster than the display: the wait climbs through one
-        // refresh over about six minutes, then the display replaces a frame and it starts over.
+        // Lowest latency with the host 45 ppm faster than the display: drift staying under the
+        // 3/4-refresh over-floor threshold never triggers a spurious over-floor drop.
         Display display = new Display();
         for (int cycle = 0; cycle < 2; cycle++) {
             final long base = 40 * MS;
             final long[] frame = {0};
-            display.show(370, i -> base + Math.min(REFRESH_NS - MS / 2, frame[0]++ * 45 * REFRESH_NS / 1_000_000));
+            display.show(370, i -> base + Math.min(REFRESH_NS * 3 / 4 - MS / 2, frame[0]++ * 45 * REFRESH_NS / 1_000_000));
         }
         // Only the one probe of a deep wait whose level is not known yet; it finds none too many.
         assertEquals(1, display.drops);
         assertTrue(display.said("no buffer too many"));
         assertFalse(display.said("over its lowest level"));
+    }
+
+    @Test
+    public void aSteadyExtraBufferSlightlyBelowOneRefreshStillRecovers() {
+        // Shield TV Pro Session B (nightjar#7): floor 42.2 -> 39.9 ms, steady +1 buffer at 56.3 ms
+        // (+16.4 ms < 16.683 ms refresh) must still trigger an over-floor recovery drop.
+        Display display = new Display();
+        assertTrue(display.showUntilDrop(20, 42_200_000L));
+        assertTrue(display.said("not known yet"));
+        display.show(5, 42_200_000L);
+        assertTrue(display.said("no buffer too many"));
+        display.show(12, 39_900_000L);
+        assertTrue(display.showUntilDrop(10, 56_300_000L));
+        assertTrue(display.events.toString(), display.said("over its lowest level"));
+        display.show(5, 39_900_000L);
+        assertTrue(display.events.toString(), display.said("held a buffer too many"));
+        display.show(60, 39_900_000L);
+        assertEquals(2, display.drops);
     }
 
     @Test
@@ -213,5 +231,42 @@ public class DisplayQueueWatchTest {
         assertTrue(display.drops <= 1);
         display.watch.configure(false, REFRESH_NS);
         assertFalse(display.watch.takeDrop(display.renderNs));
+    }
+
+    @Test
+    public void midStreamOverFloorRecoveryKeepsKnownFloorWithoutSpuriousFollowUpProbe() {
+        // Nightjar #7 (Shield C1/C2/R2): startup probe confirms the 41 ms floor, a later
+        // over-floor recovery (58 -> 42 ms) frees the extra buffer, and steady playback at
+        // 42 ms must not trigger a spurious blind probe 12 s later.
+        Display display = new Display();
+        assertTrue(display.showUntilDrop(20, 43 * MS));
+        display.show(5, 43 * MS);
+        assertTrue(display.events.toString(), display.said("no buffer too many"));
+        assertEquals(1, display.drops);
+
+        assertTrue(display.showUntilDrop(12, 61 * MS));
+        assertTrue(display.events.toString(), display.said("over its lowest level"));
+        assertEquals(2, display.drops);
+
+        display.show(95, 44 * MS);
+        assertTrue(display.events.toString(), display.said("held a buffer too many"));
+        assertEquals("must not run a blind probe after recovering to known floor", 2, display.drops);
+    }
+
+    @Test
+    public void relativeOnlyModeSkipsStartupProbeAndRecoversExtraBuffer() {
+        Display display = new Display();
+        display.watch.configure(true, REFRESH_NS, true);
+        // Steady 60 ms wait (> 2.5 refreshes) produces zero drops when healthy in Smoothest mode.
+        display.show(90, 60 * MS);
+        assertEquals(0, display.drops);
+        assertTrue(display.events.isEmpty());
+        // +1 FIFO buffer buildup (+16 ms >= 0.75 * refresh) sheds 1 frame and confirms recovery.
+        assertTrue(display.showUntilDrop(12, 76 * MS));
+        assertTrue(display.events.toString(), display.said("over its lowest level"));
+        display.show(5, 60 * MS);
+        assertTrue(display.events.toString(), display.said("held a buffer too many"));
+        display.show(60, 60 * MS);
+        assertEquals(1, display.drops);
     }
 }

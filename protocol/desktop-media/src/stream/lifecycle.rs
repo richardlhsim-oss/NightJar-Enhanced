@@ -29,6 +29,13 @@ impl Streaming {
                 interval_ms: 1000,
             }));
         }
+        if facts.display_caps
+            && connecting.settings.hdr
+            && facts.role != AppRole::InputOnly
+            && let Some(calibrated) = connecting.plan.hdr_calibration
+        {
+            let _ = session.send(ClientMessage::DisplayCaps(calibrated.to_display_caps()));
+        }
         let quick_suspend = quick_suspend::QuickSuspend::new(facts.quick_suspend);
         // Without the request the PC sends no notices, so the keyboard stays as the user leaves it.
         if facts.text_input
@@ -180,6 +187,9 @@ impl Streaming {
             true,
             crate::sdl::video_driver() == "wayland",
             crate::handheld::gamescope(),
+        ) && !super::wl_scanout::vrr_tearing(
+            settings.vrr_tear_free,
+            super::wl_scanout::env_on(super::wl_scanout::VRR_TEARING_ENV),
         );
         #[cfg(not(target_os = "linux"))]
         let keeps_mailbox = false;
@@ -192,7 +202,7 @@ impl Streaming {
         );
         let sync_env = std::env::var("NIGHTJAR_VRR_SYNC").ok();
         let vrr_sync = if connecting.plan.vrr {
-            present::VrrSync::choose(sync_env.as_deref(), true, cfg!(windows))
+            present::VrrSync::choose(sync_env.as_deref(), settings.vrr_tear_free, cfg!(windows))
         } else {
             present::VrrSync::Off
         };
@@ -232,6 +242,17 @@ impl Streaming {
                 .with_sync_forced(sync_set);
         let mut doctor = doctor::Doctor::default();
         doctor.receive_buffer = session.video_receive_buffer();
+        #[cfg(windows)]
+        let wlan = facts
+            .wlan_streaming
+            .then(|| wlan::StreamingMode::begin(session.remote_address()))
+            .flatten();
+        #[cfg(windows)]
+        {
+            doctor.wlan_status = wlan
+                .as_ref()
+                .map_or(wlan::Status::Inactive, wlan::StreamingMode::status);
+        }
         let direct_motion = direct_motion::DirectMotion::new(session.input_handle(), facts.touch);
         let warp_presenter = facts.frame_warp.clone().map(|warp| {
             if facts.fps > 0 {
@@ -271,13 +292,28 @@ impl Streaming {
             }),
             Instant::now(),
         );
+        let color_lut = lut::StreamLut::new(
+            connecting.plan.color_lut_store.clone(),
+            connecting.plan.lut_assets_dir.clone(),
+            connecting.plan.display_id.clone(),
+            connecting.plan.display_name.clone(),
+        );
         let mut streaming = Self {
             usb,
             usb_refused,
             direct_motion,
             #[cfg(windows)]
-            _wlan: facts.wlan_streaming.then(wlan::StreamingMode::begin).flatten(),
+            wlan,
             session,
+            mobile: {
+                let mut m = super::mobile_runtime::MobileRuntime::new();
+                m.pcm_ring = Arc::clone(&connecting.shared.audio_haptics_ring);
+                connecting
+                    .shared
+                    .audio_haptics_enabled
+                    .store(settings.audio_haptics, std::sync::atomic::Ordering::Relaxed);
+                m
+            },
             shared: connecting.shared,
             facts,
             pacer: Pacer::with_backlog(connecting.pacing, min_interval, backlog)
@@ -286,18 +322,20 @@ impl Streaming {
                 .with_host_frame_times(false),
             texture: VideoTexture::new(connecting.settings.upscaling == config::Upscaling::Bilinear, hdr_stream),
             upscaler: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             metalfx: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             metalfx_blocked: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             macos_display_link: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             macos_display_link_probed: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             _macos_activity: macos_activity::LatencyActivity::begin(),
             #[cfg(windows)]
             enhancer: None,
+            #[cfg(windows)]
+            ai_enhance_reason: None,
             #[cfg(windows)]
             waitable_swapchain: None,
             #[cfg(windows)]
@@ -312,6 +350,7 @@ impl Streaming {
             #[cfg(target_os = "linux")]
             phase_first_miss_us: None,
             phase: phase::Phase::default(),
+            phase_reported: false,
             race_probe: None,
             // The sync interval as `App::begin_stream` set it.
             vrr: vrr_pacing,
@@ -340,7 +379,7 @@ impl Streaming {
             scan_waits: (0, 0),
             scan_tally: scan_sync::Tally::default(),
             scan_query: scan_sync::DrawQuery::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             last_output_size: (0, 0),
             scan_settles: env_flag("NIGHTJAR_VRR_SETTLE") != Some(false),
             keeper: None,
@@ -366,6 +405,7 @@ impl Streaming {
             pipeline_rates: None,
             // A PC that set up no microphone gives Microphone only nothing to do.
             exit: mic_refused.then(|| Exit::Ended(Some(trf(MSG_MIC_NOT_ACCEPTED, &[&facts_host])))),
+            render_device_lost: false,
             toast: None,
             network_lost: false,
             network_moved: false,
@@ -373,18 +413,23 @@ impl Streaming {
             host_id: connecting.host_id,
             absolute,
             mouse_auto,
+            confined_rect: None,
             settings,
             microphone,
             cursor: cursor::Cursor::default(),
             cursor_warning: false,
             text_field: text_field::TextField::default(),
-            keyboard_layout: None,
+            ime_guard: ime_guard::StreamImeGuard::default(),
+            keyboard_layout: text_field::KeyboardLayoutState::default(),
             clipboard_busy: false,
             clipboard_sync: None,
+            clipboard_async_tx: None,
             command_busy: false,
             last_command: None,
             audio_status: ([0; 16], Instant::now() - Duration::from_secs(1)),
             controller_mouse_active: false,
+            controller_mouse_next_tick: None,
+            session_locked: false,
             guide_menu: false,
             guide_waiting: false,
             host_audio: Default::default(),
@@ -417,6 +462,7 @@ impl Streaming {
             mode_before: None,
             stream_sizes: render::StreamSizes::new((i32::from(mode.width), i32::from(mode.height))),
             display_change: None,
+            panel_size: (connecting.plan.display.width, connecting.plan.display.height),
             last_arrival: None,
             taken_frames: VecDeque::new(),
             jitter_ms: -1.0,
@@ -446,6 +492,8 @@ impl Streaming {
             captured: false,
             fullscreen: false,
             offset: ClockOffset::default(),
+            capture_clock: CaptureClockTracker::default(),
+            capture_latency: CaptureLatencyTracker::default(),
             timing_csv: open_timing_csv(reconnect_recovery),
             #[cfg(target_os = "linux")]
             glass: wl_presentation::Glass::default(),
@@ -457,6 +505,7 @@ impl Streaming {
             last_probe: Instant::now(),
             window: Window::default(),
             last_counters: (0, 0, 0, 0, 0, 0, 0),
+            last_decode_samples: 0,
             last_video_bytes: 0,
             last_wire_bytes: 0,
             last_audio_bytes: 0,
@@ -473,6 +522,7 @@ impl Streaming {
             hdr_output: hdr_stream.then(|| HdrOutput::new(true)),
             timings: VecDeque::new(),
             frame_warp: warp_presenter,
+            lut: color_lut,
         };
         streaming.report_keyboard_layout();
         streaming.query_quick_suspend();
@@ -506,10 +556,11 @@ impl Streaming {
         if let Some(client) = &*lock(&self.shared.host_client) {
             client.cancel_pending_requests();
         }
-        self.raise_all_keys();
+        self.raise_all_keys_with_pad_mask(pads.active_mask());
         self.session.input(|q| pads.release(q));
         self.text_field.stop(window);
         self.set_capture(window, false);
+        self.ime_guard.restore();
         let (direct, queued) = self.direct_motion.counts();
         if direct + queued > 0 {
             eprintln!(
@@ -541,15 +592,24 @@ impl Streaming {
         self.taken_frames.clear();
         clear_shared_pictures(&self.shared);
         self.upscaler = None;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
         {
             self.metalfx = None;
             self._macos_activity = None;
+        }
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        {
+            let ui_win = crate::ios_bridge::uikit_window(window);
+            crate::ios_bridge::stop_haptics();
+            crate::ios_bridge::set_device_motion_enabled(false);
+            crate::ios_bridge::set_hdr_brightness(ui_win, false);
+            crate::ios_bridge::deactivate_audio_session();
         }
         #[cfg(windows)]
         {
             self.enhancer = None;
         }
+        self.lut.destroy();
         self.texture.destroy();
         if self.facts.format & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
             eprintln!("nightjar: decoder {}", lock(&self.shared.decoder_name));
@@ -633,8 +693,122 @@ impl Streaming {
         let session = self.session;
         (
             self.host_abr_stop.take(),
-            spawn_background(move || session.stop()),
+            reap_session(session),
         )
+    }
+
+    /// Advances mobile touch momentum, Audio-to-Haptics DSP -> CoreHaptics, CoreMotion gyro
+    /// fallback, Apple Pencil double-taps, and CoreAudio route-change detection.
+    pub fn tick_mobile(&mut self, window: *mut SDL_Window, pads: &mut Gamepads) {
+        if !cfg!(any(target_os = "ios", target_os = "tvos")) {
+            return;
+        }
+        let now_ms = self.started.elapsed().as_millis() as u64;
+        self.shared
+            .audio_haptics_enabled
+            .store(self.settings.audio_haptics, Ordering::Relaxed);
+        let route_gen = crate::ios_bridge::audio_route_generation();
+        if route_gen != self.mobile.last_audio_route_gen {
+            self.mobile.last_audio_route_gen = route_gen;
+            self.shared
+                .audio_devices_changed
+                .fetch_add(1, Ordering::AcqRel);
+        }
+        let pencil_taps = crate::ios_bridge::take_pencil_taps();
+        for _ in 0..pencil_taps {
+            self.mobile
+                .pending_gestures
+                .push(nightjar_policy::touch_modes::FingerTapAction::RightClick);
+        }
+        let (mut win_w, mut win_h) = (0, 0);
+        // SAFETY: `window` is the live stream window on the main thread.
+        unsafe { SDL_GetWindowSize(window, &mut win_w, &mut win_h) };
+        let viewport = self.mobile.video_viewport(
+            None,
+            ((win_w.max(1)) as f32, (win_h.max(1)) as f32),
+        );
+        let ref_size = (
+            self.facts.width.clamp(1, i32::from(i16::MAX)) as i16,
+            self.facts.height.clamp(1, i32::from(i16::MAX)) as i16,
+        );
+        let physical_pad_has_gyro = pads.pads.iter().any(|p| {
+            // SAFETY: open SDL gamepad handle on the UI thread.
+            unsafe { SDL_GamepadHasSensor(p.handle, SDL_SENSOR_GYRO) }
+        });
+        let host_touch = self.facts.touch;
+        let rumble_allowed = self.rumble_allowed();
+        let settings = &self.settings;
+        let mobile = &mut self.mobile;
+        self.session.input(|q| {
+            mobile.tick(
+                now_ms,
+                settings,
+                viewport,
+                ref_size,
+                host_touch,
+                physical_pad_has_gyro,
+                rumble_allowed,
+                pads,
+                q,
+            );
+        });
+    }
+
+    /// Manually opens the system on-screen keyboard for stream text input.
+    pub fn open_screen_keyboard(&mut self, window: *mut SDL_Window) {
+        self.text_field.open_manual(window);
+    }
+
+    /// Toggles the system on-screen keyboard open or closed for stream text input.
+    pub fn toggle_screen_keyboard(&mut self, window: *mut SDL_Window) {
+        self.text_field.toggle_manual(window);
+    }
+
+    /// Suspends stream input, mic/audio session, and device haptics/sensors when iOS enters the
+    /// background so no keys, buttons, touches, or GPU/audio resources hang while suspended.
+    pub fn suspend_for_background(&mut self, window: *mut SDL_Window, pads: &mut Gamepads) {
+        self.microphone = None;
+        self.mobile.ios_audio_mic_state = None;
+        pads.stop_rumble();
+        self.raise_all_keys_with_pad_mask(pads.active_mask());
+        self.session.input(|q| pads.release(q));
+        self.text_field.stop(window);
+        self.shared.background_muted.store(true, Ordering::Relaxed);
+        let ui_window = crate::ios_bridge::uikit_window(window);
+        crate::ios_bridge::stop_haptics();
+        crate::ios_bridge::set_device_motion_enabled(false);
+        crate::ios_bridge::set_hdr_brightness(ui_window, false);
+        crate::ios_bridge::deactivate_audio_session();
+    }
+
+    /// Resumes stream sensors, audio session/playback, mic, HDR brightness, and requests a fresh
+    /// IDR keyframe when iOS returns to the foreground.
+    pub fn resume_from_foreground(&mut self, window: *mut SDL_Window) {
+        self.shared.background_muted.store(false, Ordering::Relaxed);
+        self.mobile.resumed_at = Some(Instant::now());
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        {
+            let with_mic = self.settings.microphone
+                && !self.microphone_muted
+                && self.facts.role != AppRole::RemoteMonitor
+                && self.session.microphone_available();
+            crate::ios_bridge::configure_audio_session(with_mic, self.settings.mic_allow_bluetooth);
+            self.mobile.ios_audio_mic_state = Some((with_mic, self.settings.mic_allow_bluetooth));
+        }
+        self.shared
+            .audio_devices_changed
+            .fetch_add(1, Ordering::AcqRel);
+        let ui_window = crate::ios_bridge::uikit_window(window);
+        if self.settings.hdr && self.settings.hdr_max_brightness {
+            crate::ios_bridge::set_hdr_brightness(ui_window, true);
+        }
+        if self.settings.gamepad_motion_fallback && self.settings.controller_motion {
+            crate::ios_bridge::set_device_motion_enabled(true);
+        }
+        crate::ios_bridge::request_orientation(ui_window, self.settings.stream_orientation);
+        self.mobile.turn_lock.forget();
+        self.session.request_idr_frame();
+        self.needs_redraw = true;
     }
 }
 
@@ -661,6 +835,7 @@ mod pipeline_finish_cleanup_tests {
             hold_us: 0,
             late: false,
             uploaded: false,
+            phase_sampled: false,
         });
 
         clear_shared_pictures(&shared);

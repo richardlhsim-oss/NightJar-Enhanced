@@ -40,3 +40,28 @@ fn desktop_default_round_trips_losslessly() {
     let decoded: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, defaults);
 }
+
+#[test]
+fn desktop_ux_control_settings_default_off_and_override_scopes_match() {
+    let defaults = Settings::default();
+    assert!(!defaults.minimize_to_tray);
+    assert!(!defaults.pointer_region_lock);
+    assert!(!defaults.disable_ui_gamepad);
+    assert!(!defaults.floating_stream_button);
+    assert!(defaults.home_artwork);
+
+    // Layer-overridable stream settings vs global app settings.
+    assert!(DESKTOP_OVERRIDE_KEYS.contains(&"pointer_region_lock"));
+    assert!(DESKTOP_OVERRIDE_KEYS.contains(&"floating_stream_button"));
+    assert!(!DESKTOP_OVERRIDE_KEYS.contains(&"minimize_to_tray"));
+    assert!(!DESKTOP_OVERRIDE_KEYS.contains(&"disable_ui_gamepad"));
+    assert!(!DESKTOP_OVERRIDE_KEYS.contains(&"home_artwork"));
+
+    let mut custom = defaults;
+    custom.minimize_to_tray = true;
+    custom.pointer_region_lock = true;
+    custom.disable_ui_gamepad = true;
+    custom.floating_stream_button = true;
+    let decoded: Settings = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+    assert_eq!(decoded, custom);
+}

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.hardware.usb.UsbManager;
 import android.hardware.input.InputManager;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import com.limelight.binding.input.driver.AbstractController;
 import com.limelight.binding.input.driver.UsbDriverService;
@@ -54,6 +55,12 @@ final class ControllerPreparationTestSupport {
     private ControllerPreparationTestSupport() {}
 
     static final int JOYPAD = InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD;
+    static final int[] GAMEPAD_FACE_BUTTONS = {
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y
+    };
 
     @Implements(value = MoonBridge.class, isInAndroidSdk = false)
     public static class ControllerBridge {
@@ -117,6 +124,13 @@ final class ControllerPreparationTestSupport {
 
     static void addInputDevice(Activity activity, int id, boolean external, int sources,
                                        String name, int vendor, int product, int keyboardType) {
+        int[] keys = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                ? GAMEPAD_FACE_BUTTONS : new int[0];
+        addInputDeviceWithKeys(activity, id, external, sources, name, vendor, product, keyboardType, keys);
+    }
+
+    static void addInputDeviceWithKeys(Activity activity, int id, boolean external, int sources,
+                                       String name, int vendor, int product, int keyboardType, int... keys) {
         InputDevice device = ShadowInputDevice.makeInputDeviceNamed(name);
         ReflectionHelpers.setField(device, "mVendorId", vendor);
         ReflectionHelpers.setField(device, "mProductId", product);
@@ -138,8 +152,12 @@ final class ControllerPreparationTestSupport {
                         ReflectionHelpers.ClassParameter.from(float.class, 0f));
             }
         }
-        org.robolectric.Shadows.shadowOf((InputManager) activity.getSystemService(Context.INPUT_SERVICE))
-                .addInputDevice(device);
+        org.robolectric.shadows.ShadowInputManager shadowInputManager =
+                org.robolectric.Shadows.shadowOf((InputManager) activity.getSystemService(Context.INPUT_SERVICE));
+        shadowInputManager.addInputDevice(device);
+        if (keys != null && keys.length > 0) {
+            shadowInputManager.addInputDeviceKeys(id, keys);
+        }
     }
 
     static ShadowUsbManager usbManager(Activity activity) {
@@ -199,6 +217,7 @@ final class ControllerPreparationTestSupport {
         @Override public void bindAudio(NvConnection connection, int number) { audioBindings++; }
         @Override public void controllerAudio(int kind, byte[] payload) { audioPackets++; }
         @Override public void controllerHaptics(int sequence, byte[] pcm) { waveforms++; }
+        @Override public boolean isHeadphoneAudioActive() { return true; }
         @Override public boolean headphoneAudio(short[] samples, int length, float volume) { headphonePackets++; return true; }
         @Override public boolean start() { return true; }
         @Override public void stop() { }

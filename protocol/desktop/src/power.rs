@@ -153,6 +153,32 @@ fn enable_shutdown_privilege() -> Result<(), String> {
     result
 }
 
+/// A friendly logind failure line: timeouts mean the password prompt was never answered (the
+/// interactive wait is bounded, currently 120 s, with no cancel), refusals mean logind said
+/// no; raw zbus text stays in the log line for diagnosis.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn logind_error_text(error: &str, interactive: bool) -> String {
+    let lower = error.to_ascii_lowercase();
+    let plain = if lower.contains("timed out") || lower.contains("timeout") || lower.contains("timedout") {
+        if interactive {
+            "logind did not answer in time — the authentication prompt may have been missed or timed out. Nothing was done."
+        } else {
+            "logind did not answer in time. Nothing was done."
+        }
+    } else if lower.contains("accessdenied") || lower.contains("not authorized") || lower.contains("authentication") {
+        "logind refused: this user is not allowed to do that right now."
+    } else if lower.contains("no such")
+        || lower.contains("serviceunknown")
+        || lower.contains("not found")
+        || lower.contains("was not provided")
+    {
+        "logind is not available on this system."
+    } else {
+        return format!("logind failed: {error}");
+    };
+    format!("{plain} ({error})")
+}
+
 #[cfg(target_os = "linux")]
 fn perform(offer: Offer) -> Result<(), String> {
     use zbus::blocking::{connection::Builder, Proxy};
@@ -167,7 +193,7 @@ fn perform(offer: Offer) -> Result<(), String> {
         )?;
         manager.call::<_, _, ()>(offer.action.login1_method(), &(offer.interactive,))
     };
-    call().map_err(|e| e.to_string())
+    call().map_err(|e| logind_error_text(&e.to_string(), offer.interactive))
 }
 
 #[cfg(target_os = "macos")]
@@ -187,8 +213,28 @@ fn perform(offer: Offer) -> Result<(), String> {
     if output.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        let reason = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let reason = if reason.is_empty() {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        } else {
+            reason
+        };
+        Err(if reason.is_empty() {
+            crate::strings::tr("pmset could not put this Mac to sleep.").into()
+        } else {
+            format!("pmset: {reason}")
+        })
     }
+}
+
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+fn offers() -> Vec<Offer> {
+    Vec::new()
+}
+
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+fn perform(_offer: Offer) -> Result<(), String> {
+    Err("Device power actions are not supported on iOS.".into())
 }
 
 #[cfg(test)]
@@ -258,6 +304,69 @@ mod tests {
             );
         }
         assert!(!manifest.contains("--socket=system-bus"), "only the names Nightjar calls");
+    }
+
+    #[test]
+    fn the_flatpak_exposes_steam_input_and_host_gamescope_wsi_safely() {
+        let manifest =
+            include_str!("../packaging/linux/flatpak/io.github.ramazankara.nightjar.yml.in");
+        for arg in [
+            "- --device=all",
+            "- --filesystem=xdg-data/Steam/config/virtualgamepadinfo.txt:ro",
+            "- --filesystem=xdg-run/gamescope-0",
+            "- --filesystem=xdg-run/nightjar-gr10-vrr:create",
+            "- --filesystem=host-os:ro",
+        ] {
+            assert!(
+                manifest.lines().any(|l| l.trim() == arg),
+                "missing Flatpak permission: {arg}"
+            );
+        }
+        // Exporting xdg-run/gamescope-stats aborts bwrap on stale SteamOS symlinks.
+        assert!(
+            !manifest.lines().any(|l| l.trim().starts_with("- --filesystem=xdg-run/gamescope-stats")),
+            "Flatpak must not export xdg-run/gamescope-stats"
+        );
+        // Host Gamescope WSI manifest must parse cleanly and point at the host layer library.
+        let layer: serde_json::Value = serde_json::from_str(include_str!(
+            "../packaging/linux/flatpak/VkLayer_FROG_gamescope_wsi.x86_64.json"
+        ))
+        .expect("valid Gamescope WSI Vulkan layer JSON");
+        assert_eq!(
+            layer["layer"]["library_path"],
+            "/var/run/host/usr/lib/libVkLayer_FROG_gamescope_wsi_x86_64.so"
+        );
+        assert_eq!(layer["layer"]["enable_environment"]["ENABLE_GAMESCOPE_WSI"], "1");
+        assert_eq!(layer["layer"]["disable_environment"]["DISABLE_GAMESCOPE_WSI"], "1");
+        let launcher = include_str!(
+            "../packaging/linux/flatpak/nightjar-gamescope-launcher.sh"
+        );
+        assert!(launcher.contains("VK_ADD_IMPLICIT_LAYER_PATH"));
+        assert!(launcher.contains("NIGHTJAR_FLATPAK_SAVED_PRELOAD"));
+        assert!(launcher.contains("probe-gamescope-wsi"));
+        assert_eq!(crate::startup::decode_saved_flatpak_preload(None), None);
+        assert_eq!(crate::startup::decode_saved_flatpak_preload(Some("")), Some(None));
+        assert_eq!(
+            crate::startup::decode_saved_flatpak_preload(Some("x/usr/lib/libfoo.so")),
+            Some(Some("/usr/lib/libfoo.so"))
+        );
+        assert_eq!(crate::startup::decode_saved_flatpak_preload(Some("x")), Some(Some("")));
+        assert_eq!(crate::startup::decode_saved_flatpak_preload(Some("bad")), None);
+    }
+
+    #[test]
+    fn logind_errors_say_what_happened_in_plain_words() {
+        assert!(logind_error_text("TimedOut", true).contains("did not answer"));
+        assert!(logind_error_text("TimedOut", true).contains("Nothing was done"));
+        // The two real zbus shapes: a D-Bus TimedOut reply and a method-timeout expiry.
+        let timed_out_reply = logind_error_text("org.freedesktop.DBus.Error.TimedOut: no details", true);
+        assert!(timed_out_reply.contains("did not answer"));
+        assert!(logind_error_text("I/O error: timed out", false).contains("did not answer"));
+        assert!(logind_error_text("TimedOut", true).contains("(TimedOut)"), "raw text after the plain words");
+        assert!(logind_error_text("org.freedesktop.DBus.Error.AccessDenied", false).contains("refused"));
+        assert!(logind_error_text("The name org.freedesktop.login1 was not provided", false).contains("not available"));
+        assert!(logind_error_text("ServiceUnknown", false).contains("not available"));
+        assert!(logind_error_text("something odd", false).contains("something odd"), "unknown errors keep their text");
     }
 
     #[test]

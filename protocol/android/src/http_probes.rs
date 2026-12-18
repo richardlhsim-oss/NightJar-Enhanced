@@ -241,16 +241,86 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_sendClipb
     new_jstring(&env, &reply)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_uploadClipboardBlobFile(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    mime: JString,
+    path: JString,
+) -> jstring {
+    let reply = match CLIENTS.get(handle) {
+        Some(client) => {
+            let mime = native_api::string(&mut env, &mime).unwrap_or_default();
+            let path = native_api::string(&mut env, &path).unwrap_or_default();
+            let static_mime: &'static str = match mime.as_str() {
+                rubylight_protocol::clipboard_sync::MIME_PNG => {
+                    rubylight_protocol::clipboard_sync::MIME_PNG
+                }
+                rubylight_protocol::clipboard_sync::MIME_FILE_OFFER => {
+                    rubylight_protocol::clipboard_sync::MIME_FILE_OFFER
+                }
+                _ => "application/octet-stream",
+            };
+            match std::fs::read(std::path::Path::new(&path)) {
+                Ok(bytes) => match client.upload_clipboard_blob(static_mime, &bytes) {
+                    Ok(blob) => ok_json(json!({
+                        "id": blob.id,
+                        "mime": blob.mime,
+                        "size": blob.size,
+                    })),
+                    Err(e) => clipboard_image_error_json(e),
+                },
+                Err(e) => {
+                    json!({"error": {"kind": "network", "message": e.to_string()}}).to_string()
+                }
+            }
+        }
+        None => invalid_client(),
+    };
+    new_jstring(&env, &reply)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_downloadClipboardBlobToFile(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    id: JString,
+    dest_path: JString,
+) -> jstring {
+    let reply = match CLIENTS.get(handle) {
+        Some(client) => {
+            let id = native_api::string(&mut env, &id).unwrap_or_default();
+            let dest_path = native_api::string(&mut env, &dest_path).unwrap_or_default();
+            match client.download_clipboard_blob(&id) {
+                Ok((mime, bytes)) => {
+                    match std::fs::write(std::path::Path::new(&dest_path), &bytes) {
+                        Ok(()) => ok_json(mime),
+                        Err(e) => json!({"error": {"kind": "network", "message": e.to_string()}})
+                            .to_string(),
+                    }
+                }
+                Err(e) => clipboard_image_error_json(e),
+            }
+        }
+        None => invalid_client(),
+    };
+    new_jstring(&env, &reply)
+}
+
 fn metrics_json(m: &HardwareMetrics) -> Value {
     let cpu: serde_json::Map<String, Value> = m
         .cpu
         .iter()
         .map(|(k, v)| (k.to_owned(), json!(v)))
         .collect();
+    let labels = nightjar_policy::overlay::gpu_labels(m.gpus.iter().map(|gpu| gpu.name.as_str()));
     let gpus: Vec<Value> = m
         .gpus
         .iter()
-        .map(|g: &GpuMetrics| {
+        .zip(labels)
+        .map(|(g, label): (&GpuMetrics, String)| {
             let readings: serde_json::Map<String, Value> = g
                 .metrics
                 .iter()
@@ -259,6 +329,7 @@ fn metrics_json(m: &HardwareMetrics) -> Value {
             json!({
                 "id": g.id,
                 "name": g.name,
+                "label": label,
                 "metrics": Value::Object(readings),
             })
         })

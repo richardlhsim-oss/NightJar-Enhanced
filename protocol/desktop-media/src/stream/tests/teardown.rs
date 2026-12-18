@@ -80,10 +80,33 @@ fn the_link_notice_line_says_the_lowered_bitrate() {
 #[test]
 fn terminations_read_well() {
     assert!(termination_text(0).is_none());
-    assert!(termination_text(-100).unwrap().contains("UDP"));
+    assert_eq!(
+        termination_text(-100).unwrap(),
+        "No video arrived from the PC. A firewall may be blocking UDP ports 47998-48000."
+    );
     // A stop before the first picture is usually the game closing, not protected content.
-    let early = termination_text(nightjar_core::session::error::UNEXPECTED_EARLY).unwrap();
-    assert!(early.contains("The game may have closed"), "{early}");
+    assert_eq!(
+        termination_text(nightjar_core::session::error::UNEXPECTED_EARLY).unwrap(),
+        "The PC ended the stream before the first picture. The game may have closed; start it again."
+    );
+    // Large (HRESULT-style) codes read in hex through the shared formatter, small ones decimal.
+    assert_eq!(
+        termination_text(0x8000_4005_u32 as i32).unwrap(),
+        "The stream ended unexpectedly (error 0x80004005)."
+    );
+    // Both lost-connection codes say so plainly: the core's DISCONNECTED (-1) and the
+    // classifier's disconnected code (-105).
+    assert_eq!(termination_text(nightjar_core::session::error::DISCONNECTED).unwrap(), "The connection to the PC was lost.");
+    assert_eq!(termination_text(-105).unwrap(), "The connection to the PC was lost.");
+    // The renderer's and decoder's own failures name the device part that failed, decimal.
+    assert_eq!(
+        termination_text(-106).unwrap(),
+        "The video renderer failed on this device (error -106)."
+    );
+    assert_eq!(
+        termination_text(-107).unwrap(),
+        "The video decoder failed on this device (error -107)."
+    );
 }
 
 #[test]
@@ -262,7 +285,11 @@ fn a_reconnect_joins_the_old_session_before_its_first_request() {
         flag.store(true, Ordering::Release);
     });
     let shared = pipeline::Shared::new(std::sync::Arc::new(|| {}), 2);
-    super::super::connect::wait_for_previous(vec![previous], &shared, &Interrupt::default());
+    assert!(
+        super::super::connect::wait_for_previous(vec![previous], &shared, &Interrupt::default())
+            .is_ok(),
+        "the ended session lets the launch proceed"
+    );
     assert!(ended.load(Ordering::Acquire), "the old session ended before the launch");
     assert!(lock(&shared.teardowns).is_empty(), "a teardown that ended is not handed on");
 }
@@ -283,7 +310,10 @@ fn a_launch_joins_every_stopping_session_and_hands_on_what_it_leaves() {
         })
         .collect();
     let shared = pipeline::Shared::new(std::sync::Arc::new(|| {}), 2);
-    super::super::connect::wait_for_previous(stopping, &shared, &Interrupt::default());
+    assert!(
+        super::super::connect::wait_for_previous(stopping, &shared, &Interrupt::default()).is_ok(),
+        "both sessions ended before the launch"
+    );
     assert_eq!(ended.load(Ordering::Acquire), 2, "both sessions ended before the launch");
     assert!(lock(&shared.teardowns).is_empty());
 
@@ -296,7 +326,10 @@ fn a_launch_joins_every_stopping_session_and_hands_on_what_it_leaves() {
     let left = Interrupt::default();
     left.interrupt();
     let began = Instant::now();
-    super::super::connect::wait_for_previous(vec![stuck], &shared, &left);
+    assert!(
+        super::super::connect::wait_for_previous(vec![stuck], &shared, &left).is_ok(),
+        "leaving the start ends the wait without refusing it"
+    );
     assert!(began.elapsed() < LEAVE_WAIT, "leaving the start ends the wait");
     let mut kept = std::mem::take(&mut *lock(&shared.teardowns));
     assert_eq!(kept.len(), 1, "the session still stopping is handed to the app");
@@ -349,4 +382,43 @@ fn a_connect_attempt_hands_its_teardown_to_the_app() {
         assert!(Instant::now() < deadline, "the teardown ends");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// An abandoned video teardown (`stop_checked() == false`) or failed teardown thread spawn
+/// (`Teardown::abandoned()`) must never look finished, must never be pruned away, and must block
+/// renderer destruction and overlapping launches.
+#[test]
+fn abandoned_teardown_never_reports_finished_or_joins_cleanly() {
+    let mut abandoned_worker = spawn_background_checked(|| false);
+    assert!(
+        !abandoned_worker.join_until(Instant::now() + Duration::from_secs(5)),
+        "a teardown that abandoned a video thread must return false even after the worker exits"
+    );
+    assert!(!abandoned_worker.finished());
+    assert!(abandoned_worker.is_abandoned());
+    let mut list = vec![abandoned_worker, Teardown::abandoned()];
+    assert!(prune_teardowns(&mut list), "abandoned teardowns must stay busy");
+    assert_eq!(list.len(), 2, "abandoned teardowns must never be pruned");
+
+    let shared = pipeline::Shared::new(std::sync::Arc::new(|| {}), 2);
+    let began = Instant::now();
+    assert!(
+        super::super::connect::wait_for_previous(list, &shared, &Interrupt::default()).is_err(),
+        "an abandoned teardown must refuse overlapping launches"
+    );
+    assert!(
+        began.elapsed() < LEAVE_WAIT,
+        "already-abandoned teardowns refuse immediately without burning LEAVE_WAIT"
+    );
+    assert_eq!(lock(&shared.teardowns).len(), 2);
+
+    // A panicked teardown never positively publishes TEARDOWN_CLEAN, so `finished()` stays false
+    // until `join_until` actually joins and logs it.
+    let mut panicked = spawn_background(|| panic!("simulated teardown panic"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(
+        panicked.join_until(deadline),
+        "panicked teardown without abandoned video thread joins and logs cleanly"
+    );
+    assert!(panicked.finished());
 }

@@ -290,6 +290,9 @@ sdl_api! {
         start_text_input = b"SDL_StartTextInput\0": fn();
         stop_text_input = b"SDL_StopTextInput\0": fn();
         is_text_input_active = b"SDL_IsTextInputActive\0": fn() -> c_int;
+        enable_screen_saver = b"SDL_EnableScreenSaver\0": fn();
+        disable_screen_saver = b"SDL_DisableScreenSaver\0": fn();
+        is_screen_saver_enabled = b"SDL_IsScreenSaverEnabled\0": fn() -> c_int;
         push_event = b"SDL_PushEvent\0": fn(*mut Event) -> c_int;
     }
 }
@@ -455,6 +458,27 @@ impl Sdl {
     pub fn text_active(&self) -> bool {
         // SAFETY: SDL_IsTextInputActive() on the main thread.
         self.is_text_input_active.is_some_and(|f| unsafe { f() } != 0)
+    }
+
+    /// Keeps the TV screen awake while streaming or right after controller input, and lets webOS
+    /// start its screensaver once Nightjar sits idle on the launcher (`nightjar#295`).
+    pub fn keep_screen_awake(&self, awake: bool) {
+        if let Some(check) = self.is_screen_saver_enabled {
+            // SAFETY: SDL_IsScreenSaverEnabled() on the main thread after SDL_Init.
+            let enabled = unsafe { check() } != 0;
+            if awake != enabled {
+                return;
+            }
+        }
+        if awake {
+            if let Some(disable) = self.disable_screen_saver {
+                // SAFETY: SDL_DisableScreenSaver() on the main thread after SDL_Init.
+                unsafe { disable() };
+            }
+        } else if let Some(enable) = self.enable_screen_saver {
+            // SAFETY: SDL_EnableScreenSaver() on the main thread after SDL_Init.
+            unsafe { enable() };
+        }
     }
 
     pub fn poll(&self) -> Option<Event> {

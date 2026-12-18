@@ -13,11 +13,17 @@ import subprocess
 import sys
 import tempfile
 
+from macos_dmg import create_dmg
+
 DESKTOP = Path(__file__).resolve().parent
 WORKSPACE = DESKTOP.parent
 DESKTOP_MEDIA = WORKSPACE / "desktop-media"
 ROOT = WORKSPACE.parent
 RUST_TARGETS = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
+# The USB helper beside Nightjar (nightjar-desktop-usb's NAME and LABEL), which an
+# administrator installs to run as root.
+USB_HELPER = "nightjar-usb-helper"
+USB_HELPER_ID = "io.github.ramazankara.nightjar.usb-helper"
 
 
 def output(*args):
@@ -99,6 +105,7 @@ def main():
     parser.add_argument("--debug", action="store_true", help="bundle a debug build")
     parser.add_argument("--arch", choices=RUST_TARGETS, help="build for this Mac architecture (default: native)")
     parser.add_argument("--zip", action="store_true", help="also write a ZIP you can copy to another Mac")
+    parser.add_argument("--dmg", type=Path, help="also write a macOS disk image to this path")
     parser.add_argument("--vulkan", type=Path, metavar="PREFIX",
                         help="Apple silicon: bundle the Vulkan loader and KosmicKrisp from macos-vulkan.sh's prefix")
     parser.add_argument("--pyrowave-sdk", type=Path, metavar="FOLDER",
@@ -106,6 +113,8 @@ def main():
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("build the app on macOS with the Xcode Command Line Tools")
+    if args.dmg is not None and args.dmg.suffix != ".dmg":
+        parser.error("--dmg path must end in .dmg")
     if args.vulkan and (args.arch or platform.machine()) != "arm64":
         parser.error("KosmicKrisp runs on Apple silicon only: --vulkan needs an arm64 build")
     profile = "debug" if args.debug else "release"
@@ -145,7 +154,8 @@ def main():
              (target_root, "/target")]
     flags = [f"--remap-path-prefix={source}={public}" for source, public in roots]
     config = """target.'cfg(target_os = "macos")'.rustflags = """ + json.dumps(flags)
-    command = ["cargo", "--config", config, "build", "--locked", "-p", "nightjar-desktop",
+    # nightjar-desktop-usb is the USB helper, which an administrator installs to run as root.
+    command = ["cargo", "--config", config, "build", "--locked", "-p", "nightjar-desktop", "-p", "nightjar-desktop-usb",
                "--message-format=json-render-diagnostics"]
     target = target_root
     if args.arch:
@@ -172,11 +182,19 @@ def main():
         for directory in (binary.parent, frameworks, notices):
             directory.mkdir(parents=True)
         shutil.copy2(target / "nightjar", binary)
+        # Root runs a copy of the helper from outside the bundle, where none of the bundle's
+        # libraries are: it may load the system's only.
+        helper = binary.with_name(USB_HELPER)
+        shutil.copy2(target / USB_HELPER, helper)
+        foreign = [name for name in dependencies(helper) if not name.startswith(("/usr/lib/", "/System/Library/"))]
+        if foreign:
+            raise RuntimeError(f"{USB_HELPER} loads {foreign}, which are not part of macOS")
         shutil.copy2(ROOT / "LICENSE.txt", notices / "Nightjar-GPL-3.0.txt")
         shutil.copy2(ROOT / "CONTRIBUTORS.md", notices)
         shutil.copy2(DESKTOP / "assets/Figtree-OFL.txt", notices)
         # sonora (BSD-3-Clause): the microphone's noise suppression and automatic gain.
         shutil.copy2(DESKTOP / "assets/NOTICE-SONORA.txt", notices)
+        shutil.copy2(DESKTOP / "assets/NOTICE-DECODERS.txt", notices)
         shutil.copy2(ROOT / "app/src/main/assets/pyrowave_notices.txt", notices)
         # The upscaling pass (metal/upscale.metal) carries AMD FSR 1 and Qualcomm SGSR 1 code.
         for notice in ("NOTICE-FSR1.txt", "NOTICE-SGSR1.txt"):
@@ -215,11 +233,11 @@ def main():
                 "library_path": "../../../Frameworks/libvulkan_kosmickrisp.dylib", "api_version": "1.4.0",
                 "is_portability_driver": False}}, indent=2) + "\n")
             shutil.copytree(args.vulkan / "licenses", notices, dirs_exist_ok=True)
-        for item in [binary, *libs]:
+        for item in [binary, helper, *libs]:
             slices = output("lipo", "-archs", item).split()
             if slices != [arch]:
                 raise RuntimeError(f"{item.name} has architectures {slices}, expected {arch}")
-        minimum = max(minimum_version(item) for item in [binary, *libs] if item not in newer_allowed)
+        minimum = max(minimum_version(item) for item in [binary, helper, *libs] if item not in newer_allowed)
         if minimum > tuple(map(int, deploy.split("."))) + (0,):
             raise RuntimeError(f"A bundled binary requires macOS {minimum}, newer than the requested {deploy}")
         info = {
@@ -233,11 +251,16 @@ def main():
             "NSBonjourServices": ["_nvstream._tcp"],
             "CFBundleURLTypes": [{"CFBundleURLName": "Rubylight pairing", "CFBundleURLSchemes": ["rubylight"]}],
             "NSMicrophoneUsageDescription": "Send microphone audio to your paired PC when you enable microphone forwarding.",
+            "NSBluetoothAlwaysUsageDescription": "Connect to Bluetooth game controllers such as the Steam Controller.",
+            "NSInputMonitoringUsageDescription": "Read raw Bluetooth game controller input such as the Steam Controller.",
         }
         with (contents / "Info.plist").open("wb") as plist:
             plistlib.dump(info, plist)
         for lib in libs:
             subprocess.run(["codesign", "--force", "--sign", "-", lib], check=True)
+        # Signed before the app that holds it, and under its own name: the installed copy keeps
+        # this signature, without which Apple silicon runs nothing.
+        subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", USB_HELPER_ID, helper], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
         if arch == host and output(binary, "--version") != f"Nightjar {version}":
@@ -259,6 +282,8 @@ def main():
         if args.zip:
             archive.replace(target / archive.name)
             print(target / archive.name)
+        if args.dmg is not None:
+            print(create_dmg(final, args.dmg))
 
 
 if __name__ == "__main__":

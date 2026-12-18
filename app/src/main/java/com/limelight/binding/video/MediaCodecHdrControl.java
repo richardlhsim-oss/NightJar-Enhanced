@@ -74,12 +74,14 @@ final class MediaCodecHdrControl {
                     if (enabled && !r.codecSelector.packedHdrAvailable()) r.upscalingPolicy.fail(UpscalingPolicy.Reason.HDR);
                     else r.upscaler.setHdrMode(enabled, r.currentHdrMetadata);
                 }
+                r.colorLut.applyToActivePresenter();
                 return;
             }
             if ((r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0) {
                 r.currentHdrMode = enabled;
                 r.currentHdrMetadata = enabled && hdrMetadata != null && hdrMetadata.length >= 24 ? hdrMetadata.clone() : null;
                 r.pyroWaveRenderer.setHdrMode(enabled, r.currentHdrMetadata);
+                r.colorLut.applyToActivePresenter();
                 return;
             }
             byte[] metadata = enabled && hdrMetadata != null && hdrMetadata.length >= 24 ? hdrMetadata : null;
@@ -97,6 +99,7 @@ final class MediaCodecHdrControl {
             // The Vulkan renderer switches its output between SDR and HDR10 itself
             VulkanRendererBridge vulkan = r.vulkanRenderer;
             if (vulkan != null && !vulkanUnchanged) vulkan.setHdrMode(enabled, metadata);
+            if (!vulkanUnchanged) r.colorLut.applyToActivePresenter();
             if (enabled && r.upscaler != null) r.upscalingPolicy.fail(UpscalingPolicy.Reason.HDR);
             MediaCodecDecoderRenderer.HdrChange change = MediaCodecDecoderRenderer.hdrChange(
                     previousMode, enabled, r.currentHdrMetadata, metadata, Build.VERSION.SDK_INT);
@@ -173,7 +176,8 @@ final class MediaCodecHdrControl {
             }
             r.uncheckedHdrStaticInfo = null;
             LimeLog.warning("Decoder took the HDR metadata as a parameter, but its output format lacks it after " +
-                    MediaCodecDecoderRenderer.HDR_STATIC_INFO_OUTPUTS + " frames; restarting it with the metadata");
+                    MediaCodecDecoderRenderer.HDR_STATIC_INFO_OUTPUTS + " frames; restarting it with the metadata" +
+                    " (carried=" + formatHdrStaticInfo(carried) + ", expected=" + formatHdrStaticInfo(expected) + ")");
             r.codecRecoveryAttempts = 0;
             r.session.requestRestart("HDR metadata missing from the output");
         }
@@ -188,13 +192,54 @@ final class MediaCodecHdrControl {
         return NightjarPolicyJni.videoCarriesHdrStaticInfo(bytes, expected);
     }
 
+    static String formatHdrStaticInfo(ByteBuffer buf) {
+        if (buf == null) {
+            return "<missing>";
+        }
+        byte[] bytes = new byte[buf.remaining()];
+        buf.duplicate().get(bytes);
+        return formatHdrStaticInfo(bytes);
+    }
+
+    static String formatHdrStaticInfo(byte[] bytes) {
+        if (bytes == null) {
+            return "<null>";
+        }
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            hex.append(String.format(java.util.Locale.US, "%02x", b & 0xff));
+        }
+        if (bytes.length < 25) {
+            return "len=" + bytes.length + " hex=" + hex;
+        }
+        int id = bytes[0] & 0xff;
+        int p0x = u16le(bytes, 1), p0y = u16le(bytes, 3);
+        int p1x = u16le(bytes, 5), p1y = u16le(bytes, 7);
+        int p2x = u16le(bytes, 9), p2y = u16le(bytes, 11);
+        int wx = u16le(bytes, 13), wy = u16le(bytes, 15);
+        int maxLum = u16le(bytes, 17);
+        int minLum = u16le(bytes, 19);
+        int maxCll = u16le(bytes, 21);
+        int maxFall = u16le(bytes, 23);
+        return String.format(java.util.Locale.US,
+                "id=%d p=(%d,%d;%d,%d;%d,%d) w=(%d,%d) lum=[%d..%d] cll=%d fall=%d hex=%s",
+                id, p0x, p0y, p1x, p1y, p2x, p2y, wx, wy, minLum, maxLum, maxCll, maxFall, hex);
+    }
+
+    private static int u16le(byte[] bytes, int offset) {
+        return (bytes[offset] & 0xff) | ((bytes[offset + 1] & 0xff) << 8);
+    }
+
     /**
      * Parses per-frame HDR10+ ST 2094-40 metadata on API 29+ direct-surface decoders and forwards
      * changes via {@link MediaCodec#PARAMETER_KEY_HDR10_PLUS_INFO} where supported (nightjar#272).
      * Decoders that refuse or ignore the runtime parameter keep decoding in-band bitstream metadata.
      */
     static void noteDirectHdr10Plus(MediaCodecDecoderRenderer r, ByteBuffer direct, byte[] data, int length) {
+        // Only skip runtime setParameters once the decoder has confirmed in-band KEY_HDR10_PLUS_INFO
+        // on its output format without needing setParameters (otherwise keep forwarding dynamic scenes).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !r.directHdr10Plus ||
+                (r.directHdr10PlusOutputConfirmed && !r.directHdr10PlusParamApplied) ||
                 r.vulkanRenderer != null || r.upscaler != null || r.packing != null || r.dolbyVisionActive) {
             return;
         }
@@ -224,6 +269,9 @@ final class MediaCodecHdrControl {
         params.putByteArray(MediaCodec.PARAMETER_KEY_HDR10_PLUS_INFO, t35);
         try {
             decoder.setParameters(params);
+            if (!r.directHdr10PlusParamApplied) {
+                LimeLog.info("Decoder applied direct HDR10+ metadata via PARAMETER_KEY_HDR10_PLUS_INFO (" + t35.length + " bytes)");
+            }
             r.directHdr10PlusParamApplied = true;
         } catch (UnsupportedOperationException | IllegalStateException | IllegalArgumentException e) {
             r.directHdr10PlusParamRefused = true;

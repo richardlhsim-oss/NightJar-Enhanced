@@ -293,8 +293,9 @@ pub fn wait_out(beam: &super::scanline::Beam, first: super::scanline::Sample, mu
             ScanStep::CutShort => return Some(Waited { ns: elapsed(), cut_short: true, wrapped: false }),
             ScanStep::Sleep(ns) => sleep(ns),
             ScanStep::Spin => {
-                // Brief pause burst avoids hammering kernel D3DKMTGetScanLine every microsecond.
-                for _ in 0..32 {
+                // ~2.5 us pause burst cuts kernel D3DKMTGetScanLine syscall rate ~8x at 240 Hz
+                // while preserving sub-3 us scanline precision.
+                for _ in 0..256 {
                     std::hint::spin_loop();
                 }
             }

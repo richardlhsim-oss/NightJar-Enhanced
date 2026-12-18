@@ -145,6 +145,11 @@ impl Accessibility {
             let adapter = accesskit_unix::Adapter::new(activation, actions, deactivation);
             Ok(Self { shared, switch: Switch::default(), adapter })
         }
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        {
+            let _ = (window, activation, actions);
+            Ok(Self { shared, switch: Switch::default() })
+        }
     }
 
     /// Before an egui pass: turns AccessKit output on or off as readers come and go and as the
@@ -191,6 +196,10 @@ impl Accessibility {
             self.adapter.set_root_window_bounds(outer, inner);
             self.adapter.update_if_active(|| update.clone());
         }
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        {
+            let _ = (window, update);
+        }
     }
 
     /// The window gained or lost focus. On Windows the subclassing adapter sees that itself.
@@ -201,7 +210,7 @@ impl Accessibility {
         if let Some(events) = self.adapter.update_view_focus_state(focused) {
             events.raise();
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "ios", target_os = "tvos"))]
         let _ = focused;
     }
 }

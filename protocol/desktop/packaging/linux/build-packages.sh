@@ -133,6 +133,10 @@ rpm_recommends+=("mesa-va-drivers")
 # Forwarding webcams and audio devices runs the system's usbip tools through pkexec.
 deb_recommends+=("usbip | linux-tools-generic" "pkexec | policykit-1")
 rpm_recommends+=("usbip" "polkit")
+# CJK and other scripts' letters come from system fonts at run time (font_loader): without
+# one, that language's text shows as boxes.
+deb_recommends+=("fonts-noto-core" "fonts-noto-cjk")
+rpm_recommends+=("google-noto-sans-fonts" "google-noto-sans-cjk-fonts")
 
 # The archive's share/ (desktop entry, icons, AppStream data) goes to /usr/share, not /opt.
 share=$work/share
@@ -142,6 +146,8 @@ mv "$stage/share" "$share"
 usb=$work/usb
 [[ -x $stage/usb/nightjar-usb-helper ]] || { echo "error: $archive has no usb/nightjar-usb-helper; build it with this checkout's package-linux.sh" >&2; exit 1; }
 mv "$stage/usb" "$usb"
+# Flatpak-only Gamescope WSI launcher/probe helpers are consumed by the Flatpak manifest, not .deb/.rpm/AppImage.
+rm -rf "$stage/flatpak"
 printf '#!/bin/sh
 # Loads the USB forwarding rule; a system without udev running has nothing to load.
 udevadm control --reload 2>/dev/null || true

@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Brak na tym urządzeniu: %1$s. Mikrofon jest wysyłany bez tego przetwarzania.</string>
     <string name="mic_effect_not_on_device">Brak na tym urządzeniu</string>
     <string name="mic_failed">Mikrofon przestał działać, więc został wyciszony. Wyłącz wyciszenie, aby spróbować ponownie.</string>
+    <string name="title_list_mic_input_device">Wejście mikrofonu</string>
+    <string name="summary_list_mic_input_device">Wybierz wejście mikrofonu Androida do przesyłania. Tryb automatyczny zachowuje dźwięk stereo w klasycznych słuchawkach Bluetooth, używając wbudowanego mikrofonu.</string>
+    <string name="mic_input_auto">Automatycznie</string>
+    <string name="mic_input_builtin">Wbudowany mikrofon</string>
+    <string name="mic_input_wired">Zestaw przewodowy</string>
+    <string name="mic_input_usb">Mikrofon USB</string>
+    <string name="mic_input_bluetooth">Zestaw Bluetooth</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Zezwól na mikrofon zestawu Bluetooth</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Przechwytuje dźwięk z klasycznych zestawów Bluetooth (HFP/SCO). Podczas aktywnego nagrywania klasyczny dźwięk Bluetooth przełącza się ze stereo na mono; zestawy LE Audio zachowują stereo.</string>
+    <string name="stream_mic_input_menu">Wejście mikrofonu</string>
+    <string name="mic_input_sheet_active">Aktywne wejście: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Nie podłączono</string>
+    <string name="mic_input_sheet_a2dp_protected">Klasyczne słuchawki Bluetooth zachowują stereo (używany wbudowany mikrofon).</string>
+    <string name="mic_input_sheet_bt_sco_active">Mikrofon klasycznego zestawu Bluetooth jest aktywny (dźwięk gry używa profilu mono).</string>
+    <string name="mic_input_sheet_bt_blocked">Włącz poniżej opcję \"Zezwól na mikrofon zestawu Bluetooth\", aby nagrywać z klasycznego zestawu Bluetooth.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Włączenie pozwala używać mikrofonu klasycznego zestawu Bluetooth, przełączając jego dźwięk ze stereo (A2DP) na mono (HFP) podczas mówienia. LE Audio pozostaje w stereo.</string>
 </resources>

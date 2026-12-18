@@ -438,24 +438,36 @@ public class MediaCodecHevcLowLatencyTest {
 
     @Test
     @Config(shadows = RecordingCodec.class)
-    public void streamStartupAndRestartApplyAutoPolicyWithoutReassertingDisabledFlags() {
-        String[] names = {OTHER_HEVC, AML_HEVC};
-        for (String name : names) {
+    public void streamStartupAndRestartApplyAutoOnAndOffPolicyWithoutReassertingDisabledFlags() {
+        String[] names = {OTHER_HEVC, OTHER_HEVC, AML_HEVC, AML_HEVC};
+        int[] modes = {
+                PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO,
+                PreferenceConfiguration.HEVC_LOW_LATENCY_OFF,
+                PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO,
+                PreferenceConfiguration.HEVC_LOW_LATENCY_ON
+        };
+        for (int run = 0; run < names.length; run++) {
+            String name = names[run];
+            int mode = modes[run];
             ShadowToast.reset();
             RecordingCodec.name = name;
             RecordingCodec.mime = HEVC;
-            boolean disable = name.equals(AML_HEVC);
+            boolean disable = mode == PreferenceConfiguration.HEVC_LOW_LATENCY_OFF
+                    || (mode == PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO && name.equals(AML_HEVC));
+            boolean expectedToast = name.equals(AML_HEVC) && mode == PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO;
             try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
                 PreferenceConfiguration prefs = new PreferenceConfiguration();
                 prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
+                prefs.hevcLowLatencyMode = mode;
+                prefs.disableHevcLowLatency = mode == PreferenceConfiguration.HEVC_LOW_LATENCY_OFF;
                 MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
                         null, 0, false, false, "", null);
                 MediaCodecInfo hevcInfo = decoder(name, HEVC);
                 ReflectionHelpers.setField(renderer, "videoFormat", MoonBridge.VIDEO_FORMAT_H265);
                 ReflectionHelpers.setField(renderer, "hevcDecoder", hevcInfo);
-                // NJ#182: Auto on c2.amlogic.* skips HEVC RFI alongside HEVC low-latency flags.
+                // NJ#182: Auto on c2.amlogic.* and explicit Off on any decoder skip HEVC RFI alongside low-latency flags.
                 boolean expectedRfi = MediaCodecHelper.decoderSupportsRefFrameInvalidationHevc(
-                        hevcInfo, true, true, PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO);
+                        hevcInfo, true, true, prefs.hevcLowLatency());
                 assertEquals(!disable, expectedRfi);
                 ReflectionHelpers.setField(renderer, "refFrameInvalidationHevc", expectedRfi);
                 ReflectionHelpers.setField(renderer, "initialWidth", 1920);
@@ -466,8 +478,8 @@ public class MediaCodecHevcLowLatencyTest {
                     assertEquals(0, renderer.initializeDecoder(true));
                     assertEquals(1, (int) ReflectionHelpers.getField(renderer, "outputBufferQueueLimit"));
                     assertEquals(!disable, (boolean) ReflectionHelpers.getField(renderer, "refFrameInvalidationActive"));
-                    assertEquals(disable ? 1 : 0, ShadowToast.shownToastCount());
-                    if (disable) {
+                    assertEquals(expectedToast ? 1 : 0, ShadowToast.shownToastCount());
+                    if (expectedToast) {
                         assertEquals(activity.get().getString(R.string.hevc_low_latency_auto_disabled_notice),
                                 ShadowToast.getTextOfLatestToast());
                     }
@@ -482,7 +494,7 @@ public class MediaCodecHevcLowLatencyTest {
                     codec.stop();
                     ReflectionHelpers.callInstanceMethod(renderer, "configureAndStartDecoder",
                             ClassParameter.from(MediaFormat.class, format));
-                    assertEquals(disable ? 1 : 0, ShadowToast.shownToastCount());
+                    assertEquals(expectedToast ? 1 : 0, ShadowToast.shownToastCount());
                     assertEquals(disable ? 0 : 2, RecordingCodec.runtimeParameterCalls);
                     assertEquals(!disable, format.containsKey(MediaFormat.KEY_LOW_LATENCY));
                     assertEquals(!disable, format.containsKey(AML_LOW_LATENCY));

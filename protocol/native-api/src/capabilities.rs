@@ -30,6 +30,10 @@ pub struct HostInfo {
     /// Optional host build git commit hash. Omitted when unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_commit: Option<String>,
+    /// Lowercase hex SHA-256 of the host Web Console's leaf TLS certificate (port 47990),
+    /// which is distinct from the pairing identity certificate on port 47984. Omitted by older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_cert_sha256: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,4 +72,9 @@ pub struct Permissions {
     /// them too. Missing from older hosts, which then reads as not granted.
     #[serde(default)]
     pub pairing_approve: bool,
+    /// The device may put the PC to sleep or hibernate it: its own `allow_sleep`
+    /// flag, never a permission bit. Missing from older hosts, which then reads
+    /// as not granted.
+    #[serde(default)]
+    pub sleep: bool,
 }

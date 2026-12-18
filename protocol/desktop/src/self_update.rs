@@ -3,11 +3,13 @@
 //!
 //! A copy the Windows setup installed runs the new setup silently and exits; the setup replaces
 //! the files in the same folder and starts Nightjar again (/RELAUNCH in nightjar.iss). A copy run
-//! as an AppImage has its file replaced atomically and starts the new one. Every other copy has no
-//! Update now: a Windows copy the setup didn't install and macOS copies keep the link to the release
-//! page, and a deb, rpm, Flatpak or archive on Linux doesn't check at all, as its package manager or
-//! its user updates it. A Linux copy whose program path cannot be read keeps the link too, unless
-//! it is a Flatpak (`unknown_copy`).
+//! as an AppImage has its file replaced atomically and starts the new one. A Mac's app bundle that
+//! this user can replace is swapped for the one in the release's disk image, and the new one is
+//! opened (mac_app.rs). Every other copy has no Update now: a Windows copy the setup didn't install
+//! and a Mac copy that cannot be replaced keep the link to the release page, and a deb, rpm,
+//! Flatpak or archive on Linux doesn't check at all, as its package manager or its user updates it.
+//! A Linux copy whose program path cannot be read keeps the link too, unless it is a Flatpak
+//! (`unknown_copy`).
 //! Either way the next Nightjar can start while this one is still leaving, so what it reads is saved
 //! before the hand-over (save_for_next_run in app.rs).
 //!
@@ -27,6 +29,8 @@ use nightjar_policy::update::DesktopAssetError;
 pub use nightjar_core::update::net::{api_host, download_host};
 pub use nightjar_policy::update::DesktopAsset as Asset;
 use crate::update_net::{Response, Transport, Url};
+
+mod mac_app;
 
 const PART_PREFIX: &str = ".nightjar-update-";
 /// A leftover younger than this may belong to another running Nightjar.
@@ -60,7 +64,7 @@ pub enum Failure {
     Network(String),
     /// The setup didn't start or ended at once, or the replacement didn't happen.
     Apply(String),
-    /// The AppImage is replaced, but the new one didn't start.
+    /// The AppImage or the Mac's bundle is replaced, but the new one didn't start.
     Restart(String),
     /// Nightjar came back on its old version: the last run's setup failed.
     NotInstalled,
@@ -81,10 +85,13 @@ impl Failure {
 pub enum CopyKind {
     /// The setup installed this folder.
     Installed,
-    /// Windows, anywhere else: an unpacked zip or a build. macOS, and a Linux copy whose program
-    /// path cannot be read (`unknown_copy`): the release page's link, nothing replaced in place.
+    /// Windows, anywhere else: an unpacked zip or a build. A Mac copy that cannot be replaced, and
+    /// a Linux copy whose program path cannot be read (`unknown_copy`): the release page's link,
+    /// nothing replaced in place.
     Portable,
     AppImage(PathBuf),
+    /// A Mac's app bundle that this user can replace (mac_app.rs).
+    MacApp(PathBuf),
     /// deb, rpm, Flatpak, an unpacked archive or a build.
     Managed,
 }
@@ -107,6 +114,7 @@ impl CopyKind {
         match self {
             Self::Installed => windows_setup_assets(version, windows_machine(), BUILD_ARCH),
             Self::AppImage(_) => vec![appimage_asset(version, std::env::consts::ARCH)],
+            Self::MacApp(_) => vec![mac_app::asset(version)],
             Self::Portable | Self::Managed => Vec::new(),
         }
     }
@@ -188,7 +196,7 @@ pub fn current() -> &'static CopyKind {
 /// The kind of a copy whose program path cannot be read. Nothing then ties a runtime's `$APPIMAGE`
 /// to this program, so no copy is replaced in place; but hiding Check for updates (`Managed`)
 /// would leave an AppImage, an archive or a build without any word of a new release. Such a copy
-/// keeps the check and the release page's link (`Portable`), as Windows and macOS copies do. A
+/// keeps the check and the release page's link (`Portable`), as a portable Windows copy does. A
 /// Flatpak (`flatpak`: `FLATPAK_ID` or `/.flatpak-info`) stays out of it: Flathub updates it.
 pub fn unknown_copy(flatpak: bool) -> CopyKind {
     if flatpak { CopyKind::Managed } else { CopyKind::Portable }
@@ -206,8 +214,9 @@ fn detect(exe: &Path) -> CopyKind {
 }
 
 /// Resolves the update copy kind for an explicit target OS string (`"windows"`, `"macos"`,
-/// `"linux"`). macOS `.app` bundles always resolve to [`CopyKind::Portable`] so update checks
-/// stay enabled and link to the release page rather than falling into Linux's `CopyKind::Managed`.
+/// `"linux"`). A Mac copy is a [`CopyKind::MacApp`] where this user can replace its bundle and
+/// [`CopyKind::Portable`] everywhere else, so it always checks and at least links to the release
+/// page rather than falling into Linux's `CopyKind::Managed`.
 pub fn detect_for_os(
     os: &str,
     exe: &Path,
@@ -217,7 +226,8 @@ pub fn detect_for_os(
 ) -> CopyKind {
     match os {
         "windows" => windows_copy(exe, install_location),
-        "macos" => CopyKind::Portable,
+        "macos" => mac_app::copy(exe, mac_app::replaceable),
+        "ios" | "tvos" => CopyKind::Managed,
         _ => appimage_copy(appimage, appdir, exe),
     }
 }
@@ -330,16 +340,25 @@ pub struct Steps {
     pub dir: PathBuf,
     /// Only Nightjar's updates live in `dir`, not, say, the user's folder beside an AppImage.
     pub own_dir: bool,
+    /// A second folder that leftovers of ours can be in, which is never Nightjar's own: the one a
+    /// Mac's bundle is in, where the swap leaves the old bundle.
+    pub beside: Option<PathBuf>,
     /// Says on the next launch that this attempt didn't work.
     pub marker: Option<PathBuf>,
     /// Whether another Nightjar process is streaming.
     pub stream_elsewhere: fn() -> bool,
     /// Whether a setup is running already, another Nightjar's Update now.
     pub setup_running: fn() -> bool,
+    /// What the verified download needs before the launcher takes it, when that would hold the
+    /// launcher up: a Mac's copy out of the disk image. It runs on the download's thread.
+    pub prepare: Option<Prepare>,
     /// Takes the verified download. Ok means Nightjar should exit now.
     pub apply: Apply,
 }
 
+/// Gets the download's cancel flag, which may be set while it runs. After a failure, a cancelled
+/// one included, the file is gone, as after [`download`].
+pub type Prepare = Arc<dyn Fn(&Path, &Asset, &AtomicBool) -> Result<(), Failure> + Send + Sync>;
 pub type Apply = Box<dyn Fn(&Path, &Asset) -> Result<(), Failure> + Send>;
 
 impl Steps {
@@ -350,13 +369,18 @@ impl Steps {
         let setup_running = || mutex_exists(SETUP_MUTEX);
         match copy {
             CopyKind::Installed => {
-                let local = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().to_path_buf());
-                let Some(dir) = update_dir(std::env::var_os("NIGHTJAR_CONFIG_DIR").map(PathBuf::from), local) else {
-                    eprintln!("nightjar: update: no folder for the download");
-                    return None;
-                };
-                Some(Self { net, allow: download_host, dir, own_dir: true, marker, stream_elsewhere, setup_running, apply: Box::new(run_setup) })
+                Some(Self { net, allow: download_host, dir: own_update_dir()?, own_dir: true, beside: None, marker, stream_elsewhere, setup_running, prepare: None, apply: Box::new(run_setup) })
             }
+            #[cfg(target_os = "macos")]
+            CopyKind::MacApp(bundle) => {
+                let (copied, swapped, beside) = (bundle.clone(), bundle.clone(), bundle.parent()?.to_path_buf());
+                let prepare: Prepare = Arc::new(move |part, asset, cancel| mac_app::prepare(part, asset, &copied, cancel));
+                let apply = move |part: &Path, _: &Asset| mac_app::install(part, &swapped);
+                Some(Self { net, allow: download_host, dir: own_update_dir()?, own_dir: true, beside: Some(beside), marker, stream_elsewhere, setup_running, prepare: Some(prepare), apply: Box::new(apply) })
+            }
+            // Only a Mac finds one, and only a Mac can mount the disk image.
+            #[cfg(not(target_os = "macos"))]
+            CopyKind::MacApp(_) => None,
             CopyKind::AppImage(path) => {
                 let target = path.clone();
                 let apply = move |part: &Path, _: &Asset| {
@@ -364,7 +388,7 @@ impl Steps {
                     start_watched(&target, &restart_arguments(), START_WATCH, || false).map_err(Failure::Restart)
                 };
                 // The same folder as the AppImage: a rename across file systems isn't atomic.
-                Some(Self { net, allow: download_host, dir: path.parent()?.to_path_buf(), own_dir: false, marker, stream_elsewhere, setup_running, apply: Box::new(apply) })
+                Some(Self { net, allow: download_host, dir: path.parent()?.to_path_buf(), own_dir: false, beside: None, marker, stream_elsewhere, setup_running, prepare: None, apply: Box::new(apply) })
             }
             CopyKind::Portable | CopyKind::Managed => None,
         }
@@ -377,8 +401,17 @@ impl Steps {
     }
 }
 
-/// Where a setup waits to run: the user's own folder, as TEMP can be a shared one where someone else
-/// could put a file in its place. Under NIGHTJAR_CONFIG_DIR when that is set (tests, the harness).
+/// The folder for this user's downloads, or none, which is said in the log.
+fn own_update_dir() -> Option<PathBuf> {
+    let local = directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().to_path_buf());
+    let dir = update_dir(std::env::var_os("NIGHTJAR_CONFIG_DIR").map(PathBuf::from), local);
+    if dir.is_none() { eprintln!("nightjar: update: no folder for the download"); }
+    dir
+}
+
+/// Where a setup waits to run and a Mac's disk image is opened: the user's own folder, as TEMP can
+/// be a shared one where someone else could put a file in its place. Under NIGHTJAR_CONFIG_DIR
+/// when that is set (tests, the harness).
 fn update_dir(config_override: Option<PathBuf>, local_data: Option<PathBuf>) -> Option<PathBuf> {
     match config_override {
         Some(config) => Some(config.join("update")),
@@ -535,6 +568,7 @@ pub fn replace_file(part: &Path, target: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(part);
         return Err(format!("{}: {e}", target.display()));
     }
+    // POSIX (Linux and macOS): fsync parent directory so the atomic rename is durable on disk.
     #[cfg(unix)]
     if let Some(dir) = target.parent() {
         // The rename reaches the disk; the new file itself already has (download).
@@ -543,6 +577,7 @@ pub fn replace_file(part: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// POSIX (Linux and macOS): preserve target executable mode bits on the replacement binary.
 #[cfg(unix)]
 fn make_runnable_like(part: &Path, target: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -550,23 +585,34 @@ fn make_runnable_like(part: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(part, std::fs::Permissions::from_mode(mode))
 }
 
+// Non-Unix platforms (Windows) have no POSIX mode bits; just verify the target exists.
 #[cfg(not(unix))]
 fn make_runnable_like(_: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::metadata(target).map(drop)
 }
 
-/// Removes what an earlier attempt left in `dir`: an unfinished download, or a setup and its log,
-/// which are still in use while Nightjar comes back. In a folder that isn't Nightjar's own
-/// (`own_dir`) a setup with that name is the user's, and only the unfinished downloads count.
+/// Removes what an earlier attempt left in `dir`: an unfinished download, a setup and its log,
+/// which are still in use while Nightjar comes back, or the folder with the bundle a Mac's update
+/// replaced, which Nightjar was still running from. In a folder that isn't Nightjar's own
+/// (`own_dir`) a setup with that name is the user's, and only what carries the downloads' name counts.
+/// On a Mac the disk image of a Nightjar that ended while it was mounted is unmounted first,
+/// however young: nothing else would before the Mac restarts.
 pub fn remove_stale(dir: &Path, own_dir: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let ours = name.starts_with(PART_PREFIX) || (own_dir && name.starts_with("nightjar-desktop-") && (name.ends_with("-setup.exe") || name.ends_with("-setup.log")));
+        if !ours { continue; }
+        let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        // Before its age is read: a mounted image answers with its own. Only our own update
+        // folder ever holds `.mount` directories.
+        #[cfg(target_os = "macos")]
+        if own_dir && folder && !mac_app::unmounted(&entry.path()) { continue; }
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_AFTER));
-        if ours && old
-            && let Err(e) = std::fs::remove_file(entry.path()) { eprintln!("nightjar: update: leftover {name}: {e}"); }
+        if !old { continue; }
+        let removed = if folder { std::fs::remove_dir_all(entry.path()) } else { std::fs::remove_file(entry.path()) };
+        if let Err(e) = removed { eprintln!("nightjar: update: leftover {name}: {e}"); }
     }
 }
 

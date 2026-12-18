@@ -87,6 +87,7 @@ pub(crate) fn server_info_json(info: &ServerInfo) -> Value {
     json!({
         "raw": info.raw,
         "hostname": info.hostname,
+        "host_platform": info.host_platform.as_str(),
         "unique_id": info.unique_id,
         "app_version": info.app_version,
         "gfe_version": info.gfe_version,
@@ -441,6 +442,30 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_getBoxArt
         return std::ptr::null_mut();
     };
     match client.box_art(app_id) {
+        Ok(bytes) => match env.byte_array_from_slice(&bytes) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        Err(Error::NotFound(_)) => std::ptr::null_mut(),
+        Err(e) => {
+            let _ = env.throw_new("java/io/IOException", e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_getHeroArt(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    app_id: jint,
+) -> jbyteArray {
+    let Some(client) = CLIENTS.get(handle) else {
+        let _ = env.throw_new("java/io/IOException", "Unknown HTTP client");
+        return std::ptr::null_mut();
+    };
+    match client.hero_art(app_id) {
         Ok(bytes) => match env.byte_array_from_slice(&bytes) {
             Ok(arr) => arr.into_raw(),
             Err(_) => std::ptr::null_mut(),

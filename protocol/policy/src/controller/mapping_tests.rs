@@ -228,6 +228,39 @@ fn shared_preferences_codecs_round_trip() {
 }
 
 #[test]
+fn button_map_connect_as_accepts_steam_and_rejects_unknown_values() {
+    for valid in [
+        controller_type::UNKNOWN,
+        controller_type::XBOX,
+        controller_type::PS,
+        controller_type::NINTENDO,
+        controller_type::STEAM,
+    ] {
+        assert!(valid_connect_as(valid), "{valid}");
+        assert_eq!(lenient_connect_as(valid), valid, "{valid}");
+    }
+    for invalid in [5u8, 6, 99, u8::MAX] {
+        assert!(!valid_connect_as(invalid), "{invalid}");
+        assert_eq!(
+            lenient_connect_as(invalid),
+            controller_type::UNKNOWN,
+            "{invalid}"
+        );
+    }
+
+    let steam = ButtonMap {
+        connect_as: controller_type::STEAM,
+        ..ButtonMap::default()
+    };
+    assert_eq!(steam.serialize(), "131072:4");
+    assert_eq!(ButtonMap::deserialize(Some("131072:4")), steam);
+
+    let unknown = ButtonMap::deserialize(Some("98:96,131072:5,131072:bad"));
+    assert_eq!(unknown.connect_as, controller_type::UNKNOWN);
+    assert_eq!(unknown.mappings.get(&keycode::BUTTON_C), Some(&keycode::BUTTON_A));
+}
+
+#[test]
 fn axis_map_deserialize_handles_i32_min_and_disabled_zero() {
     assert_eq!(
         AxisMap::deserialize(Some("1,-2147483648,2,3,4,5,6,1,2,4,8")),

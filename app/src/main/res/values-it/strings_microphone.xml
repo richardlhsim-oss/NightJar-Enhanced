@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Non disponibile su questo dispositivo: %1$s. Il microfono viene inviato senza questa elaborazione.</string>
     <string name="mic_effect_not_on_device">Non disponibile su questo dispositivo</string>
     <string name="mic_failed">Il microfono ha smesso di funzionare ed è ora disattivato. Riattivalo per riprovare.</string>
+    <string name="title_list_mic_input_device">Ingresso microfono</string>
+    <string name="summary_list_mic_input_device">Scegli quale microfono Android inviare. Automatico mantiene le cuffie Bluetooth classiche in stereo usando il microfono integrato.</string>
+    <string name="mic_input_auto">Automatico</string>
+    <string name="mic_input_builtin">Microfono integrato</string>
+    <string name="mic_input_wired">Cuffie cablate</string>
+    <string name="mic_input_usb">Microfono USB</string>
+    <string name="mic_input_bluetooth">Cuffie Bluetooth</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Consenti microfono delle cuffie Bluetooth</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Acquisisce da cuffie Bluetooth classiche (HFP/SCO). Mentre è attivo, l\'audio di gioco Bluetooth classico passa da stereo a mono vivavoce; le cuffie LE Audio restano in stereo.</string>
+    <string name="stream_mic_input_menu">Ingresso microfono</string>
+    <string name="mic_input_sheet_active">Ingresso attivo: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Non connesso</string>
+    <string name="mic_input_sheet_a2dp_protected">Le cuffie Bluetooth classiche restano in stereo (uso del microfono integrato).</string>
+    <string name="mic_input_sheet_bt_sco_active">Il microfono Bluetooth classico è attivo (l\'audio di gioco usa il profilo mono vivavoce).</string>
+    <string name="mic_input_sheet_bt_blocked">Attiva \"Consenti microfono delle cuffie Bluetooth\" qui sotto per acquisire da cuffie Bluetooth classiche.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Consente la cattura da cuffie Bluetooth classiche, passando l\'audio Bluetooth classico da stereo (A2DP) a mono (HFP) quando attivo. LE Audio resta in stereo.</string>
 </resources>

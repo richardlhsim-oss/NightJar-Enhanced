@@ -15,7 +15,7 @@ use crate::trace::{Args, Subject};
 
 pub const DOWN_INTERVAL_MS: u64 = 15_000;
 pub const RECOVER_MS: u64 = 30_000;
-const STEP_RATES: [u32; 5] = [120, 90, 60, 45, 30];
+const STEP_RATES: [u32; 10] = [360, 240, 180, 165, 144, 120, 90, 60, 45, 30];
 
 /// "Minimum resolution": the floors both clients offer, as the picture's shorter side in pixels
 /// (Android's `adaptive_quality_min_resolution`, desktop's `quality_min_short_edge`).

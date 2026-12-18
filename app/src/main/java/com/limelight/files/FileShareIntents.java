@@ -57,13 +57,18 @@ public final class FileShareIntents {
     }
 
     /**
-     * As above, except that a share through {@link FileTransferActivity#REPORT_ALIAS} may also send Nightjar's
-     * problem report: {@code report} is its URI then, null otherwise. Only that one file, not the rest of the
-     * provider that serves it (the clipboard image), and only Nightjar can open that alias, so no other app gets
-     * a private file sent.
+     * As above, except that a share through {@link FileTransferActivity#REPORT_ALIAS} may also send
+     * Nightjar's fixed report URIs (problem report or latency CSV): {@code reports} names those URIs
+     * then, null/empty otherwise. Only those exact files, not the rest of the provider that serves
+     * them (the clipboard image), and only Nightjar can open that alias, so no other app gets a
+     * private file sent.
      */
-    static boolean sendable(Uri uri, String ownPackage, String providerPackage, Uri report) {
-        if (report != null && report.equals(uri)) return true;
+    static boolean sendable(Uri uri, String ownPackage, String providerPackage, Uri... reports) {
+        if (reports != null) {
+            for (Uri report : reports) {
+                if (report != null && report.equals(uri)) return true;
+            }
+        }
         return sendable(uri, ownPackage, providerPackage);
     }
 

@@ -5,23 +5,23 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nightjar_core::hosts::client_pool::PooledHostClient;
+#[cfg(test)]
+use nightjar_core::http::App;
 use nightjar_core::http::native_api::feature;
 #[cfg(test)]
 use nightjar_core::http::native_api::library::Library;
 use nightjar_core::http::native_api::session::ActionId;
 #[cfg(test)]
 use nightjar_core::http::native_api::session::Session;
-#[cfg(test)]
-use nightjar_core::http::App;
 use nightjar_core::http::{
-    AppControl, Availability, ClientIdentity, Feature, HostClient, HostUpdate, InfoPath,
-    LateRefusal, NativeCapabilities, NativeLibrary, PcPower,
-    ServerInfo, DEFAULT_HTTP_PORT, pem_decode_certificate,
+    AppControl, Availability, ClientIdentity, DEFAULT_HTTP_PORT, Feature, HostClient, HostUpdate,
+    InfoPath, LateRefusal, NativeCapabilities, NativeLibrary, PcPower, ServerInfo,
+    pem_decode_certificate,
 };
 #[cfg(test)]
 use nightjar_core::http::{PairResult, PcPowerOffer, PowerError, PowerReply};
@@ -29,8 +29,8 @@ use nightjar_core::http::{PairResult, PcPowerOffer, PowerError, PowerReply};
 use rubylight_protocol::invite_uri::InviteUri;
 use rubylight_protocol::pairing_uri::PairingUri;
 
-use crate::strings::{en, tr, trf};
 use crate::config::{HostRecord, Store};
+use crate::strings::{en, tr, trf};
 
 mod covers;
 mod events;
@@ -47,24 +47,26 @@ pub(crate) mod wake_relay_worker;
 
 pub use covers::*;
 pub use host::{Host, NativeRead};
-pub use poll::Event;
-use poll::{away_address, internet_reply, public_ipv4};
-pub(crate) use poll::poll_addresses;
-#[cfg(test)]
-use poll::punches_now;
 pub use native::*;
 pub use pairing::*;
+pub use poll::Event;
+pub(crate) use poll::poll_addresses;
+#[cfg(test)]
+pub(crate) use poll::poll_addresses_for;
+#[cfg(test)]
+use poll::punches_now;
+use poll::{away_address, internet_reply, public_ipv4};
 pub use power::*;
 
-pub use nightjar_desktop_config::hosts_types::{device_name, merge_native, Waker};
+pub use nightjar_desktop_config::hosts_types::{Waker, device_name, merge_native};
 #[cfg(test)]
 pub use nightjar_desktop_ui::hosts_model::ADDRESS_INVALID;
 pub use nightjar_desktop_ui::hosts_model::{
-    parse_entry, Apps, Art, Entry, Native, Reach, ANOTHER_PC_ANSWERS, CLIPBOARD_NO_LINK,
-    INVITE_INVALID, INVITE_KNOWN_PC, LINK_INVALID, PAIR_DECLINED, PAIR_IN_GAME, PAIR_IN_PROGRESS,
-    PAIR_LINK_MISMATCH, PAIR_NETWORK, PAIR_OFFLINE, PAIR_OTP_PIN_WRONG, PAIR_PIN_WRONG,
-    PAIR_UNVERIFIED, PC_POWER_BUSY, QUIT_OTHER_DEVICE, SLEEP_BUSY, SLEEP_NOT_ALLOWED,
-    SLEEP_UNSUPPORTED, UNPAIR_FAILED, UNPAIR_NOT_PAIRED, invite_error, quit_failure,
+    ANOTHER_PC_ANSWERS, Apps, Art, CLIPBOARD_NO_LINK, Entry, INVITE_INVALID, INVITE_KNOWN_PC,
+    LINK_INVALID, Native, PAIR_DECLINED, PAIR_IN_GAME, PAIR_IN_PROGRESS, PAIR_LINK_MISMATCH,
+    PAIR_NETWORK, PAIR_OFFLINE, PAIR_OTP_PIN_WRONG, PAIR_PIN_WRONG, PAIR_UNVERIFIED, PC_POWER_BUSY,
+    QUIT_OTHER_DEVICE, Reach, SLEEP_BUSY, SLEEP_NOT_ALLOWED, SLEEP_UNSUPPORTED, UNPAIR_FAILED,
+    UNPAIR_NOT_PAIRED, invite_error, parse_entry, quit_failure,
 };
 
 /// A request a PC's own worker runs; what it returns is queued for the UI thread.
@@ -98,7 +100,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(4);
 /// asked every second for this long (`Host::recheck_until`).
 const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a PC's internet play reply is read again while it is reached on its network.
-const INTERNET_READ_INTERVAL: Duration = Duration::from_millis(nightjar_policy::hosts::INTERNET_PLAY_READ_INTERVAL_MS);
+const INTERNET_READ_INTERVAL: Duration =
+    Duration::from_millis(nightjar_policy::hosts::INTERNET_PLAY_READ_INTERVAL_MS);
 const RECHECK_WINDOW: Duration = Duration::from_secs(15);
 const RECHECK_LIBRARY_INTERVAL: Duration = Duration::from_secs(3);
 /// The native library and permissions are read this often; the session on every poll.
@@ -108,7 +111,8 @@ const NATIVE_FULL_INTERVAL: Duration = Duration::from_secs(30);
 const ART_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const MDNS_SERVICE: &str = "_nvstream._tcp.local.";
 #[cfg(test)]
-const SLEEP_TOKEN_REFRESH: Duration = Duration::from_millis(nightjar_policy::hosts::SLEEP_TOKEN_REFRESH_MS);
+const SLEEP_TOKEN_REFRESH: Duration =
+    Duration::from_millis(nightjar_policy::hosts::SLEEP_TOKEN_REFRESH_MS);
 
 pub struct Hosts {
     pub list: Vec<Host>,
@@ -141,6 +145,12 @@ pub struct Hosts {
     /// STUN for the remote address of PCs found on the LAN; off in tests, which stay offline.
     stun: bool,
     _mdns: Option<mdns_sd::ServiceDaemon>,
+    /// Generation of the active mDNS browse (`MDNS_PROBE_GEN`), recorded even before `identity` lands.
+    #[cfg_attr(any(target_os = "ios", target_os = "tvos"), allow(dead_code))]
+    mdns_discovery_gen: Option<u64>,
+    /// Latest discovery generation for which the unicast fallback probe (`mdns-probe`) was spawned.
+    #[cfg_attr(any(target_os = "ios", target_os = "tvos"), allow(dead_code))]
+    mdns_probe_spawned_gen: Option<u64>,
     /// Whether this network is being searched for PCs: the first run's orbit runs on it.
     pub(crate) discovering: bool,
     /// Each PC's workers, one per [`Lane`]: a thread that lives as long as the PC is listed runs
@@ -164,6 +174,8 @@ pub struct Hosts {
     pending_quits: Vec<Arc<(Mutex<bool>, Condvar)>>,
     /// Per-host away wake relay bundles (`wake-relay-keys.json`).
     wake_relay_keys: wake_relay::KeysStore,
+    /// Global/profile Wake-on-LAN gate; per-PC overrides in `HostRecord::settings` take precedence.
+    wake_on_lan: bool,
     /// Active away-wake request cancel flag (`(host_id, run, cancel)`).
     wake_cancel: Option<(u64, u64, Arc<std::sync::atomic::AtomicBool>)>,
     /// Optional test override for `run_away_wake` so unit tests never bind `0.0.0.0:0` or send live STUN/DHT packets.
@@ -187,18 +199,30 @@ impl Drop for QuitGuard {
 
 /// The HTTP port a saved or sighted `port` means: 0 is the default one.
 fn http_port(port: u16) -> u16 {
-    if port == 0 {
-        DEFAULT_HTTP_PORT
-    } else {
-        port
-    }
+    if port == 0 { DEFAULT_HTTP_PORT } else { port }
 }
 
-pub fn client_for(identity: &Arc<ClientIdentity>, record: &HostRecord, address: &str) -> Result<PooledHostClient, String> {
-    let der = record.server_certificate.as_deref().map(pem_decode_certificate).transpose().map_err(|e| e.to_string())?;
+pub fn client_for(
+    identity: &Arc<ClientIdentity>,
+    record: &HostRecord,
+    address: &str,
+) -> Result<PooledHostClient, String> {
+    let der = record
+        .server_certificate
+        .as_deref()
+        .map(pem_decode_certificate)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     let pool = pairing::shared_pool_for(identity);
     pool.set_device_name(device_name());
-    pool.borrow_with_options(address, http_port(record.http_port), record.https_port, der.as_deref(), crate::second_screen::this_process()).map_err(|e| e.to_string())
+    pool.borrow_with_options(
+        address,
+        http_port(record.http_port),
+        record.https_port,
+        der.as_deref(),
+        crate::second_screen::this_process(),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// What proves the pairing user is at the PC.
@@ -248,7 +272,9 @@ impl PollFailure {
 pub(crate) fn describe(error: &nightjar_core::http::Error) -> String {
     use nightjar_core::http::Error;
     match error {
-        Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => en("The PC did not answer.").into(),
+        Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            en("The PC did not answer.").into()
+        }
         Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             en("The PC refused the connection. Is its streaming app running?").into()
         }
@@ -265,7 +291,12 @@ pub(crate) fn describe(error: &nightjar_core::http::Error) -> String {
             };
             // The PC's title, next step and technical detail, when it sent them.
             match other.api_error() {
-                Some(api) => nightjar_desktop_config::host_error::compose(api.title.as_deref(), &text, api.next_step.as_deref(), api.technical_detail.as_deref()),
+                Some(api) => nightjar_desktop_config::host_error::compose(
+                    api.title.as_deref(),
+                    &text,
+                    api.next_step.as_deref(),
+                    api.technical_detail.as_deref(),
+                ),
                 None => text,
             }
         }
@@ -304,6 +335,8 @@ impl Hosts {
             art_landed: false,
             stun: false,
             _mdns: None,
+            mdns_discovery_gen: None,
+            mdns_probe_spawned_gen: None,
             discovering: false,
             pc_workers: HashMap::new(),
             game_info: None,
@@ -314,6 +347,7 @@ impl Hosts {
             merged_into: HashMap::new(),
             pending_quits: Vec::new(),
             wake_relay_keys: wake_relay::KeysStore::default(),
+            wake_on_lan: true,
             wake_cancel: None,
             #[cfg(test)]
             away_wake_runner: None,
@@ -328,6 +362,13 @@ impl Hosts {
 
     pub fn set_identity(&mut self, identity: Arc<ClientIdentity>) {
         self.identity = Some(identity);
+        self.maybe_start_unicast_probe();
+    }
+
+    /// Updates the global/profile Wake-on-LAN gate enforced by [`Self::start_wake`] and
+    /// [`Self::wake`] (per-PC overrides in `HostRecord::settings` still take precedence).
+    pub fn set_wake_on_lan(&mut self, enabled: bool) {
+        self.wake_on_lan = enabled;
     }
 
     pub fn identity(&self) -> Option<&Arc<ClientIdentity>> {
@@ -345,11 +386,14 @@ impl Hosts {
             info: None,
             apps: Apps::NotLoaded,
             art: Arc::new(HashMap::new()),
+            hero_art: Arc::new(HashMap::new()),
             ambient: Arc::new(HashMap::new()),
             ambient_glow: Arc::new(HashMap::new()),
             art_versions: Arc::new(HashMap::new()),
+            hero_art_versions: Arc::new(HashMap::new()),
             art_sized: Arc::new(HashMap::new()),
             art_retry: Arc::new(HashMap::new()),
+            hero_art_retry: Arc::new(HashMap::new()),
             native: Native::default(),
             hub_engine: nightjar_policy::hub_sync::SyncEngine::default(),
             hub_cover_etags: std::collections::BTreeMap::new(),
@@ -372,6 +416,7 @@ impl Hosts {
             background_poll: None,
             asked_poll: None,
             asked_again: false,
+            announced: Vec::new(),
             recheck_until: None,
             pinned_check: false,
             via_remote: None,
@@ -384,11 +429,14 @@ impl Hosts {
 
     /// Starts polling every due host; returns `true` when at least one host started polling.
     pub fn poll_tracked(&mut self, shown: bool, waking: Option<u64>) -> bool {
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        self.update_discovery_state();
         if self.identity.is_none() {
             return false;
         }
-        let due = self.due(Instant::now(), shown, waking);
-        let mut started = false;
+        let now = Instant::now();
+        let due = self.due(now, shown, waking);
+        let mut started = self.check_waking_lan(now, waking);
         for id in due {
             if self.get(id).is_some() {
                 self.start_poll(id, Lane::Background);
@@ -405,12 +453,17 @@ impl Hosts {
     /// How many PCs are paired now that `id` has just paired: its last answer may still be the one
     /// from before the pairing, which said it was not.
     pub fn paired_with(&self, id: u64) -> usize {
-        self.list.iter().filter(|h| h.id == id || h.paired()).count()
+        self.list
+            .iter()
+            .filter(|h| h.id == id || h.paired())
+            .count()
     }
 
     /// The poll of the PC in flight, if one is.
     pub fn polling_seq(&self, id: u64) -> Option<u64> {
-        self.get(id).filter(|host| host.polling).map(|host| host.poll_seq)
+        self.get(id)
+            .filter(|host| host.polling)
+            .map(|host| host.poll_seq)
     }
 
     /// Once poll `seq` (or a later one) answered: the reason the PC gave for this device's
@@ -448,7 +501,10 @@ impl Hosts {
         // changed. Nothing is sent, so the invite is not spent either.
         if self.invite_claims_known_pc(&link.unique_id, &link.cert_sha256) {
             eprintln!("nightjar: an invite names a known PC with another certificate; not opened");
-            let _ = self.sender.send(Event::Invited { result: Err(tr(INVITE_KNOWN_PC).to_owned()), id: None });
+            let _ = self.sender.send(Event::Invited {
+                result: Err(tr(INVITE_KNOWN_PC).to_owned()),
+                id: None,
+            });
             (self.waker)();
             return;
         }
@@ -510,8 +566,12 @@ impl Hosts {
     /// certificate, not that it is that PC.
     fn apply_invite(&mut self, redeemed: &nightjar_core::invite::Redeemed) -> Result<u64, String> {
         let proved = nightjar_core::http::certificate_sha256(&redeemed.server_certificate_pem).ok();
-        if proved.is_none_or(|certificate| self.invite_claims_known_pc(&redeemed.unique_id, &certificate)) {
-            eprintln!("nightjar: an invite paired a PC that a known PC with another certificate already is; not kept");
+        if proved.is_none_or(|certificate| {
+            self.invite_claims_known_pc(&redeemed.unique_id, &certificate)
+        }) {
+            eprintln!(
+                "nightjar: an invite paired a PC that a known PC with another certificate already is; not kept"
+            );
             // The redeem may have pointed this ID's internet path at the invite's PC: the known
             // PC's next poll makes its own again from its kept details.
             nightjar_core::internet::stop(&redeemed.unique_id);
@@ -557,15 +617,28 @@ impl Hosts {
         let wanted = http_port(port.unwrap_or(DEFAULT_HTTP_PORT));
         let here = |h: &Host| {
             h.record.address.eq_ignore_ascii_case(address)
-                || h.record.other_addresses.iter().any(|a| a.eq_ignore_ascii_case(address))
-                || h.record.pinned_address.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(address))
-                || h.record.remote_address.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(address))
+                || h.record
+                    .other_addresses
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(address))
+                || h.record
+                    .pinned_address
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(address))
+                || h.record
+                    .remote_address
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(address))
         };
         let listed = self
             .list
             .iter()
             .position(|h| here(h) && http_port(h.record.http_port) == wanted)
-            .or_else(|| self.list.iter().position(|h| here(h) && h.record.other_http_ports.contains(&wanted)));
+            .or_else(|| {
+                self.list
+                    .iter()
+                    .position(|h| here(h) && h.record.other_http_ports.contains(&wanted))
+            });
         if let Some(host) = listed.map(|at| &mut self.list[at]) {
             host.record.manual = true;
             let id = host.id;
@@ -622,10 +695,12 @@ impl Hosts {
                     let Some(at) = record.other_addresses.iter().position(|a| a == address) else {
                         return false;
                     };
-                    let old = std::mem::replace(&mut record.address, record.other_addresses.remove(at));
+                    let old =
+                        std::mem::replace(&mut record.address, record.other_addresses.remove(at));
                     record.other_addresses.push(old);
                 }
                 record.set_pinned_endpoint(Some(address), http_port(record.http_port));
+                host.announced.clear();
             }
         }
         true
@@ -636,12 +711,17 @@ impl Hosts {
     }
 
     pub fn remove(&mut self, id: u64) {
-        if self.wake_cancel.as_ref().is_some_and(|(hid, ..)| *hid == id) {
+        if self
+            .wake_cancel
+            .as_ref()
+            .is_some_and(|(hid, ..)| *hid == id)
+        {
             self.cancel_wake();
         }
         let uid = self.get(id).map(|h| h.record.unique_id.clone());
         for host in self.list.iter().filter(|h| h.id == id) {
-            host.hub_persist_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            host.hub_persist_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             if let Some(dir) = self.store_dir.as_deref()
                 && !host.record.unique_id.is_empty()
             {
@@ -652,7 +732,9 @@ impl Hosts {
         self.link_claims.remove(&id);
         self.merged_into.retain(|&k, &mut v| k != id && v != id);
         self.drop_workers(id);
-        if let Some(uid) = uid.filter(|u| !u.is_empty() && !self.list.iter().any(|h| h.record.unique_id == *u)) {
+        if let Some(uid) =
+            uid.filter(|u| !u.is_empty() && !self.list.iter().any(|h| h.record.unique_id == *u))
+        {
             self.wake_relay_keys.forget(&uid);
         }
     }
@@ -679,11 +761,17 @@ impl Hosts {
     }
 }
 
-struct HostFactsSource(bool);
+struct HostFactsSource {
+    facts: bool,
+    art: bool,
+}
 
 impl nightjar_desktop_ui::hosts_model::FactsSource for HostFactsSource {
     fn offers_facts(&self) -> bool {
-        self.0
+        self.facts
+    }
+    fn offers_art(&self) -> bool {
+        self.art
     }
     fn cached(&self, _key: &str) -> Option<nightjar_policy::game_info::cache::Facts> {
         None
@@ -702,11 +790,14 @@ impl Hosts {
                 host.info = model.info;
                 host.apps = model.apps;
                 host.art = model.art;
+                host.hero_art = model.hero_art;
                 host.ambient = model.ambient;
                 host.ambient_glow = model.ambient_glow;
                 host.art_versions = model.art_versions;
+                host.hero_art_versions = model.hero_art_versions;
                 host.art_sized = model.art_sized;
                 host.art_retry = model.art_retry;
+                host.hero_art_retry = model.hero_art_retry;
                 host.native = model.native;
                 host.classic_apps = model.classic_apps;
                 host.classic = model.classic;
@@ -719,12 +810,18 @@ impl Hosts {
 
     /// UI-crate view of the hosts list and cached game facts.
     pub fn ui_view(&self) -> nightjar_desktop_ui::hosts_model::Hosts {
-        let mut out = nightjar_desktop_ui::hosts_model::Hosts::without_discovery(Vec::new(), self.waker.clone());
+        let mut out = nightjar_desktop_ui::hosts_model::Hosts::without_discovery(
+            Vec::new(),
+            self.waker.clone(),
+        );
         out.discovering = self.discovering;
         out.has_identity = self.identity.is_some();
         out.facts = Arc::clone(&self.facts);
         out.facts_asked = Arc::clone(&self.facts_asked);
-        out.set_facts_source(Some(Arc::new(HostFactsSource(self.facts_offered()))));
+        out.set_facts_source(Some(Arc::new(HostFactsSource {
+            facts: self.facts_offered(),
+            art: self.art_offered(),
+        })));
         out.list = self.list.iter().map(Host::ui_view).collect();
         out
     }
@@ -747,9 +844,8 @@ impl Hosts {
             .map(|i| i.capabilities.clone())
             .unwrap_or(nightjar_core::http::HostCapabilities::UNKNOWN);
         self.spawn("applist", move || {
-            let result = client_for(&identity, &record, &record.address).and_then(|c| {
-                c.app_list(&capabilities).map_err(|e| describe(&e))
-            });
+            let result = client_for(&identity, &record, &record.address)
+                .and_then(|c| c.app_list(&capabilities).map_err(|e| describe(&e)));
             Some(Event::Apps { id, result })
         });
     }
@@ -767,19 +863,23 @@ impl Hosts {
         let guard = QuitGuard(pending);
         self.spawn("cancel", move || {
             let _guard = guard;
-            let result = client_for(&identity, &record, &record.address).and_then(|c| match c.cancel() {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(en("The PC declined to quit the app.").into()),
-                Err(nightjar_core::http::Error::Status { code: 599, .. }) => Err(QUIT_OTHER_DEVICE.into()),
-                Err(e) => Err(describe(&e)),
-            });
+            let result =
+                client_for(&identity, &record, &record.address).and_then(|c| match c.cancel() {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(en("The PC declined to quit the app.").into()),
+                    Err(nightjar_core::http::Error::Status { code: 599, .. }) => {
+                        Err(QUIT_OTHER_DEVICE.into())
+                    }
+                    Err(e) => Err(describe(&e)),
+                });
             Some(Event::Quit { id, result })
         });
     }
 
     /// Whether any `/cancel` quit request is still in flight.
     pub(crate) fn has_pending_quits(&mut self) -> bool {
-        self.pending_quits.retain(|p| !*p.0.lock().unwrap_or_else(|e| e.into_inner()));
+        self.pending_quits
+            .retain(|p| !*p.0.lock().unwrap_or_else(|e| e.into_inner()));
         !self.pending_quits.is_empty()
     }
 
@@ -794,7 +894,9 @@ impl Hosts {
                 if remaining.is_zero() {
                     break;
                 }
-                let (guard, result) = cvar.wait_timeout(done, remaining).unwrap_or_else(|e| e.into_inner());
+                let (guard, result) = cvar
+                    .wait_timeout(done, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
                 done = guard;
                 if result.timed_out() && !*done {
                     break;

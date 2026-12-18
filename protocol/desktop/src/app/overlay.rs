@@ -142,9 +142,90 @@ pub(crate) struct StreamOverlay {
     /// Launcher UI zoom and Control Center scale in percent (0 = Auto), synced from launcher settings.
     pub(crate) ui_zoom: u32,
     pub(crate) control_center_scale: u32,
+    /// Optional draggable translucent ruby orb that opens the Control Center on click.
+    pub(crate) floating_orb: ui::stream_hud::FloatingOrbState,
+    /// Touch finger currently owning a floating orb press/drag so secondary fingers do not steal it.
+    pub(crate) floating_orb_finger: Option<SDL_FingerID>,
+    /// Per-frame cached iOS display metrics populated in `App::stream_frame`.
+    pub(crate) cached_ios_info: Option<ios_bridge::DisplayInfo>,
+    /// Interactive in-stream On-Screen Controls Layout Editor state.
+    pub(crate) osc_editor: ui::onscreen_pad::EditorState,
+    /// Translucent On-Screen PC Keyboard overlay state.
+    pub(crate) pc_keyboard: ui::pc_keyboard::PcKeyboardState,
+    /// Opens the system soft keyboard right after Control Center closes.
+    pub(crate) open_soft_keyboard: bool,
+    /// Set when the player edits or resets the on-screen virtual gamepad layout.
+    pub(crate) osc_layout_dirty: bool,
+    /// Debounced async disk writer for problem reports, stream settings, and OSC layouts.
+    pub(crate) disk_io: super::session::StreamDiskIo,
+    /// Cached formatted `"app · host"` title so visible HUD frames avoid allocating every frame.
+    cached_title: Option<(String, String, String)>,
+    /// Cached UTF-8 script scan for `(app_name, host_name)` so `ensure_overlay_fonts` avoids
+    /// rescanning session titles on every frame.
+    title_scripts: Option<(String, String, theme::ScriptSet)>,
+    /// Interface language whose overlay fallback fonts are already settled in `egui::Context`.
+    fonts_settled: Option<(strings::Lang, theme::ScriptSet)>,
+    /// Cached `(menu_visible, ui_zoom, control_center_scale)` for `follow_overlay_zoom`.
+    zoom_key: Option<(bool, u32, u32)>,
+    /// Set when an SDL window/display/scale event invalidates the cached overlay zoom.
+    pub(crate) zoom_dirty: bool,
+    /// Cached zoom factor from the last `follow_overlay_zoom` evaluation.
+    cached_zoom_factor: Option<f32>,
+    /// Last `MobileContext` stored in `egui::Context`, avoiding redundant non-iOS write locks.
+    mobile_context_set: Option<ui::safe_area::MobileContext>,
 }
 
 impl StreamOverlay {
+    pub(crate) fn formatted_title(&mut self, app_name: &str, host_name: &str) -> &str {
+        let stale = self
+            .cached_title
+            .as_ref()
+            .is_none_or(|(app, host, _)| app != app_name || host != host_name);
+        if stale {
+            let formatted = format!("{app_name} · {host_name}");
+            self.cached_title = Some((app_name.to_owned(), host_name.to_owned(), formatted));
+        }
+        &self.cached_title.as_ref().expect("populated above").2
+    }
+
+    fn cached_title_str(&self) -> &str {
+        self.cached_title.as_ref().map_or("", |(_, _, title)| title.as_str())
+    }
+
+    /// Ensures overlay fallback fonts for `lang` and the session's `app_name`/`host_name` without
+    /// rescanning immutable title strings or locking `ctx` once fonts have settled.
+    pub(crate) fn ensure_fonts(
+        &mut self,
+        ctx: &egui::Context,
+        lang: strings::Lang,
+        app_name: &str,
+        host_name: &str,
+    ) {
+        let title_scripts = match &self.title_scripts {
+            Some((app, host, scripts)) if app == app_name && host == host_name => *scripts,
+            _ => {
+                let mut scripts = theme::ScriptSet::from_text(app_name);
+                scripts.merge(theme::ScriptSet::from_text(host_name));
+                self.title_scripts = Some((app_name.to_owned(), host_name.to_owned(), scripts));
+                self.fonts_settled = None;
+                scripts
+            }
+        };
+        if self.fonts_settled.is_some_and(|(settled_lang, _)| settled_lang == lang) {
+            return;
+        }
+        self.fonts_settled = None;
+        let mut scripts = theme::ScriptSet::current(ctx);
+        scripts.merge(title_scripts);
+        theme::fonts_for_scripts(ctx, lang, scripts);
+        let wanted = scripts.without_primary(lang);
+        let settled = ctx.data(|d| d.get_temp::<strings::Lang>(theme::fonts_key()) == Some(lang))
+            && theme::ScriptSet::current(ctx) == wanted;
+        if settled {
+            self.fonts_settled = Some((lang, wanted));
+        }
+    }
+
     pub(crate) fn close_session_page(&mut self, streaming: &mut Streaming) {
         if self.session_page.as_ref().is_some_and(session_page::Page::busy) {
             return;
@@ -205,6 +286,7 @@ pub(crate) fn kms_display_hdr(_window: *mut SDL_Window) -> bool {
 /// Loads stream-overlay fonts while preserving every non-Latin fallback script already active in
 /// `ctx` (from the launcher) and unioning any scripts present in `app_name` / `host_name` so
 /// entering or leaving a stream never wipes fallback fonts or rebuilds the font atlas.
+#[cfg(test)]
 pub(crate) fn ensure_overlay_fonts(ctx: &egui::Context, lang: strings::Lang, app_name: &str, host_name: &str) {
     let mut scripts = theme::ScriptSet::current(ctx);
     scripts.merge(theme::ScriptSet::from_text(app_name));
@@ -215,42 +297,146 @@ pub(crate) fn ensure_overlay_fonts(ctx: &egui::Context, lang: strings::Lang, app
 pub(crate) fn draw_overlay(gui: &mut Gui, window: *mut SDL_Window, renderer: *mut SDL_Renderer, s: &mut Streaming, overlay: &mut StreamOverlay, pads: &mut Gamepads, shortcuts: &mut shortcuts::Shortcuts) -> bool {
     // Glass holds nothing while a stream plays, and draws no live blur over its video.
     gui.set_over_video(true);
-    // A stream started from the command line never drew the launcher, which loads these too.
-    ensure_overlay_fonts(&gui.ctx, strings::current(), &s.facts.app_name, &s.facts.host_name);
-    gui.follow_overlay_zoom(window, s.menu_visible, overlay.ui_zoom, overlay.control_center_scale);
     let mut shortcuts_changed = false;
     // While the game is paused on the PC, its line shows where a toast does.
     let toast = s.toast.as_ref().map(|(t, _)| t.clone()).or_else(|| s.quick_suspend.banner().map(str::to_owned));
     let input_only = s.facts.role == nightjar_core::http::AppRole::InputOnly;
     let small_stream = s.small_stream_input_only();
     let mic_only = s.mic_only();
-    if !s.menu_visible {
+    if !s.menu_visible && overlay.menu_was_visible {
         s.settle_bitrate_slider(nightjar_desktop_ui::stream_overlay_widgets::take_pending_bitrate_slider(&gui.ctx));
     }
+    if s.menu_visible || !s.is_focused() {
+        let mut released = Vec::new();
+        overlay.pc_keyboard.release_modifiers(&mut released);
+        if !released.is_empty() {
+            let keys: Vec<(u16, bool, u8, u8)> = released
+                .iter()
+                .map(|ev| (ev.vk, ev.down, ev.modifiers, ev.flags))
+                .collect();
+            s.send_pc_keys(&keys);
+        }
+    }
     let curtain = s.curtain_view();
-    if !s.overlay_visible && toast.is_none() && !input_only && !s.menu_visible && curtain.is_none() && !mic_only {
+    let osc_visible = cfg!(target_os = "ios")
+        && s.onscreen_pad_shown(pads)
+        && !s.menu_visible
+        && curtain.is_none()
+        && !mic_only
+        && !overlay.osc_editor.active;
+    if s.mobile.osc_was_active && !osc_visible {
+        s.release_virtual_pad(pads);
+    }
+    s.mobile.osc_was_active = osc_visible;
+    let floating_orb_shown = !overlay.osc_editor.active
+        && ui::stream_hud::floating_button_visible_for(
+            cfg!(target_os = "ios"),
+            s.floating_button_enabled(),
+            s.is_captured_relative(),
+            s.is_focused(),
+            s.menu_visible,
+            curtain.is_some(),
+            mic_only,
+        );
+    if !floating_orb_shown {
+        overlay.floating_orb.dragging = false;
+        overlay.floating_orb.last_rect = None;
+        overlay.floating_orb_finger = None;
+    }
+    if !s.overlay_visible && toast.is_none() && !input_only && !s.menu_visible
+        && curtain.is_none()
+        && !mic_only
+        && !floating_orb_shown
+        && !osc_visible
+        && !overlay.osc_editor.active
+        && !overlay.pc_keyboard.visible
+    {
         if std::mem::take(&mut overlay.menu_was_visible) {
             gui.platform(window, &egui::PlatformOutput::default());
+        }
+        if std::mem::take(&mut overlay.open_soft_keyboard) {
+            s.open_screen_keyboard(window);
         }
         s.kms_overlay_hidden();
         return false;
     }
+    if s.menu_visible {
+        // The Control Center's rows name their keys only with a keyboard in hand, as the launcher's.
+        nightjar_desktop_ui::menu_style::set_keys_named(&gui.ctx, overlay.input.names_keys());
+        // The tiles' buttons as the controllers in hand label them, none without one.
+        nightjar_desktop_ui::stream_menu::set_pad_style(
+            &gui.ctx,
+            (pads.connected_count() > 0)
+                .then(|| glyphs::Style::of_brands(pads.pads.iter().map(gamepad::Pad::brand))),
+        );
+    }
+    // A stream started from the command line never drew the launcher, which loads these too.
+    overlay.ensure_fonts(&gui.ctx, strings::current(), &s.facts.app_name, &s.facts.host_name);
+    let zoom_key = (s.menu_visible, overlay.ui_zoom, overlay.control_center_scale);
+    if std::mem::take(&mut overlay.zoom_dirty) || overlay.zoom_key != Some(zoom_key) {
+        let zoom = gui.follow_overlay_zoom(
+            window,
+            s.menu_visible,
+            overlay.ui_zoom,
+            overlay.control_center_scale,
+        );
+        overlay.zoom_key = Some(zoom_key);
+        overlay.cached_zoom_factor = Some(zoom);
+        s.mobile.ui_zoom_factor = zoom.max(0.1);
+    } else if let Some(zoom) = overlay.cached_zoom_factor {
+        s.mobile.ui_zoom_factor = zoom.max(0.1);
+    }
+    let mobile_ctx = if cfg!(any(target_os = "ios", target_os = "tvos")) {
+        let zoom = overlay.cached_zoom_factor.unwrap_or_else(|| gui.ctx.zoom_factor());
+        startup::mobile_context_with_info(window, zoom, overlay.cached_ios_info)
+    } else {
+        ui::safe_area::MobileContext::default()
+    };
+    // iPhone Duo: folding changes the screen's insets a moment after its size, and takes the focus
+    // for a moment, which hides the orb and forgets its place. Neither shows in the digest: without
+    // a pass of its own the orb was painted again from before, and its taps went to the PC.
+    let duo_moved = mobile_ctx.duo.is_some()
+        && (overlay.mobile_context_set != Some(mobile_ctx)
+            || overlay.floating_orb.lost_its_place(floating_orb_shown));
+    if overlay.mobile_context_set != Some(mobile_ctx) {
+        ui::safe_area::set_mobile_context(&gui.ctx, mobile_ctx);
+        overlay.mobile_context_set = Some(mobile_ctx);
+    }
     let mode = s.overlay_mode;
-    let (anchor, offset) = overlay_anchor(s.overlay_corner);
+    // iPhone Duo's outer screen has its camera in a corner; other devices keep the overlay's place.
+    let clear_of = if ios_bridge::known_foldable() { mobile_ctx.safe } else { ui::safe_area::SafeAreaInsets::ZERO };
+    let (anchor, offset) = overlay_anchor(s.overlay_corner, clear_of);
     let visible = s.overlay_visible;
-    let title = format!("{} · {}", s.facts.app_name, s.facts.host_name);
+    let _ = overlay.formatted_title(&s.facts.app_name, &s.facts.host_name);
     // Screen readers get the menu and the Remote Input screen, not every frame of the overlay.
     gui.set_readable(s.menu_visible || input_only);
     // The menu and the screens that take input always run egui. The overlay repaints the shapes it
     // drew while what it shows is unchanged: its lines change once a second, not every present.
-    let live = s.menu_visible || mic_only || input_only || curtain.is_some();
+    let live = s.menu_visible
+        || mic_only
+        || input_only
+        || curtain.is_some()
+        || overlay.floating_orb.dragging
+        || overlay.osc_editor.active
+        || overlay.pc_keyboard.visible;
     let compact_device_line = (s.overlay_visible
         && mode == config::OverlayMode::Compact
         && s.compact_overlay_device_info()
         && !s.overlay.compact.text.is_empty())
     .then(|| compact_with_device_info(s));
-    let digest = overlay_digest(s, mode, live, &title, toast.as_deref(), gui.surface(window, renderer), compact_device_line.as_ref());
-    if !gui::overlay_must_run(gui.overlay_shown(), digest, live, gui.input_pending(), gui.animating()) {
+    let digest = overlay_digest(
+        s,
+        mode,
+        live,
+        overlay.cached_title_str(),
+        toast.as_deref(),
+        gui.surface(window, renderer),
+        compact_device_line.as_ref(),
+        floating_orb_shown,
+        (overlay.floating_orb.norm_x, overlay.floating_orb.norm_y),
+        osc_visible,
+    );
+    if !gui::overlay_must_run(gui.overlay_shown(), digest, live || duo_moved, gui.input_pending(), gui.animating()) {
         if std::mem::take(&mut overlay.menu_was_visible) {
             gui.platform(window, &egui::PlatformOutput::default());
         }
@@ -261,6 +447,7 @@ pub(crate) fn draw_overlay(gui: &mut Gui, window: *mut SDL_Window, renderer: *mu
         }
         return false;
     }
+    let title = overlay.cached_title_str().to_owned();
     let output = gui.run(window, renderer, |ui| {
         let ctx = ui.ctx().clone();
         // The curtain in the root layer, opaque over the picture; the menu and the toasts draw over it.
@@ -356,7 +543,7 @@ pub(crate) fn draw_overlay(gui: &mut Gui, window: *mut SDL_Window, renderer: *mu
         } else if s.menu_visible && overlay.session_page.is_none() {
             let renderer_name = sdl::renderer_name(renderer);
             shortcuts_changed |= control_center::show(&ctx, window, &renderer_name, s, overlay, pads, shortcuts, &title);
-        } else {
+        } else if overlay.menu_was_visible {
             s.settle_bitrate_slider(nightjar_desktop_ui::stream_overlay_widgets::take_pending_bitrate_slider(&ctx));
         }
         // The HUD: shapes on `SURFACE_HUD_*`, no blur and no shadow, under the Control Center.
@@ -371,19 +558,127 @@ pub(crate) fn draw_overlay(gui: &mut Gui, window: *mut SDL_Window, renderer: *mu
                 ui::stream_hud::Stats::Lines { title: &title, lines: s.overlay.lines(mode) }
             };
             let (panel, text) = (nightjar_policy::overlay::panel_alpha(s.overlay_opacity), nightjar_policy::overlay::text_alpha(s.overlay_opacity));
+            // iPhone Duo standing half open: off the picture too, in the middle under the menu button.
+            let pane = ui::safe_area::duo(&ctx).and_then(|duo| duo.lower_pane(ctx.content_rect()));
+            let (anchor, offset) = pane.map_or((anchor, offset), |pane| {
+                (egui::Align2::CENTER_TOP, egui::vec2(0.0, pane.top() + ui::stream_hud::LOWER_PANE_STATS))
+            });
             ui::stream_hud::stats_at(&ctx, anchor, offset, stats, panel, text);
         }
         if let Some(text) = &toast {
             ui::stream_hud::toast(&ctx, text);
         }
+        if osc_visible || overlay.osc_editor.active {
+            let screen = ctx.content_rect();
+            let safe = ui::safe_area::safe_area(&ctx);
+            // iPhone Duo standing half open: below the fold, off the picture, where touches look
+            // for them too (`MobileRuntime::controls_pane`).
+            let pane = ui::safe_area::duo(&ctx).and_then(|duo| duo.lower_pane(screen));
+            let usable = safe.inset_rect(screen);
+            let usable = pane.map_or(usable, |pane| usable.intersect(pane));
+            let bounds = nightjar_policy::onscreen_pad::PadBounds {
+                x: usable.left(),
+                y: usable.top(),
+                w: usable.width().max(1.0),
+                h: usable.height().max(1.0),
+            };
+            let portrait = screen.height() > screen.width() && pane.is_none();
+            let global_scale = (s.settings.osc_scale.clamp(60, 160) as f32) / 100.0;
+            let face_style = match s.settings.emulated_controller.as_str() {
+                "ps4" | "ps5" | "playstation" => ui::onscreen_pad::FaceGlyphStyle::PlayStation,
+                "nintendo" | "switch" => ui::onscreen_pad::FaceGlyphStyle::Nintendo,
+                _ => ui::onscreen_pad::FaceGlyphStyle::Xbox,
+            };
+            if overlay.osc_editor.active {
+                let layout = s.mobile.active_layout_mut(portrait);
+                match ui::onscreen_pad::draw_editor(
+                    &ctx,
+                    bounds,
+                    layout,
+                    global_scale,
+                    s.settings.osc_opacity,
+                    face_style,
+                    s.settings.swap_face_buttons,
+                    &mut overlay.osc_editor,
+                ) {
+                    ui::onscreen_pad::EditorAction::Changed => {
+                        overlay.osc_layout_dirty = true;
+                    }
+                    ui::onscreen_pad::EditorAction::Reset => {
+                        *layout = if portrait {
+                            nightjar_policy::onscreen_pad::PadLayout::default_portrait()
+                        } else {
+                            nightjar_policy::onscreen_pad::PadLayout::default_landscape()
+                        };
+                        overlay.osc_layout_dirty = true;
+                    }
+                    ui::onscreen_pad::EditorAction::Done => {
+                        overlay.osc_layout_dirty = true;
+                        s.needs_redraw = true;
+                    }
+                    ui::onscreen_pad::EditorAction::None => {}
+                }
+            } else {
+                let layout = s.mobile.active_layout(portrait);
+                if let Some(pane) = pane {
+                    ui::onscreen_pad::draw_deck(&ctx, pane);
+                }
+                ui::onscreen_pad::draw_overlay(
+                    &ctx,
+                    bounds,
+                    layout,
+                    &s.mobile.pad_runtime,
+                    s.settings.osc_opacity,
+                    global_scale,
+                    s.settings.osc_only_l3_r3,
+                    face_style,
+                    s.settings.swap_face_buttons,
+                );
+            }
+        }
+        if overlay.pc_keyboard.visible {
+            let events = ui::pc_keyboard::draw(&ctx, &mut overlay.pc_keyboard);
+            if !events.is_empty() {
+                let keys: Vec<(u16, bool, u8, u8)> = events
+                    .iter()
+                    .map(|ev| (ev.vk, ev.down, ev.modifiers, ev.flags))
+                    .collect();
+                s.send_pc_keys(&keys);
+            }
+        }
+        if floating_orb_shown
+            && ui::stream_hud::floating_orb(&ctx, &mut overlay.floating_orb)
+                == ui::stream_hud::FloatingButtonAction::OpenControlCenter
+        {
+            overlay.floating_orb.reset_interaction();
+            s.toggle_menu(window, pads);
+        }
     });
+    if (!floating_orb_shown && overlay.floating_orb.reset_interaction())
+        || std::mem::take(&mut overlay.floating_orb.clear_hover_after_snap)
+    {
+        gui.pointer_gone();
+        s.needs_redraw = true;
+    }
     if s.menu_visible || overlay.menu_was_visible {
         gui.platform(window, &output.platform_output);
     }
+    if std::mem::take(&mut overlay.open_soft_keyboard) {
+        s.open_screen_keyboard(window);
+    }
     overlay.menu_was_visible = s.menu_visible;
-    s.kms_clear_overlay_canvas();
-    gui.overlay_paint(renderer, output, digest);
-    s.kms_overlay_drawn(gui.overlay_bounds());
+    if s.kms_overlay_engaged() {
+        // egui ran (input, layout and the pointer stay live), but the software canvas repaints
+        // only when the shapes changed: an open, untouched menu keeps the plane's buffer.
+        let keeps = s.kms_overlay_keeps_frame();
+        if gui.overlay_paint_unchanged(renderer, output, digest, keeps, || s.kms_clear_overlay_canvas()) {
+            s.kms_overlay_drawn(gui.overlay_bounds());
+        }
+    } else {
+        s.kms_clear_overlay_canvas();
+        gui.overlay_paint(renderer, output, digest);
+        s.kms_overlay_drawn(gui.overlay_bounds());
+    }
     shortcuts_changed
 }
 
@@ -398,10 +693,42 @@ fn compact_with_device_info(s: &Streaming) -> stream::overlay::Compact {
 /// Digests what the overlay pass draws: the stream's overlay state, the title and toast, the
 /// language, the size and scale it draws at (`surface`) and whether a live screen is up. Equal
 /// digests draw the same shapes, so `gui::overlay_must_run` can repaint them.
-fn overlay_digest(s: &Streaming, mode: config::OverlayMode, live: bool, title: &str, toast: Option<&str>, surface: ((i32, i32), f32), compact_line: Option<&stream::overlay::Compact>) -> u64 {
+#[allow(clippy::too_many_arguments)]
+fn overlay_digest(
+    s: &Streaming,
+    mode: config::OverlayMode,
+    live: bool,
+    title: &str,
+    toast: Option<&str>,
+    surface: ((i32, i32), f32),
+    compact_line: Option<&stream::overlay::Compact>,
+    floating_orb_shown: bool,
+    floating_orb_pos: (f32, f32),
+    osc_visible: bool,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     live.hash(&mut hasher);
+    s.mobile.controls_pane.is_some().hash(&mut hasher);
+    osc_visible.hash(&mut hasher);
+    if osc_visible {
+        let st = s.mobile.pad_runtime.state;
+        st.buttons.hash(&mut hasher);
+        st.left_trigger.hash(&mut hasher);
+        st.right_trigger.hash(&mut hasher);
+        st.left_stick_x.hash(&mut hasher);
+        st.left_stick_y.hash(&mut hasher);
+        st.right_stick_x.hash(&mut hasher);
+        st.right_stick_y.hash(&mut hasher);
+        s.settings.osc_opacity.hash(&mut hasher);
+        s.settings.osc_scale.hash(&mut hasher);
+        s.settings.osc_only_l3_r3.hash(&mut hasher);
+    }
+    floating_orb_shown.hash(&mut hasher);
+    if floating_orb_shown {
+        floating_orb_pos.0.to_bits().hash(&mut hasher);
+        floating_orb_pos.1.to_bits().hash(&mut hasher);
+    }
     std::mem::discriminant(&mode).hash(&mut hasher);
     std::mem::discriminant(&s.overlay_corner).hash(&mut hasher);
     s.overlay_visible.hash(&mut hasher);
@@ -424,14 +751,17 @@ fn overlay_digest(s: &Streaming, mode: config::OverlayMode, live: bool, title: &
     hasher.finish()
 }
 
-/// Where the overlay sits: its corner, 16 points in from both edges.
-pub(crate) fn overlay_anchor(corner: config::OverlayCorner) -> (egui::Align2, egui::Vec2) {
+/// Where the overlay sits: its corner, 16 points in from both edges and clear of a notch or a
+/// corner camera (`safe`).
+pub(crate) fn overlay_anchor(corner: config::OverlayCorner, safe: ui::safe_area::SafeAreaInsets) -> (egui::Align2, egui::Vec2) {
     use config::OverlayCorner;
+    let (left, right) = (16.0 + safe.left, -16.0 - safe.right);
+    let (top, bottom) = (16.0 + safe.top, -16.0 - safe.bottom);
     match corner {
-        OverlayCorner::TopLeft => (egui::Align2::LEFT_TOP, egui::vec2(16.0, 16.0)),
-        OverlayCorner::TopRight => (egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 16.0)),
-        OverlayCorner::BottomLeft => (egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -16.0)),
-        OverlayCorner::BottomRight => (egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0)),
+        OverlayCorner::TopLeft => (egui::Align2::LEFT_TOP, egui::vec2(left, top)),
+        OverlayCorner::TopRight => (egui::Align2::RIGHT_TOP, egui::vec2(right, top)),
+        OverlayCorner::BottomLeft => (egui::Align2::LEFT_BOTTOM, egui::vec2(left, bottom)),
+        OverlayCorner::BottomRight => (egui::Align2::RIGHT_BOTTOM, egui::vec2(right, bottom)),
     }
 }
 
@@ -516,9 +846,38 @@ mod overlay_font_tests {
         // Entering a stream whose title introduces another script unions it without dropping prior scripts.
         let mut expected = initial;
         expected.merge(theme::ScriptSet::from_text("Ведьмак"));
+        let mut overlay = StreamOverlay::default();
         wait_for_scripts(&ctx, expected, || {
-            ensure_overlay_fonts(&ctx, strings::Lang::En, "Ведьмак", "PC");
+            overlay.ensure_fonts(&ctx, strings::Lang::En, "Ведьмак", "PC");
         });
         assert_eq!(theme::ScriptSet::current(&ctx), expected);
+
+        // Once settled, repeat steady frames hit `fonts_settled` without touching `ctx`, while a
+        // language switch invalidates `fonts_settled`.
+        assert_eq!(overlay.fonts_settled, Some((strings::Lang::En, expected)));
+        ctx.data_mut(|d| d.remove::<strings::Lang>(theme::fonts_key()));
+        overlay.ensure_fonts(&ctx, strings::Lang::En, "Ведьмак", "PC");
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<strings::Lang>(theme::fonts_key())),
+            None,
+            "settled cache hit must skip ctx font lookup/writes"
+        );
+        // Switching language invalidates the prior `(En, expected)` cache entry (entering the slow
+        // path, updating `ctx` once loaded or leaving `fonts_settled` at `None` while pending).
+        overlay.ensure_fonts(&ctx, strings::Lang::De, "Ведьмак", "PC");
+        assert_ne!(
+            overlay.fonts_settled,
+            Some((strings::Lang::En, expected)),
+            "switching language must invalidate previous settled-font cache"
+        );
+    }
+
+    #[test]
+    fn stream_overlay_caches_formatted_title() {
+        let mut overlay = StreamOverlay::default();
+        assert_eq!(overlay.formatted_title("Doom", "DeskPC"), "Doom · DeskPC");
+        assert_eq!(overlay.formatted_title("Doom", "DeskPC"), "Doom · DeskPC");
+        assert_eq!(overlay.formatted_title("Hades", "DeskPC"), "Hades · DeskPC");
+        assert_eq!(overlay.formatted_title("Hades", "CouchPC"), "Hades · CouchPC");
     }
 }

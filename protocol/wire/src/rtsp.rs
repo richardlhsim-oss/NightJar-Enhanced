@@ -260,6 +260,9 @@ pub fn describe_with_options(
         s.push_str(rubylight_protocol::roaming::SDP_ATTRIBUTE);
         s.push_str("\r\n");
     }
+    // Direct-UDP input fast path, wire format v1; stock clients ignore it.
+    s.push_str(rubylight_protocol::direct_input::SDP_ATTRIBUTE);
+    s.push_str("\r\n");
     if hevc {
         s.push_str("sprop-parameter-sets=AAAAAU\r\n");
     }
@@ -269,6 +272,12 @@ pub fn describe_with_options(
     if pyrowave {
         s.push_str("a=rtpmap:99 PYROWAVE/90000\r\na=x-ss-pyrowave.bitstream:186f0393\r\n");
     }
-    s.push_str("a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014523\r\na=fmtp:97 surround-params=85301456723\r\na=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001456723\r\n");
+    // Normal-quality 5.1/7.1 surround-params (first set) use legacy GFE wire order
+    // (FL FR C RL RR [SL SR] LFE) because stock moonlight-common-c and Nightjar rotate
+    // them into Moonlight order (FL FR C LFE RL RR [SL SR]):
+    //   642014235   -> 014523   (5.1: coupled FL/FR, BL/BR; mono C, LFE)
+    //   85301623457 -> 01672345 (7.1: coupled FL/FR, BL/BR, SL/SR; mono C, LFE)
+    // High-quality surround-params (second set) are already in Moonlight order.
+    s.push_str("a=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=642014235\r\na=fmtp:97 surround-params=85301623457\r\na=fmtp:97 surround-params=21101\r\na=fmtp:97 surround-params=660014523\r\na=fmtp:97 surround-params=88001672345\r\n");
     s
 }

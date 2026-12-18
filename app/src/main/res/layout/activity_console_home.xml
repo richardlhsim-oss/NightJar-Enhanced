@@ -12,6 +12,8 @@
             android:layout_width="match_parent" android:layout_height="match_parent"
             android:clipToPadding="false" android:clipChildren="false" android:scrollbars="none"
             android:focusable="false" android:descendantFocusability="afterDescendants" />
+        <View android:id="@+id/home_search_sky" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:background="@drawable/bg_search_sky" android:visibility="gone" android:importantForAccessibility="no" />
         <com.limelight.console.SearchResultsView android:id="@+id/home_search_results"
             android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone"
             android:clipToPadding="false" android:clipChildren="false" android:scrollbars="none"
@@ -19,6 +21,7 @@
             android:focusable="false" android:descendantFocusability="afterDescendants" />
         <TextView android:id="@+id/home_search_none" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_gravity="center" android:gravity="center" android:padding="@dimen/space_xl" android:visibility="gone"
+            android:accessibilityLiveRegion="polite"
             android:text="@string/library_no_matches" android:textAppearance="@style/TextAppearance.Nightjar.Body"
             android:textColor="?attr/colorOnSurfaceVariant" />
         <View android:id="@+id/home_foot_fade" android:layout_width="match_parent" android:layout_height="@dimen/home_foot_fade"
@@ -32,9 +35,13 @@
             <TextView android:id="@+id/console_empty_body" android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="@dimen/space_m" android:gravity="center" android:text="@string/console_empty_body"
                 android:textAppearance="@style/TextAppearance.Nightjar.Body" android:textColor="?attr/colorOnSurfaceVariant" />
+            <com.limelight.ui.GlassButton android:id="@+id/console_empty_wake" style="@style/Widget.Nightjar.Glass.Play"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_xl" android:visibility="gone"
+                android:text="@string/console_empty_wake_pc" app:icon="@drawable/ic_glass_pcs" />
             <com.limelight.ui.GlassButton android:id="@+id/console_empty_hosts" style="@style/Widget.Nightjar.Glass.Play"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="@dimen/space_xl"
+                android:layout_marginTop="@dimen/space_s"
                 android:text="@string/console_empty_open_hosts" app:icon="@drawable/ic_glass_pcs" />
             <com.limelight.ui.GlassButton android:id="@+id/console_empty_add" style="@style/Widget.Nightjar.Glass.Link"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
@@ -76,8 +83,30 @@
                 android:src="@drawable/ic_glass_search" android:importantForAccessibility="no" />
         </com.limelight.ui.GlassSurface>
     </LinearLayout>
-    <!-- Search on the page: takes the top row's place while it is open. -->
+    <!-- Search on the page: midnight-indigo stage with floating close + bold Search heading above the magnified liquid-glass pill. -->
+    <LinearLayout android:id="@+id/home_search_header" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical" android:visibility="gone"
+        android:clipChildren="false" android:clipToPadding="false">
+        <com.limelight.ui.GlassSurface android:id="@+id/home_search_close"
+            android:layout_width="@dimen/touch_target" android:layout_height="@dimen/touch_target"
+            android:focusable="true" android:clickable="true" android:defaultFocusHighlightEnabled="false"
+            android:contentDescription="@string/sheet_back">
+            <ImageView android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center"
+                android:src="@drawable/ic_close" app:tint="?attr/colorOnSurface" android:importantForAccessibility="no" />
+        </com.limelight.ui.GlassSurface>
+        <TextView android:id="@+id/home_search_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginStart="14dp" android:text="@string/search_title"
+            android:textAppearance="@style/TextAppearance.Nightjar.Glass.LargeTitle" android:textColor="?attr/colorOnSurface"
+            android:accessibilityHeading="true" />
+    </LinearLayout>
     <include layout="@layout/view_home_search_bar" />
+    <HorizontalScrollView android:id="@+id/home_search_filters_scroll" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:visibility="gone" android:scrollbars="none"
+        android:overScrollMode="never" android:clipToPadding="false" android:paddingStart="@dimen/glass_edge"
+        android:paddingEnd="@dimen/glass_edge">
+        <LinearLayout android:id="@+id/home_search_quick_filters" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" />
+    </HorizontalScrollView>
     <!-- The keys of what has focus, for the device in the hand; gone for touch and a mouse. -->
     <TextView android:id="@+id/home_hints" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:gravity="center" android:paddingStart="8dp" android:paddingEnd="12dp" android:paddingTop="4dp" android:paddingBottom="4dp"

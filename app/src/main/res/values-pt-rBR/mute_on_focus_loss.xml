@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">Silenciar em segundo plano</string>
+    <string name="summary_checkbox_mute_on_focus_loss">Silencia a transmissão enquanto outro app ou janela está em primeiro plano; o som volta quando você retorna. Ative se você deixa uma transmissão rodando enquanto faz outra coisa.</string>
+</resources>

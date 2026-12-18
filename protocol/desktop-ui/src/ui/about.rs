@@ -65,12 +65,30 @@ impl Launcher {
             ui.label(RichText::new(trf("Version {} · Based on Moonlight (GPL-3.0)", &[&crate::VERSION])).font(regular(text::BODY)).color(ON_SURFACE_VARIANT));
             ui.label(RichText::new(COPYRIGHT).font(regular(text::CAPTION)).color(ON_SURFACE_VARIANT));
             ui.add_space(space::M);
-            let source = quiet_button(ui, "Source and licenses");
-            if focus {
-                source.request_focus();
-            }
-            if source.clicked() {
-                commands.push(Command::OpenSource);
+            ui.horizontal_wrapped(|ui| {
+                let source = quiet_button(ui, "Source and licenses");
+                if focus {
+                    source.request_focus();
+                }
+                if source.clicked() {
+                    commands.push(Command::OpenSource);
+                }
+                if (crate::platform_hooks::hooks().self_update_checks)() {
+                    let checking = matches!(self.update_status, UpdateCheckStatus::Checking);
+                    let label = if checking { en("Checking…") } else { en("Check for updates now") };
+                    let check = ui.add_enabled_ui(!checking, |ui| quiet_button(ui, label)).inner;
+                    if check.clicked() {
+                        commands.push(Command::CheckUpdatesNow);
+                    }
+                }
+            });
+            if let Some((status_text, warn)) = update_status_line(&self.update_status) {
+                ui.add_space(space::XS);
+                ui.label(
+                    RichText::new(status_text)
+                        .font(regular(text::CAPTION))
+                        .color(if warn { *WARN } else { *ON_SURFACE_VARIANT }),
+                );
             }
             section(ui, "Credits");
             for credit in &CREDITS {
@@ -84,6 +102,24 @@ impl Launcher {
             ui.add_space(space::M);
             ui.label(RichText::new(tr("Artwork from SteamGridDB. Game facts from IGDB.com.")).font(regular(text::CAPTION)).color(ON_SURFACE_VARIANT));
         });
+    }
+}
+
+/// Formats the live update check status line shown in Settings -> App and About.
+pub(super) fn update_status_line(status: &UpdateCheckStatus) -> Option<(String, bool)> {
+    match status {
+        UpdateCheckStatus::Idle => None,
+        UpdateCheckStatus::Checking => Some((tr("Checking for updates…").to_owned(), false)),
+        UpdateCheckStatus::UpToDate => Some((tr("You have the latest version").to_owned(), false)),
+        UpdateCheckStatus::Available(version) => {
+            Some((trf("Nightjar {} is available.", &[version]), false))
+        }
+        UpdateCheckStatus::Failed(reason) if reason.is_empty() => {
+            Some((tr("Couldn’t check for updates").to_owned(), true))
+        }
+        UpdateCheckStatus::Failed(reason) => {
+            Some((format!("{}: {reason}", tr("Couldn’t check for updates")), true))
+        }
     }
 }
 

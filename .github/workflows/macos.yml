@@ -1,22 +1,22 @@
 name: macOS desktop
 
+# Main is mirrored from RamazanKara/Rubylight only after nightjar-macos.yml passes there,
+# so this workflow runs on pull requests and manual dispatches rather than duplicating main pushes.
 on:
   pull_request:
     paths:
       - 'protocol/**'
-      - 'app/build.gradle'
-      - 'app/src/main/assets/**'
-      - 'app/src/main/res/**'
-      - '.github/workflows/macos.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'protocol/**'
+      - 'scripts/**'
+      - 'packaging/homebrew/**'
       - 'app/build.gradle'
       - 'app/src/main/assets/**'
       - 'app/src/main/res/**'
       - '.github/workflows/macos.yml'
   workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,14 +25,15 @@ jobs:
   desktop:
     name: Desktop on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-15-intel]
+        runner: [macos-26, macos-15-intel]
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
-      RUSTUP_TOOLCHAIN: stable
+      # Pinned to the host's compiler (rust-toolchain.toml in the Rubylight repo).
+      RUSTUP_TOOLCHAIN: '1.98.1'
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -45,8 +46,8 @@ jobs:
           persist-credentials: false
       - name: Install build tools
         run: |
-          brew install cmake meson ninja pkg-config nasm
-          rustup toolchain install stable --profile minimal --component clippy --no-self-update
+          bash ../scripts/install-apple-build-tools.sh nasm
+          rustup toolchain install 1.98.1 --profile minimal --component clippy --no-self-update
       - uses: taiki-e/install-action@2b545d4fd42fdd72ed2a44eab8fedd1850e8f731 # nextest
       # Compiled dependencies, after the toolchain (the key names its rustc). Before the media
       # cache below: post steps run in reverse, so the media prefix is saved before rust-cache's
@@ -73,12 +74,50 @@ jobs:
           cargo clippy --workspace --all-targets --features nightjar-desktop/demo-library --locked -- -D warnings
           # The mouse-pace loopback test measures wall-clock gaps for an idle machine; the shared
           # macOS runners' scheduling misses its 3 ms (p90 5.9 ms, 2026-11-10); run it on a Mac by hand.
-          cargo nextest run --locked --no-fail-fast -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-core -p nightjar-policy -p rubylight-protocol -E 'not test(unbatched_mouse_motion_reaches_the_host_at_the_mouse_pace)'
-          cargo test --doc --locked -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-core -p nightjar-policy -p rubylight-protocol
-      - name: Cross-package and inspect the Intel archive on Apple Silicon
+          cargo nextest run --locked --no-fail-fast -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-desktop-usb -p nightjar-core -p nightjar-policy -p rubylight-protocol -E 'not test(unbatched_mouse_motion_reaches_the_host_at_the_mouse_pace)'
+          cargo test --doc --locked -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-desktop-usb -p nightjar-core -p nightjar-policy -p rubylight-protocol
+      # The ignored screenshot tests render every screen; writing PNGs to the
+      # runner temp (NIGHTJAR_SHOTS) keeps the repo clean. They catch render
+      # panics/crashes only — no pixel baseline exists to diff against yet.
+      # Run on Apple Silicon only; Intel keeps native build, relocated bundle,
+      # clippy, and unit tests.
+      - name: Run desktop screenshot tests
+        if: runner.arch == 'ARM64'
+        env:
+          NIGHTJAR_SHOTS: ${{ runner.temp }}/nightjar-shots
+        run: |
+          native_prefix=$(desktop-media/macos-deps.sh "$PWD/target/macos-native")
+          export NIGHTJAR_FFMPEG_DIR="$native_prefix" PKG_CONFIG_PATH="$native_prefix/lib/pkgconfig"
+          mkdir -p "$NIGHTJAR_SHOTS"
+          # Keep the exact same -p package set as the nextest step above so Cargo reuses its feature-unified test binaries without recompiling.
+          cargo nextest run --locked --no-fail-fast -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-desktop-usb -p nightjar-core -p nightjar-policy -p rubylight-protocol --run-ignored ignored-only -E '(package(nightjar-desktop) | package(nightjar-desktop-ui)) & test(screenshot)'
+      - name: Build and verify the Apple Silicon DMG
+        if: runner.arch == 'ARM64'
+        run: |
+          python3 desktop/package-macos.py --arch arm64 --dmg "$RUNNER_TEMP/Nightjar-macos-arm64.dmg"
+          python3 desktop/tests/verify_macos_bundle.py --arch arm64 "$RUNNER_TEMP/Nightjar-macos-arm64.dmg"
+      - name: Upload the Apple Silicon DMG
+        if: runner.arch == 'ARM64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Nightjar-macos-arm64.dmg
+          path: ${{ runner.temp }}/Nightjar-macos-arm64.dmg
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+      - name: Cross-package Intel and build/verify the Universal .dmg on Apple Silicon
         if: runner.arch == 'ARM64'
         run: |
           rustup target add x86_64-apple-darwin
           python3 desktop/package-macos.py --debug --arch x86_64 --zip
           ditto -x -k target/x86_64-apple-darwin/debug/Nightjar-*-macos-x86_64.zip "$RUNNER_TEMP/intel-archive"
           python3 desktop/tests/verify_macos_bundle.py --arch x86_64 --inspect-only "$RUNNER_TEMP/intel-archive/Nightjar.app"
+          rm -rf "$RUNNER_TEMP/universal"
+          python3 desktop/package-macos-universal.py \
+            --arm64 target/debug/Nightjar.app \
+            --x86_64 "$RUNNER_TEMP/intel-archive/Nightjar.app" \
+            --out-dir "$RUNNER_TEMP/universal"
+          dmg=$(ls "$RUNNER_TEMP"/universal/Nightjar-*-macos-universal.dmg)
+          python3 desktop/tests/verify_macos_bundle.py --arch universal "$dmg"
+          python3 -m unittest discover -s desktop/tests -p "test_package_macos_universal.py"
+          python3 -m unittest discover -s ../scripts -p "test_gen_homebrew_cask.py"

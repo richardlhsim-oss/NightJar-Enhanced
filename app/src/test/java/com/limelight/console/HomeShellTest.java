@@ -376,7 +376,7 @@ public class HomeShellTest extends HomeShellCase {
             showHosts(screen, nativeHost("tower", "Tower", true));
             // The PCs page's list, with Home's own games filter after Open library.
             List<String> expected = expected(screen, R.string.library_open, R.string.console_filter_only_pc,
-                    R.string.folders_title, R.string.files_menu,
+                    R.string.folders_title, R.string.files_menu, R.string.host_administration_menu,
                     R.string.pc_menu_settings, R.string.host_menu_rename, R.string.pcview_menu_unpair_pc,
                     R.string.pcview_menu_delete_pc);
 

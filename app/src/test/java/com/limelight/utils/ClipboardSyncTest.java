@@ -35,14 +35,27 @@ public class ClipboardSyncTest {
         int localResult = MoonBridge.CLIPBOARD_COPY_SENT;
         final List<String> started = new ArrayList<>();
         final List<String> sent = new ArrayList<>();
+        final List<Long> recordedHashes = new ArrayList<>();
+        boolean imagesRequested;
 
         @Override public int start(String current) {
+            started.add(current);
+            return startResult;
+        }
+        @Override public int start(String current, boolean images) {
+            imagesRequested = images;
             started.add(current);
             return startResult;
         }
         @Override public int local(String text) {
             sent.add(text);
             return localResult;
+        }
+        @Override public void recordHash(long hash) {
+            recordedHashes.add(hash);
+        }
+        @Override public boolean isRecentHash(long hash) {
+            return recordedHashes.contains(hash);
         }
     }
 
@@ -53,16 +66,28 @@ public class ClipboardSyncTest {
         boolean failWrite;
         Runnable listener;
         final List<String> written = new ArrayList<>();
+        final List<java.io.File> writtenImages = new ArrayList<>();
+        android.content.ClipData clip;
 
         @Override public String read() {
             if (refuse) throw new SecurityException("not focused");
             return text;
+        }
+        @Override public android.content.ClipData readClip() {
+            return clip;
         }
         @Override public boolean write(String value) {
             if (failWrite) return false;
             written.add(value);
             text = value;
             return true;
+        }
+        @Override public android.net.Uri writeImage(java.io.File pngFile) {
+            if (failWrite) return null;
+            writtenImages.add(pngFile);
+            android.net.Uri uri = android.net.Uri.parse("content://test/clipboard/" + pngFile.getName());
+            clip = android.content.ClipData.newRawUri("img", uri);
+            return uri;
         }
         @Override public void listen(Runnable changed) { listener = changed; }
         @Override public void stopListening() { listener = null; }
@@ -199,5 +224,117 @@ public class ClipboardSyncTest {
         sync.focusChanged(true);
         assertTrue(clipboard.written.isEmpty());
         assertTrue(bridge.sent.isEmpty());
+    }
+
+    @Test
+    public void sendTextPushesImmediatelyEvenWhileDialogHoldsWindowFocus() {
+        sync.connectionStarted(true);
+        sync.focusChanged(false);
+        assertTrue("Diagnostics copy pushes immediately without waiting for focus", sync.sendText("Client\n  Nightjar"));
+        assertEquals(Collections.singletonList("Client\n  Nightjar"), bridge.sent);
+        assertFalse(sync.sendText(""));
+        assertFalse(sync.sendText(null));
+        sync.stop();
+        assertFalse(sync.sendText("after stop"));
+    }
+
+    @Test
+    public void liveImageSyncStagesInboundPngAndBlobRefWithEchoSuppression() {
+        final byte[] pngBytes = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4};
+        ClipboardSync.ImageTransport transport = new ClipboardSync.ImageTransport() {
+            @Override
+            public com.limelight.nvstream.http.NvHTTP.ClipboardBlobRef uploadBlob(String mime, java.io.File file) {
+                return new com.limelight.nvstream.http.NvHTTP.ClipboardBlobRef(
+                        "0123456789abcdef0123456789abcdef", mime, file.length());
+            }
+
+            @Override
+            public String downloadBlob(String id, java.io.File dest) throws Exception {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(dest)) {
+                    out.write(pngBytes);
+                }
+                return ClipboardSync.MIME_PNG;
+            }
+        };
+        ClipboardSync imgSync = new ClipboardSync(
+                context, bridge, clipboard, messages::add, true, transport, Runnable::run, Runnable::run);
+        imgSync.connectionStarted(true);
+        assertTrue(bridge.imagesRequested);
+
+        // 1. Inline KIND_PNG writes file to clipboard and records hash for echo suppression.
+        imgSync.receivedImage(pngBytes, null);
+        assertEquals(1, clipboard.writtenImages.size());
+        assertEquals(1, bridge.recordedHashes.size());
+        assertTrue(bridge.isRecentHash(ClipboardSync.fnv1aBytes(pngBytes)));
+
+        // Firing the clipboard change listener for the self-written URI must not echo back.
+        clipboard.text = "";
+        clipboard.listener.run();
+        assertTrue(bridge.sent.isEmpty());
+
+        // 2. Out-of-band KIND_REF downloads via paired HTTPS and stages onto clipboard.
+        imgSync.receivedBlobRef("abcdef0123456789abcdef0123456789", ClipboardSync.MIME_PNG, pngBytes.length, null);
+        assertEquals(2, clipboard.writtenImages.size());
+        assertTrue(messages.isEmpty());
+
+        imgSync.stop();
+    }
+
+    @Test
+    public void backToBackIncomingImagesKeepLatestLiveFileWhenCleanupRunsOutOfOrder() {
+        byte[] png1 = new byte[] {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1};
+        byte[] png2 = new byte[] {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2};
+        FakeBridge bridge = new FakeBridge();
+        FakeClipboard clipboard = new FakeClipboard();
+        List<Runnable> workerQueue = new ArrayList<>();
+        List<Runnable> uiQueue = new ArrayList<>();
+        ClipboardSync sync = new ClipboardSync(
+                context, bridge, clipboard, s -> {}, true, null, workerQueue::add, uiQueue::add);
+        sync.connectionStarted(true);
+
+        // Two images arrive back-to-back and stage onto disk on worker.
+        sync.receivedImage(png1, null);
+        sync.receivedImage(png2, null);
+        assertEquals(2, workerQueue.size());
+        workerQueue.remove(0).run();
+        workerQueue.remove(0).run();
+        assertEquals(2, uiQueue.size());
+
+        // UI places image 1 (enqueues cleanup #1), then immediately places image 2 BEFORE cleanup #1 runs!
+        uiQueue.remove(0).run();
+        uiQueue.remove(0).run();
+        assertEquals(2, clipboard.writtenImages.size());
+        java.io.File file1 = clipboard.writtenImages.get(0);
+        java.io.File file2 = clipboard.writtenImages.get(1);
+        assertTrue(file1.exists());
+        assertTrue(file2.exists());
+
+        // Now cleanup #1 and #2 execute: file2 MUST survive and file1 must be cleaned up.
+        assertEquals(2, workerQueue.size());
+        workerQueue.remove(0).run();
+        assertTrue("Stale cleanup #1 must never delete newer live clipboard image file2", file2.exists());
+        assertFalse("Old superseded file1 is cleaned up", file1.exists());
+        workerQueue.remove(0).run();
+        assertTrue(file2.exists());
+
+        // Reverse race: cleanup #1 runs while file2 is staged but NOT yet placed on UI thread.
+        workerQueue.clear();
+        uiQueue.clear();
+        sync.receivedImage(png1, null);
+        workerQueue.remove(0).run(); // stage file3
+        uiQueue.remove(0).run(); // place file3 (enqueues cleanup #3)
+        sync.receivedImage(png2, null);
+        workerQueue.remove(0).run(); // stage file4 (uiQueue has placeIncomingImage(file4))
+        java.io.File file3 = clipboard.writtenImages.get(2);
+        workerQueue.remove(0).run(); // cleanup #3 runs BEFORE placeIncomingImage(file4)!
+        assertTrue("file3 stays alive until file4 replaces it", file3.exists());
+        uiQueue.remove(0).run(); // place file4
+        java.io.File file4 = clipboard.writtenImages.get(3);
+        assertTrue("Staged file4 must survive earlier cleanup task", file4.exists());
+        workerQueue.remove(0).run(); // cleanup #4 runs
+        assertFalse(file3.exists());
+        assertTrue(file4.exists());
+
+        sync.stop();
     }
 }

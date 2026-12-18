@@ -21,6 +21,7 @@ pub(crate) fn caps() -> HostCapabilities {
         encryption_enabled: encryption::CONTROL_V2,
         control_messages: vec![0x5532, 0x5537],
         client_roaming: false,
+        direct_input: false,
         cursor_shape_large: false,
         cursor_state: false,
     }

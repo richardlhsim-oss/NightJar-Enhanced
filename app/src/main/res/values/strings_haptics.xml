@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Audio-to-haptics settings and Control Center sheet -->
+    <string name="title_checkbox_audio_haptics">Audio-to-haptics</string>
+    <string name="summary_checkbox_audio_haptics">Turn decoded stream audio into real-time vibration on this device or connected controllers. Runs here and is separate from the host’s own audio-to-haptics; real game rumble always takes priority.</string>
+    <string name="title_list_audio_haptics_scene">Audio-to-haptics scene</string>
+    <string name="summary_list_audio_haptics_scene">Game focuses on sustained bass and impacts, Music highlights rhythmic beats, and Auto-detect adapts smoothly between both.</string>
+    <string name="audio_haptics_scene_auto">Auto-detect</string>
+    <string name="audio_haptics_scene_game">Game</string>
+    <string name="audio_haptics_scene_music">Music</string>
+    <string-array name="audio_haptics_scene_names">
+        <item>@string/audio_haptics_scene_auto</item>
+        <item>@string/audio_haptics_scene_game</item>
+        <item>@string/audio_haptics_scene_music</item>
+    </string-array>
+    <string-array name="audio_haptics_scene_values" translatable="false">
+        <item>auto</item>
+        <item>game</item>
+        <item>music</item>
+    </string-array>
+    <string name="title_list_audio_haptics_target">Audio-to-haptics output</string>
+    <string name="summary_list_audio_haptics_target">Choose whether audio-to-haptics vibrates this device, connected controllers, or both at once. On a controller it yields to game rumble and to host waveform haptics.</string>
+    <string name="audio_haptics_target_device">Device motor</string>
+    <string name="audio_haptics_target_controller">Controller</string>
+    <string name="audio_haptics_target_both">Both</string>
+    <string-array name="audio_haptics_target_names">
+        <item>@string/audio_haptics_target_device</item>
+        <item>@string/audio_haptics_target_controller</item>
+        <item>@string/audio_haptics_target_both</item>
+    </string-array>
+    <string-array name="audio_haptics_target_values" translatable="false">
+        <item>device</item>
+        <item>controller</item>
+        <item>both</item>
+    </string-array>
+    <string name="title_seekbar_audio_haptics_intensity">Audio-to-haptics intensity</string>
+    <string name="summary_seekbar_audio_haptics_intensity" formatted="false">Scales vibration strength from 10% to 200%.</string>
+    <string name="title_seekbar_audio_haptics_noise_gate">Audio-to-haptics noise gate</string>
+    <string name="summary_seekbar_audio_haptics_noise_gate">Ignores quiet background audio below this threshold so dialogue and ambience stay calm.</string>
+    <string name="stream_audio_haptics_menu">Audio-to-haptics</string>
+    <string name="audio_haptics_sheet_toggle">Enable audio-to-haptics</string>
+    <string name="audio_haptics_sheet_scene">Scene mode</string>
+    <string name="audio_haptics_sheet_detected">Auto-detect currently tuned for %1$s</string>
+    <string name="audio_haptics_sheet_target">Output target</string>
+    <string name="audio_haptics_sheet_tuning">Strength and threshold</string>
+    <string name="audio_haptics_sheet_intensity">Intensity</string>
+    <string name="audio_haptics_sheet_noise_gate">Noise gate</string>
+    <string name="audio_haptics_sheet_priority_note">Authored game rumble and hardware waveform haptics always take priority over audio-to-haptics.</string>
+
+    <!-- USB waveform haptics & PCM-to-rumble fallback -->
+    <string name="title_waveform_rumble_fallback">Waveform-to-rumble fallback</string>
+    <string name="summary_waveform_rumble_fallback">Convert incoming DualSense waveform haptics into smooth standard rumble on controllers without hardware waveform support. Also plays the host’s audio-to-haptics and outranks this device’s audio-to-haptics on the controller.</string>
+    <string name="stream_waveform_haptics_menu">Waveform haptics</string>
+    <string name="waveform_haptics_sheet_routes">USB waveform controllers</string>
+    <string name="waveform_haptics_sheet_none">No USB DualSense or Razer Kishi Sensa HD controller detected. Connect over USB to use hardware waveform haptics.</string>
+    <string name="waveform_haptics_status_ready">Ready</string>
+    <string name="waveform_haptics_status_active">Playing waveform</string>
+    <string name="waveform_haptics_status_initializing">Initializing</string>
+    <string name="waveform_haptics_status_permission">USB permission needed</string>
+    <string name="waveform_haptics_status_association">Waiting for controller slot</string>
+    <string name="waveform_haptics_status_busy">Held by USB forwarding</string>
+    <string name="waveform_haptics_status_unsupported">Unsupported USB layout or Android version</string>
+    <string name="waveform_haptics_status_failed">Could not open USB haptics interface</string>
+    <string name="waveform_haptics_player_slot">Player %1$d</string>
+    <string name="waveform_haptics_grant_permission">Grant USB access</string>
+    <string name="waveform_haptics_test_pulse">Test pulse (L → R)</string>
+    <string name="waveform_haptics_stop_test">Stop test pulse</string>
+    <string name="waveform_haptics_fallback_section">Standard rumble fallback</string>
+    <string name="waveform_haptics_fallback_note">Converts authored DualSense waveform packets into smooth dual-motor rumble on controllers without hardware waveform sinks. It also plays the host’s audio-to-haptics and outranks this device’s audio-to-haptics on the controller. Reconnect if waveform haptics were not negotiated at stream start.</string>
+</resources>

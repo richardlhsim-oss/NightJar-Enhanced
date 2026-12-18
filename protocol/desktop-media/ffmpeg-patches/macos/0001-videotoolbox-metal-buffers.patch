@@ -1,20 +1,20 @@
-VideoToolbox decoding on macOS asks for Metal-compatible pixel buffers instead of
+VideoToolbox decoding on macOS and iOS asks for Metal-compatible pixel buffers instead of
 OpenGL-texture-compatible ones. Suggested by @bit24 (Nightjar issue 141,
 https://github.com/RamazanKara/nightjar/issues/141), who supplied this one-key change; Moonlight
 carries a similar change in moonlight-deps (patches/ffmpeg_metal_vt.patch). See also FFmpeg ticket
 10789 (https://trac.ffmpeg.org/ticket/10789).
 
-FFmpeg 9.0.2 sets kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey in the destination pixel
-buffer attributes of every macOS VideoToolbox session, asking for pictures an OpenGL texture can
-wrap, a kind of buffer Nightjar never uses. Nightjar's Mac app has no OpenGL path: it presents
-through SDL's Metal renderer or reads the planes back into memory. Asking for
-kCVPixelBufferMetalCompatibilityKey instead (macOS 10.11 and later) gives IOSurface-backed buffers
-that Metal can use directly. iOS keeps its OpenGL ES key; nothing else changes.
+FFmpeg 9.0.2 sets kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey on macOS and
+kCVPixelBufferOpenGLESCompatibilityKey on iOS in the destination pixel buffer attributes of every
+VideoToolbox session, asking for OpenGL/GLES-wrappable buffers Nightjar never uses. Nightjar's
+Apple apps present exclusively through Metal (SDL's Metal or Metal GPU renderer). Asking for
+kCVPixelBufferMetalCompatibilityKey instead gives IOSurface-backed buffers Metal can use directly
+on both macOS and iOS.
 
 This modifies libavcodec/videotoolbox.c, part of FFmpeg, licensed under the GNU Lesser General
 Public License 2.1 or later (see the file's own notice and FFmpeg's COPYING.LGPLv2.1, which
-macos-deps.sh ships with the libraries); the change is under the same terms. Applies to FFmpeg
-9.0.2 as written.
+macos-deps.sh and ios-deps.sh ship with the libraries); the change is under the same terms. Applies
+to FFmpeg 9.0.2 as written.
 
 diff --git a/libavcodec/videotoolbox.c b/libavcodec/videotoolbox.c
 index 8df8a32..d4d28b5 100644
@@ -22,7 +22,8 @@ index 8df8a32..d4d28b5 100644
 +++ b/libavcodec/videotoolbox.c
 @@ -822,7 +822,7 @@ static CFDictionaryRef videotoolbox_buffer_attributes_create(int width,
  #if TARGET_OS_IPHONE
-     CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);
+-    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);
++    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);
  #else
 -    CFDictionarySetValue(buffer_attributes, kCVPixelBufferIOSurfaceOpenGLTextureCompatibilityKey, kCFBooleanTrue);
 +    CFDictionarySetValue(buffer_attributes, kCVPixelBufferMetalCompatibilityKey, kCFBooleanTrue);

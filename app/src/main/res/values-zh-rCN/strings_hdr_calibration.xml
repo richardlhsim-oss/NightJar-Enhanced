@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hdr_calibration_title">HDR 显示器校准</string>
+    <string name="hdr_calibration_summary">测量此显示器的黑电平、峰值亮度和全屏持续亮度以适配 Rubylight HDR</string>
+    <string name="hdr_calibration_not_calibrated">未校准</string>
+    <string name="hdr_calibration_step_badge">第 %1$d 步（共 3 步）</string>
+    <string name="hdr_calibration_step_min_title">最低亮度（黑电平）</string>
+    <string name="hdr_calibration_step_min_hint">调低至内部方块刚好融入黑色区域中。</string>
+    <string name="hdr_calibration_step_peak_title">峰值亮度（10% 窗口）</string>
+    <string name="hdr_calibration_step_peak_hint">调高至内部方块刚好融入高亮区域中。</string>
+    <string name="hdr_calibration_step_fall_title">全屏持续亮度</string>
+    <string name="hdr_calibration_step_fall_hint">调高至内部方块刚好融入全屏白色背景中。</string>
+    <string name="hdr_calibration_sdr_preview">SDR 预览模式 — 请在此显示器上开启 HDR 以进行准确校准。</string>
+    <string name="hdr_calibration_nits_fine">%1$.3f 尼特</string>
+    <string name="hdr_calibration_nits_int">%1$d 尼特</string>
+    <string name="hdr_calibration_pq_code">PQ %1$d / 1023</string>
+    <string name="hdr_calibration_previous">上一步</string>
+    <string name="hdr_calibration_cancel">取消</string>
+    <string name="hdr_calibration_next">下一步</string>
+    <string name="hdr_calibration_save">保存校准</string>
+    <string name="hdr_calibration_reset_step">重置此步</string>
+    <string name="hdr_calibration_clear_saved">清除已保存</string>
+    <string name="hdr_calibration_controls_hint">左/右：微调 · 长按、L1/R1 或 −−/++：大步调节 · OK/A：下一步 · 返回/B：上一步</string>
+    <string name="hdr_calibration_saved_toast">已保存 HDR 校准：%1$s</string>
+    <string name="hdr_calibration_cleared_toast">已清除保存的 HDR 校准</string>
+    <string name="hdr_calibration_coarse_down_cd">大幅降低</string>
+    <string name="hdr_calibration_fine_down_cd">降低</string>
+    <string name="hdr_calibration_fine_up_cd">提高</string>
+    <string name="hdr_calibration_coarse_up_cd">大幅提高</string>
+    <string name="hdr_calibration_enter_values">输入数值</string>
+    <string name="hdr_calibration_enter_values_title">输入亮度数值</string>
+    <string name="hdr_calibration_enter_min_label">最低亮度 / 黑位 (0.000–0.500 尼特)</string>
+    <string name="hdr_calibration_enter_peak_label">峰值亮度 (200–4000 尼特)</string>
+    <string name="hdr_calibration_enter_fall_label">全屏持续亮度 (100–2000 尼特)</string>
+    <string name="hdr_calibration_enter_apply">应用</string>
+    <string name="hdr_calibration_enter_invalid">请输入有效的尼特亮度数值。</string>
+</resources>

@@ -13,6 +13,9 @@
 //! finds it (moonlight-stream/moonlight-qt, GPL-3.0, Cameron Gutman and contributors, commit
 //! 67dbfddb2, app/streaming/streamutils.cpp `StreamUtils::getNativeDesktopMode`): CoreGraphics'
 //! modes of the display, without the duplicate low-resolution ones, and the one IOKit flags native.
+//!
+//! And the rows beside a MacBook's camera notch, from `NSScreen`'s safe area: a fullscreen Space
+//! stops below them, so Native leaves them out while Nightjar runs with Own Space.
 
 /// IOKit's `kDisplayModeNativeFlag` (IOGraphicsTypes.h): the mode at the display's own resolution.
 pub const NATIVE_FLAG: u32 = 0x0200_0000;
@@ -33,6 +36,36 @@ pub fn native_pixels(modes: &[Mode]) -> Option<(u32, u32)> {
         .filter(|mode| mode.io_flags & NATIVE_FLAG != 0 && mode.pixel_width > 0 && mode.pixel_height > 0)
         .map(|mode| (mode.pixel_width, mode.pixel_height))
         .max_by_key(|&(width, height)| u64::from(width) * u64::from(height))
+}
+
+/// The rows of a panel `height_pixels` tall that sit beside a camera notch: `top_points` of the
+/// screen's `height_points`, both in points as `NSScreen`'s safe area and SDL's display bounds give
+/// them, so a scaled desktop mode gives the panel's own rows. 0 without a notch or a usable size.
+pub fn notch_rows(top_points: f64, height_points: f64, height_pixels: u32) -> u32 {
+    if !(top_points.is_finite() && height_points.is_finite() && top_points > 0.0 && height_points > top_points) {
+        return 0;
+    }
+    (top_points / height_points * f64::from(height_pixels)).round() as u32
+}
+
+/// The top of the screen SDL's Cocoa window is on that sits beside a camera notch, in points:
+/// `NSScreen`'s top safe-area inset (macOS 12, below Nightjar's 13), 0 on a screen without a
+/// notch. None for a window with no screen.
+///
+/// # Safety
+/// `cocoa_window` is null or SDL's live `NSWindow`, and this is the main thread, where the window
+/// and its screen live.
+#[cfg(target_os = "macos")]
+pub unsafe fn notch_points(cocoa_window: *mut std::ffi::c_void) -> Option<f64> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let window = cocoa_window.cast::<AnyObject>();
+    if window.is_null() { return None; }
+    // SAFETY: Caller guarantees `cocoa_window` is a live `NSWindow` on the main thread.
+    unsafe {
+        let screen: *mut objc2_app_kit::NSScreen = msg_send![window, screen];
+        Some(screen.as_ref()?.safeAreaInsets().top)
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -146,11 +179,12 @@ impl DisplayTiming {
 }
 
 /// One `CADisplayLink` vblank latch sample in `CACurrentMediaTime()` seconds, bridged to
-/// `stream::phase::Phase` so macOS feeds vblank phase lock reports (#116).
+/// `stream::phase::Phase` for macOS and iOS phase lock reports (#116).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DisplayLatch {
     pub timestamp_secs: f64,
     pub target_timestamp_secs: f64,
+    /// Interval at the display's maximum rate. ProMotion may currently run slower.
     pub duration_secs: f64,
 }
 
@@ -181,7 +215,24 @@ impl DisplayLatch {
             return None;
         }
         let latch_us = now_session_us as i64 - (age_secs * 1_000_000.0).round() as i64;
-        let period_ns = (self.duration_secs * 1_000_000_000.0).round() as i64;
+        // CADisplayLink's target and last display time give the current interval.
+        // SlackWindow starts over on a one-nanosecond change, so keep the precise
+        // nominal multiple when only timestamp rounding separates the two.
+        let actual = if self.target_timestamp_secs == self.timestamp_secs {
+            self.duration_secs
+        } else {
+            self.target_timestamp_secs - self.timestamp_secs
+        };
+        if actual <= 0.001 || actual > 0.1 {
+            return None;
+        }
+        let multiple = (actual / self.duration_secs).round() * self.duration_secs;
+        let period_ns = if (actual - multiple).abs() <= 1e-6 {
+            (multiple * 1e9).round() as i64
+        } else {
+            // Fractional rates (e.g. 80 Hz on a 120 Hz panel).
+            (actual * 1e6).round() as i64 * 1000
+        };
         Some((latch_us, period_ns))
     }
 }
@@ -281,6 +332,19 @@ mod tests {
         assert_eq!(native_pixels(&[]), None);
         assert_eq!(native_pixels(&[mode(5120, 2880, false), mode(3840, 2160, false)]), None, "no guess from sizes");
         assert_eq!(native_pixels(&[mode(0, 2160, true)]), None, "a mode without a size");
+    }
+
+    #[test]
+    fn the_notch_rows_are_the_safe_area_inset_on_the_panel() {
+        // A 14-inch MacBook Pro: 32 of 982 points, at its default "looks like 1512x982".
+        assert_eq!(notch_rows(32.0, 982.0, 1964), 64);
+        // "More Space" (1800x1169 points) draws the same notch with more points.
+        assert_eq!(notch_rows(38.0, 1169.0, 1964), 64);
+        assert_eq!(notch_rows(0.0, 982.0, 1964), 0, "a screen without a notch");
+        assert_eq!(notch_rows(-1.0, 982.0, 1964), 0);
+        assert_eq!(notch_rows(f64::NAN, 982.0, 1964), 0);
+        assert_eq!(notch_rows(32.0, 0.0, 1964), 0, "no screen height");
+        assert_eq!(notch_rows(982.0, 982.0, 1964), 0, "an inset that leaves nothing");
     }
 
     #[test]

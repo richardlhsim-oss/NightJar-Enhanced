@@ -1,7 +1,7 @@
 //! Unit tests for Steam Deck hidraw IMU report decoding, sysfs matching, rate gating, and lifecycle.
 
 use super::*;
-use crate::gamepad_types::{CTYPE_NINTENDO, CTYPE_PS, CTYPE_UNKNOWN, CTYPE_XBOX};
+use crate::gamepad_types::{CTYPE_NINTENDO, CTYPE_PS, CTYPE_STEAM, CTYPE_UNKNOWN, CTYPE_XBOX};
 use nightjar_core::control::HostCapabilities;
 use nightjar_core::input::InputQueue;
 
@@ -137,6 +137,7 @@ fn uevent_interface_and_candidate_matching() {
     assert!(!wants_steam_deck_motion(CTYPE_XBOX));
     assert!(wants_steam_deck_motion(CTYPE_PS));
     assert!(wants_steam_deck_motion(CTYPE_NINTENDO));
+    assert!(wants_steam_deck_motion(CTYPE_STEAM));
 }
 
 #[test]
@@ -247,13 +248,34 @@ fn shared_prepare_motion_applies_mapping_gates_and_xbox_suppression() {
             .prepare_motion(&pkt, 40_000, &mut ag, &mut gg)
             .is_some()
     );
+    shared.mapping.lock().unwrap().connect_as = CTYPE_STEAM;
+    assert!(
+        shared
+            .prepare_motion(&pkt, 44_000, &mut ag, &mut gg)
+            .is_some()
+    );
+    // Stream-level `forced_ctype` overrides per-controller `connect_as` in both directions.
+    shared.forced_ctype.store(CTYPE_XBOX, Ordering::Release);
+    assert!(
+        shared
+            .prepare_motion(&pkt, 48_000, &mut ag, &mut gg)
+            .is_none()
+    );
+    shared.mapping.lock().unwrap().connect_as = CTYPE_UNKNOWN;
+    shared.forced_ctype.store(CTYPE_STEAM, Ordering::Release);
+    assert!(
+        shared
+            .prepare_motion(&pkt, 52_000, &mut ag, &mut gg)
+            .is_some()
+    );
+    shared.forced_ctype.store(CTYPE_UNKNOWN, Ordering::Release);
     shared.mapping.lock().unwrap().connect_as = CTYPE_PS;
 
     // Paused / menu / unfocused (`sending = false`) and `refused = true` suppress all motion.
     shared.sending.store(false, Ordering::Release);
     assert!(
         shared
-            .prepare_motion(&pkt, 50_000, &mut ag, &mut gg)
+            .prepare_motion(&pkt, 60_000, &mut ag, &mut gg)
             .is_none()
     );
     shared.sending.store(true, Ordering::Release);

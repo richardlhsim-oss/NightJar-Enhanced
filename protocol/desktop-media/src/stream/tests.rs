@@ -230,24 +230,21 @@ fn ctrl_alt_backspace_goes_to_the_pc_and_only_ctrl_alt_shift_stays_local() {
     let ctrl_alt = SDL_Keymod(SDL_KMOD_LCTRL.0 | SDL_KMOD_LALT.0);
     assert!(!local_chord(ctrl_alt), "a host's menu chord is not Nightjar's");
     for (system_keys, right_alt_as_meta) in [(false, false), (true, false), (false, true), (true, true)] {
-        let sent = key_input(SDL_SCANCODE_BACKSPACE, ctrl_alt, system_keys, right_alt_as_meta).unwrap();
+        let sent = key_input(SDL_SCANCODE_BACKSPACE, ctrl_alt, system_keys, right_alt_as_meta, false).unwrap();
         assert_eq!((sent.code, sent.modifiers), (0x08, modifier::CTRL | modifier::ALT));
         // The modifier keys themselves go to the PC too.
-        assert!(key_input(SDL_SCANCODE_LCTRL, ctrl_alt, system_keys, right_alt_as_meta).is_some());
-        assert!(key_input(SDL_SCANCODE_LALT, ctrl_alt, system_keys, right_alt_as_meta).is_some());
+        assert!(key_input(SDL_SCANCODE_LCTRL, ctrl_alt, system_keys, right_alt_as_meta, false).is_some());
+        assert!(key_input(SDL_SCANCODE_LALT, ctrl_alt, system_keys, right_alt_as_meta, false).is_some());
     }
     assert!(local_chord(SDL_Keymod(ctrl_alt.0 | SDL_KMOD_LSHIFT.0)));
 }
 
 #[test]
-fn the_wireless_hint_goes_only_to_a_rubylight_host_on_a_wireless_route_when_the_setting_is_on() {
-    use nightjar_core::http::Family;
-    assert!(tells_host_wireless(true, Family::Rubylight, true));
-    assert!(!tells_host_wireless(false, Family::Rubylight, true));
-    assert!(!tells_host_wireless(true, Family::Rubylight, false));
-    for other in [Family::GameStream, Family::Sunshine, Family::Apollo, Family::Vibepollo, Family::Unknown] {
-        assert!(!tells_host_wireless(true, other, true), "{other:?}");
-    }
+fn the_wireless_hint_goes_only_to_a_capable_host_on_a_wireless_route_when_the_setting_is_on() {
+    assert!(tells_host_wireless(true, true, true));
+    assert!(!tells_host_wireless(false, true, true));
+    assert!(!tells_host_wireless(true, true, false));
+    assert!(!tells_host_wireless(true, false, true));
 }
 
 #[test]
@@ -320,6 +317,8 @@ fn fixed_engine_defaults_reach_the_session_config() {
     assert_eq!((on.location, on.network_grace), (Location::Local, Duration::from_millis(3000)));
     let zero_grace = Settings { network_grace_ms: 0, ..Default::default() };
     assert_eq!(session_config(&zero_grace, AppRole::Stream, StreamConfig::default(), Location::Auto, true).network_grace, Duration::ZERO);
+    let enthusiast = Settings { frame_pacing: crate::config::FramePacing::Latency, vsync: false, ..Default::default() };
+    assert_eq!(session_config(&enthusiast, AppRole::Stream, StreamConfig::default(), Location::Local, true).decode_queue_bound, 2);
 }
 
 #[test]

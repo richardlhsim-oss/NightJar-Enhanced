@@ -6,11 +6,13 @@
 package com.limelight.nvstream.wol;
 
 import android.content.Context;
+import android.preference.PreferenceManager;
 
 import com.limelight.LimeLog;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.jni.Json;
 import com.limelight.nvstream.jni.NightjarDiscoveryJni;
+import com.limelight.preferences.PreferenceConfiguration;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -56,6 +58,14 @@ public class WakeOnLanSender {
         return destinations;
     }
 
+    private static Set<ComputerDetails.AddressTuple> wakeEndpoints(ComputerDetails computer) {
+        Set<ComputerDetails.AddressTuple> endpoints = new LinkedHashSet<>();
+        Collections.addAll(endpoints, computer.localAddress, computer.pinnedAddress, computer.activeAddress,
+                computer.manualAddress, computer.ipv6Address, computer.remoteAddress);
+        endpoints.remove(null);
+        return endpoints;
+    }
+
     static Plan plan(ComputerDetails computer, WakeTargets.Targets extra, Set<InetAddress> localBroadcasts,
                      Set<InetAddress> allNodes) throws IOException {
         Json.Arr macs = Json.arr();
@@ -64,10 +74,7 @@ public class WakeOnLanSender {
 
         Json.Arr endpoints = Json.arr();
         Json.Arr resolvedEndpoints = Json.arr();
-        for (ComputerDetails.AddressTuple address : new ComputerDetails.AddressTuple[] {
-                computer.localAddress, computer.remoteAddress, computer.manualAddress, computer.ipv6Address,
-        }) {
-            if (address == null) continue;
+        for (ComputerDetails.AddressTuple address : wakeEndpoints(computer)) {
             endpoints.add(Json.obj().put("addr", address.address).put("port", address.port));
             try {
                 for (InetAddress resolved : InetAddress.getAllByName(address.address)) {
@@ -166,23 +173,38 @@ public class WakeOnLanSender {
         }
     }
 
+    /** Thrown when Wake-on-LAN is disabled in Settings (`checkbox_wake_on_lan`). */
+    public static final class DisabledException extends IOException {
+        public DisabledException() {
+            super("Wake-on-LAN is disabled in Settings");
+        }
+    }
+
+    /** Returns whether Nightjar is allowed to send Wake-on-LAN magic packets (default: true). */
+    public static boolean isEnabled(Context context) {
+        if (context == null) return true;
+        return PreferenceManager.getDefaultSharedPreferences(context.getApplicationContext())
+                .getBoolean(PreferenceConfiguration.WAKE_ON_LAN_PREF_STRING, true);
+    }
+
     /**
-     * Sends the magic packets for the PC (blocks). Throws when no packet could be sent at all, or
-     * when the PC has no usable MAC address.
+     * Sends the magic packets for the PC (blocks). Throws when Wake-on-LAN is disabled in
+     * Settings, when no packet could be sent at all, or when the PC has no usable MAC address.
      */
     public static void sendWolPacket(Context context, ComputerDetails computer) throws IOException {
+        if (!isEnabled(context)) {
+            LimeLog.info("Wake-on-LAN disabled in Settings; skipping packet for " +
+                    (computer != null ? computer.displayName() : "unknown PC"));
+            throw new DisabledException();
+        }
         WakeTargets.Targets extra = new WakeTargets(context).load(computer.uuid);
         Json.Arr macs = Json.arr();
         if (computer.macAddress != null) macs.add(computer.macAddress);
         for (String mac : extra.macs) macs.add(mac);
 
         Json.Arr endpoints = Json.arr();
-        for (ComputerDetails.AddressTuple address : new ComputerDetails.AddressTuple[] {
-                computer.localAddress, computer.remoteAddress, computer.manualAddress, computer.ipv6Address,
-        }) {
-            if (address != null) {
-                endpoints.add(Json.obj().put("addr", address.address).put("port", address.port));
-            }
+        for (ComputerDetails.AddressTuple address : wakeEndpoints(computer)) {
+            endpoints.add(Json.obj().put("addr", address.address).put("port", address.port));
         }
 
         Json.Arr wakeBroadcasts = Json.arr();

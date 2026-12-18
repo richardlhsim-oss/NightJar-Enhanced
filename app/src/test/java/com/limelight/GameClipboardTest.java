@@ -122,4 +122,34 @@ public class GameClipboardTest {
         assertEquals(1, left.length);
         assertEquals(before, left[0]);
     }
+
+    @Test
+    public void copyPerformanceStatsImmediatelyPushesToClipboardSyncWhenRunning() throws Exception {
+        Game game = game(() -> {});
+        ReflectionHelpers.setField(game.overlays, "debugPerformanceText", "1920x1080 60 FPS");
+        java.util.List<String> synced = new java.util.ArrayList<>();
+        com.limelight.utils.ClipboardSync sync = new com.limelight.utils.ClipboardSync(
+                game,
+                new com.limelight.utils.ClipboardSync.Bridge() {
+                    @Override public int start(String current) { return com.limelight.nvstream.jni.MoonBridge.CLIPBOARD_SYNC_ON; }
+                    @Override public int local(String text) {
+                        synced.add(text);
+                        return com.limelight.nvstream.jni.MoonBridge.CLIPBOARD_COPY_SENT;
+                    }
+                },
+                new com.limelight.utils.ClipboardSync.Clipboard() {
+                    @Override public String read() { return ""; }
+                    @Override public boolean write(String text) { return true; }
+                    @Override public void listen(Runnable changed) {}
+                    @Override public void stopListening() {}
+                },
+                msg -> {});
+        sync.connectionStarted(true);
+        sync.focusChanged(false); // simulate dialog holding focus
+        ReflectionHelpers.setField(game, "clipboardSync", sync);
+
+        game.overlays.copyPerformanceStats();
+        assertEquals(java.util.Collections.singletonList("1920x1080 60 FPS"), synced);
+        assertEquals(game.getString(R.string.overlay_copied_synced), ShadowToast.getTextOfLatestToast());
+    }
 }

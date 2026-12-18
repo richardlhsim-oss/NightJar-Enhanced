@@ -28,4 +28,20 @@
     <string name="mic_effects_missing">Auf diesem Gerät nicht vorhanden: %1$s. Das Mikrofon wird ohne diese Verarbeitung gesendet.</string>
     <string name="mic_effect_not_on_device">Auf diesem Gerät nicht vorhanden</string>
     <string name="mic_failed">Das Mikrofon funktioniert nicht mehr und ist jetzt stumm. Heb die Stummschaltung auf, um es erneut zu versuchen.</string>
+    <string name="title_list_mic_input_device">Mikrofoneingang</string>
+    <string name="summary_list_mic_input_device">Wählt den Android-Mikrofoneingang für den Stream. Automatisch hält klassische Bluetooth-Kopfhörer in Stereo, indem das integrierte Mikrofon verwendet wird.</string>
+    <string name="mic_input_auto">Automatisch</string>
+    <string name="mic_input_builtin">Integriertes Mikrofon</string>
+    <string name="mic_input_wired">Kabelgebundenes Headset</string>
+    <string name="mic_input_usb">USB-Mikrofon</string>
+    <string name="mic_input_bluetooth">Bluetooth-Headset</string>
+    <string name="title_checkbox_mic_allow_bluetooth">Bluetooth-Headset-Mikrofon erlauben</string>
+    <string name="summary_checkbox_mic_allow_bluetooth">Nimmt über klassische Bluetooth-Headsets (HFP/SCO) auf. Solange aktiv, wechselt klassischer Bluetooth-Spielton von Stereo auf Mono-Freisprechqualität; LE-Audio-Headsets bleiben in Stereo.</string>
+    <string name="stream_mic_input_menu">Mikrofoneingang</string>
+    <string name="mic_input_sheet_active">Aktiver Eingang: %1$s</string>
+    <string name="mic_input_sheet_not_connected">Nicht verbunden</string>
+    <string name="mic_input_sheet_a2dp_protected">Klassische Bluetooth-Kopfhörer bleiben in Stereo (integriertes Mikrofon aktiv).</string>
+    <string name="mic_input_sheet_bt_sco_active">Klassisches Bluetooth-Headset-Mikrofon aktiv (Spielton nutzt Mono-Freisprechprofil).</string>
+    <string name="mic_input_sheet_bt_blocked">Aktiviere unten \"Bluetooth-Headset-Mikrofon erlauben\", um ein klassisches Bluetooth-Headset zu nutzen.</string>
+    <string name="mic_input_sheet_bt_tradeoff">Erlaubt die Aufnahme über klassische Bluetooth-Headsets, wodurch klassisches Bluetooth-Audio im ungemuteten Zustand von Stereo (A2DP) auf Mono (HFP) wechselt. LE Audio bleibt in Stereo.</string>
 </resources>

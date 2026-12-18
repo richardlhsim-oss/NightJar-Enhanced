@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_checkbox_mute_on_focus_loss">Wycisz w tle</string>
+    <string name="summary_checkbox_mute_on_focus_loss">Wycisza strumień, gdy na pierwszym planie jest inna aplikacja lub okno; dźwięk wraca po powrocie. Włącz, jeśli zostawiasz działający strumień i robisz coś innego.</string>
+</resources>

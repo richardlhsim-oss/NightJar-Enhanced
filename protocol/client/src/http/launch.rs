@@ -2,7 +2,7 @@
 //! (NvHTTP.getLaunchQuery), and the reply.
 
 use super::apps::AppRole;
-use super::capabilities::{Family, Feature, HostCapabilities};
+use super::capabilities::{Feature, HostCapabilities};
 use super::launch_warning::LaunchWarning;
 use super::luminance::DisplayLuminance;
 use super::transport::encode_query;
@@ -87,15 +87,24 @@ pub struct LaunchRequest {
     /// The display's luminance, sent at launch to hosts other than Rubylight (which gets it in
     /// the DisplayCaps control message); `None` leaves it to the host.
     pub display_luminance: Option<DisplayLuminance>,
+    /// Per-display HDR calibration volume (`rlHdrMinMillinits`, `rlHdrPeakNits`, `rlHdrMaxFallNits`),
+    /// sent only when the host advertises [`Feature::HdrCalibration`].
+    pub hdr_calibration: Option<rubylight_protocol::hdr_calibration::HdrCalibrationVolume>,
     /// RTX HDR for this stream (`rlRtxHdr`): `Some` turns it on or off over the app's choice,
-    /// `None` follows the app. Sent only for an enhancement the host offers
+    /// `None` follows the app. Sent only on HDR streams for an enhancement the host offers
     /// ([`HostCapabilities::nvidia_enhancements`]).
     pub rtx_hdr: Option<bool>,
-    /// RTX Video enhancement for this stream (`rlRtxVideo`), as `rtx_hdr`.
+    /// RTX Video enhancement for this stream (`rlRtxVideo`): `Some` turns it on or off over the
+    /// app's choice, `None` follows the app. Sent only for an enhancement the host offers
+    /// ([`HostCapabilities::nvidia_enhancements`]).
     pub rtx_video: Option<bool>,
     /// "HDR10 only": asks an HDR stream without HDR10+ and HDR Vivid (`rlHdrDynamic=0`). Sent
     /// only to hosts with [`HostCapabilities::hdr_dynamic_control`].
     pub hdr_static_only: bool,
+    /// Per-game emulated controller override (`rlGamepad`), sent only to hosts advertising
+    /// [`Feature::GamepadOverride`] and only when the value matches a canonical
+    /// [`rubylight_protocol::gamepad_override::GAMEPAD_PROFILES`] token.
+    pub gamepad: Option<String>,
 }
 
 impl Default for LaunchRequest {
@@ -134,9 +143,11 @@ impl Default for LaunchRequest {
             launch_curtain: false,
             party_audio: false,
             display_luminance: None,
+            hdr_calibration: None,
             rtx_hdr: None,
             rtx_video: None,
             hdr_static_only: false,
+            gamepad: None,
         }
     }
 }
@@ -375,8 +386,8 @@ impl LaunchRequest {
         let virtual_display = caps.has(Feature::VirtualDisplay) && self.wants_virtual_display(caps);
         let vrr = if input_only || !self.vrr || !caps.has(Feature::HostVrr) {
             ""
-        } else if caps.family() == Family::Rubylight {
-            // Older Rubylight versions read only vrr; Vibepollo reads clientVrrRequested.
+        } else if caps.uses_legacy_vrr_query() {
+            // Older hosts read only vrr; newer hosts read clientVrrRequested.
             "&clientVrrRequested=1&vrr=1"
         } else {
             "&clientVrrRequested=1"
@@ -448,15 +459,15 @@ impl LaunchRequest {
         q.push_str(&format!("&psmap={playstation}"));
         let persist = self.role != AppRole::RemoteMonitor && self.persist_gamepads;
         q.push_str(&format!("&gcpersist={}", u8::from(persist)));
-        // The display's luminance as Moonlight V+ sends it to Sunshine-family hosts; a Rubylight
-        // host gets it in the DisplayCaps control message once the stream runs.
+        // The display's luminance as Moonlight V+ sends it to Sunshine-family hosts; hosts that
+        // accept DisplayCaps in-stream receive it over the control stream once streaming starts.
         if let Some(luminance) = self
             .display_luminance
-            .filter(|_| !input_only && caps.family() != Family::Rubylight)
+            .filter(|_| !input_only && !caps.receives_display_caps_in_stream())
         {
             q.push_str(&luminance.query_parameters());
         }
-        if caps.family() == Family::Rubylight {
+        if caps.supports_confirm_replace_query() {
             q.push_str(&format!(
                 "&{CONFIRM_REPLACE}={}",
                 u8::from(self.confirm_replace)
@@ -467,7 +478,7 @@ impl LaunchRequest {
         }
         if self.clipboard_sync
             && self.role != AppRole::RemoteMonitor
-            && caps.family() == Family::Rubylight
+            && caps.supports_clipboard_sync_query()
         {
             q.push_str(&format!("&{}=1", clipboard_sync::LAUNCH_PARAMETER));
         }
@@ -486,10 +497,16 @@ impl LaunchRequest {
                 rubylight_protocol::party_audio::LAUNCH_PARAMETER
             ));
         }
+        if self.role == AppRole::Stream && caps.has(Feature::AckedLtr) {
+            q.push_str(&format!(
+                "&{}=1",
+                rubylight_protocol::session_cipher::LTR_ACK_LAUNCH_PARAMETER
+            ));
+        }
         if !input_only {
             for (name, value) in rubylight_protocol::nvidia_enhance::launch_parameters(
                 caps.nvidia_enhancements(),
-                self.rtx_hdr,
+                self.rtx_hdr.filter(|_| self.hdr),
                 self.rtx_video,
             ) {
                 q.push_str(&format!("&{name}={value}"));
@@ -499,6 +516,25 @@ impl LaunchRequest {
             q.push_str(&format!(
                 "&{}=0",
                 rubylight_protocol::hdr::DYNAMIC_LAUNCH_PARAMETER
+            ));
+        }
+        if let Some(calibrated) = self
+            .hdr_calibration
+            .filter(|_| self.hdr && !input_only && caps.has(Feature::HdrCalibration))
+        {
+            for (name, value) in calibrated.launch_parameters() {
+                q.push_str(&format!("&{name}={value}"));
+            }
+        }
+        if self.role != AppRole::RemoteMonitor
+            && caps.has(Feature::GamepadOverride)
+            && let Some(profile) = rubylight_protocol::gamepad_override::parse_gamepad_choice(
+                self.gamepad.as_deref(),
+            )
+        {
+            q.push_str(&format!(
+                "&{}={profile}",
+                rubylight_protocol::gamepad_override::GAMEPAD_PARAMETER
             ));
         }
         q.push_str(CORE_LAUNCH_PARAMETERS);

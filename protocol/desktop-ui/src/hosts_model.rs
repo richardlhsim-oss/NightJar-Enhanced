@@ -182,11 +182,16 @@ pub struct Host {
     pub info: Option<ServerInfo>,
     pub apps: Apps,
     pub art: Arc<HashMap<i32, Art>>,
+    /// The cover worker can check this PC's disk cache without a network request.
+    pub offline_covers: bool,
+    pub hero_art: Arc<HashMap<i32, Art>>,
     pub ambient: Arc<HashMap<i32, egui::TextureHandle>>,
     pub ambient_glow: Arc<HashMap<i32, egui::Color32>>,
     pub art_versions: Arc<HashMap<i32, String>>,
+    pub hero_art_versions: Arc<HashMap<i32, String>>,
     pub art_sized: Arc<HashMap<i32, f32>>,
     pub art_retry: Arc<HashMap<i32, Instant>>,
+    pub hero_art_retry: Arc<HashMap<i32, Instant>>,
     pub native: Native,
     pub classic_apps: Option<Arc<config::ClassicApps>>,
     pub classic: Option<Arc<Library>>,
@@ -205,11 +210,15 @@ impl Host {
             info: None,
             apps: Apps::NotLoaded,
             art: Arc::new(HashMap::new()),
+            offline_covers: false,
+            hero_art: Arc::new(HashMap::new()),
             ambient: Arc::new(HashMap::new()),
             ambient_glow: Arc::new(HashMap::new()),
             art_versions: Arc::new(HashMap::new()),
+            hero_art_versions: Arc::new(HashMap::new()),
             art_sized: Arc::new(HashMap::new()),
             art_retry: Arc::new(HashMap::new()),
+            hero_art_retry: Arc::new(HashMap::new()),
             native: Native::default(),
             classic_apps: None,
             classic: None,
@@ -245,6 +254,19 @@ impl Host {
         matches!(self.art.get(&app), Some(Art::Dropped))
     }
 
+    /// A visible tile in a saved library gets one disk lookup before the PC is reached.
+    /// An offline miss leaves its version behind, so later frames wait for the PC.
+    pub fn cover_request(&self, app: i32) -> Option<&str> {
+        if self.reach != Reach::Online && !self.art_dropped(app) {
+            if !self.offline_covers || self.art_versions.contains_key(&app) || self.art.contains_key(&app) {
+                return None;
+            }
+            return self.library_cover_version(app);
+        }
+        let version = self.cover_version(app);
+        self.art_wanted(app, version).then_some(version)
+    }
+
     pub fn art_wanted(&self, app: i32, version: &str) -> bool {
         !self.has_art(app) || self.art_versions.get(&app).is_none_or(|known| known != version && !version.is_empty())
     }
@@ -274,6 +296,48 @@ impl Host {
         };
         Arc::make_mut(&mut self.art).insert(app, Art::Loading);
         Arc::make_mut(&mut self.art_versions).insert(app, version.clone());
+        Some(version)
+    }
+
+    pub fn has_hero_artwork(&self, app: u32) -> bool {
+        self.library()
+            .and_then(|l| l.games.iter().find(|g| g.app_id == app))
+            .is_some_and(|g| g.artwork.hero.is_some())
+    }
+
+    pub fn hero_art_wanted(&self, app: i32, version: &str) -> bool {
+        !self.has_hero_art(app)
+            || self
+                .hero_art_versions
+                .get(&app)
+                .is_none_or(|known| known != version && !version.is_empty())
+    }
+
+    fn has_hero_art(&self, app: i32) -> bool {
+        match self.hero_art.get(&app) {
+            Some(Art::Missing) => self
+                .hero_art_retry
+                .get(&app)
+                .is_none_or(|&at| Instant::now() < at),
+            art => matches!(art, Some(Art::Loading | Art::Ready(_))),
+        }
+    }
+
+    pub fn begin_hero_art(&mut self, app: i32, version: &str) -> Option<String> {
+        let known = self.hero_art_versions.get(&app);
+        if known.is_some_and(|known| !version.is_empty() && known != version) {
+            Arc::make_mut(&mut self.hero_art).remove(&app);
+        }
+        if self.has_hero_art(app) {
+            return None;
+        }
+        Arc::make_mut(&mut self.hero_art_retry).remove(&app);
+        let version = match known {
+            Some(known) if version.is_empty() => known.clone(),
+            _ => version.to_owned(),
+        };
+        Arc::make_mut(&mut self.hero_art).insert(app, Art::Loading);
+        Arc::make_mut(&mut self.hero_art_versions).insert(app, version.clone());
         Some(version)
     }
 
@@ -318,10 +382,13 @@ impl Host {
         self.classic = self.classic_apps.as_deref().map(|apps| Arc::new(crate::console::classic_library(apps, running)));
     }
 
+    fn library_cover_version(&self, app: i32) -> Option<&str> {
+        self.library()?.games.iter().find(|g| g.app_id == app as u32).map(|g| g.artwork.version.as_str())
+    }
+
     pub fn cover_version(&self, app: i32) -> &str {
-        let listed = self.library().and_then(|l| l.games.iter().find(|g| g.app_id == app as u32));
-        match (listed, &self.apps) {
-            (Some(game), _) => &game.artwork.version,
+        match (self.library_cover_version(app), &self.apps) {
+            (Some(version), _) => version,
             (None, Apps::Loaded(apps)) => apps.iter().find(|a| a.id == app).map_or("", |a| &a.art_version),
             (None, _) => "",
         }
@@ -364,11 +431,18 @@ impl Host {
         if !native.capabilities.features.iter().any(|f| f == action.feature()) {
             return None;
         }
-        Some(if native.files.restart_shutdown {
-            Ok(())
-        } else {
-            Err(PC_POWER_NOT_ALLOWED)
-        })
+        match action {
+            PcPower::Hibernate => Some(if native.files.sleep {
+                Ok(())
+            } else {
+                Err(SLEEP_NOT_ALLOWED)
+            }),
+            PcPower::Restart | PcPower::ShutDown => Some(if native.files.restart_shutdown {
+                Ok(())
+            } else {
+                Err(PC_POWER_NOT_ALLOWED)
+            }),
+        }
     }
 
     pub fn pair_another_option(&self) -> Option<Result<(), &'static str>> {
@@ -412,6 +486,9 @@ impl Host {
 /// test fixtures in `nightjar-desktop-ui`).
 pub trait FactsSource: Send + Sync {
     fn offers_facts(&self) -> bool;
+    fn offers_art(&self) -> bool {
+        false
+    }
     fn cached(&self, key: &str) -> Option<Facts>;
 }
 
@@ -462,6 +539,10 @@ impl Hosts {
 
     pub fn facts_offered(&self) -> bool {
         self.facts_source.as_ref().is_some_and(|s| s.offers_facts())
+    }
+
+    pub fn art_offered(&self) -> bool {
+        self.facts_source.as_ref().is_some_and(|s| s.offers_art())
     }
 
     pub fn facts_asked(&self, key: &str) -> bool {

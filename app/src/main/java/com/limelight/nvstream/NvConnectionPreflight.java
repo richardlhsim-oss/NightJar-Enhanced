@@ -100,6 +100,21 @@ final class NvConnectionPreflight {
         throw new IOException("No addresses found for " + context.serverAddress);
     }
 
+    /** Whether the active (default-route) network is a VPN, as detection sees it. */
+    private static boolean activeNetworkIsVpn(Context appContext) {
+        ConnectivityManager connMgr =
+                (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connMgr == null) {
+            return false;
+        }
+        Network activeNetwork = connMgr.getActiveNetwork();
+        if (activeNetwork == null) {
+            return false;
+        }
+        NetworkCapabilities netCaps = connMgr.getNetworkCapabilities(activeNetwork);
+        return netCaps != null && netCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
     private static int detectServerConnectionType(Context appContext, ConnectionContext context) {
         if (context.serverAddress != null && InternetPlay.isTunnelAddress(context.serverAddress.address)) {
             return StreamConfiguration.STREAM_CFG_REMOTE;
@@ -109,43 +124,75 @@ final class NvConnectionPreflight {
         Network activeNetwork = connMgr.getActiveNetwork();
         if (activeNetwork != null) {
             NetworkCapabilities netCaps = connMgr.getNetworkCapabilities(activeNetwork);
-            if (netCaps != null && (netCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    || !netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            // An active VPN captures the default route (its underlying network may
+            // still hold a gateway-less route to the host). Never claim LOCAL from a
+            // second network's on-link route while the VPN is the active/default
+            // network: AUTO lets the connection itself settle local vs remote, and
+            // local/jumbo assumptions must not be applied to tunnel traffic.
+            if (netCaps != null && netCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                return StreamConfiguration.STREAM_CFG_AUTO;
+            }
+            if (netCaps != null && (!netCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     || netCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))) {
                 return StreamConfiguration.STREAM_CFG_REMOTE;
             }
+        }
+        InetAddress serverAddress;
+        try {
+            serverAddress = resolveServerAddress(context);
+        } catch (IOException e) {
+            e.printStackTrace();
+            return StreamConfiguration.STREAM_CFG_AUTO;
+        }
+        // The active network first, as before: a NAT64 prefix there means the
+        // host is reached synthesized, never on-link.
+        if (activeNetwork != null) {
             LinkProperties linkProperties = connMgr.getLinkProperties(activeNetwork);
-            if (linkProperties != null) {
-                InetAddress serverAddress;
-                try {
-                    serverAddress = resolveServerAddress(context);
-                } catch (IOException e) {
-                    e.printStackTrace();
-                    return StreamConfiguration.STREAM_CFG_AUTO;
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    IpPrefix nat64Prefix = linkProperties.getNat64Prefix();
-                    if (nat64Prefix != null && nat64Prefix.contains(serverAddress)) {
-                        return StreamConfiguration.STREAM_CFG_REMOTE;
-                    }
-                }
-                for (RouteInfo route : linkProperties.getRoutes()) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                            && route.getType() != RouteInfo.RTN_UNICAST) {
-                        continue;
-                    }
-                    if (route.matches(serverAddress)) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            if (!route.hasGateway()) return StreamConfiguration.STREAM_CFG_LOCAL;
-                        } else {
-                            InetAddress gw = route.getGateway();
-                            if (gw == null || gw.isAnyLocalAddress()) return StreamConfiguration.STREAM_CFG_LOCAL;
-                        }
-                    }
+            if (linkProperties != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                IpPrefix nat64Prefix = linkProperties.getNat64Prefix();
+                if (nat64Prefix != null && nat64Prefix.contains(serverAddress)) {
+                    return StreamConfiguration.STREAM_CFG_REMOTE;
                 }
             }
         }
+        // Then every network, not only the active one (as WiredLink walks
+        // them): a host on-link over a second interface — a wired dock beside
+        // Wi-Fi, a local tether — is local even when the default route (and
+        // so the checks above) went the other way. An active VPN already
+        // returned AUTO above, and VPN/cellular networks are skipped here,
+        // so a tunnel's gateway-less routes never claim local.
+        for (Network network : connMgr.getAllNetworks()) {
+            NetworkCapabilities caps = connMgr.getNetworkCapabilities(network);
+            if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                    || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                continue;
+            }
+            LinkProperties properties = connMgr.getLinkProperties(network);
+            if (properties != null && hasGatewaylessRoute(properties, serverAddress)) {
+                return StreamConfiguration.STREAM_CFG_LOCAL;
+            }
+        }
         return StreamConfiguration.STREAM_CFG_AUTO;
+    }
+
+    /** Whether `properties` reaches `serverAddress` with no gateway: on-link. */
+    private static boolean hasGatewaylessRoute(LinkProperties properties, InetAddress serverAddress) {
+        for (RouteInfo route : properties.getRoutes()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && route.getType() != RouteInfo.RTN_UNICAST) {
+                continue;
+            }
+            if (route.matches(serverAddress)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (!route.hasGateway()) return true;
+                } else {
+                    InetAddress gw = route.getGateway();
+                    if (gw == null || gw.isAnyLocalAddress()) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void applyNegotiationNotices(Context appContext, ConnectionContext context,
@@ -476,7 +523,13 @@ final class NvConnectionPreflight {
         int locationOrd = rawRemote == StreamConfiguration.STREAM_CFG_LOCAL ? 1
                 : rawRemote == StreamConfiguration.STREAM_CFG_REMOTE ? 2 : 0;
         boolean vpnOrTunnel = rawRemote == StreamConfiguration.STREAM_CFG_AUTO
-                && context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_REMOTE;
+                && (context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_REMOTE
+                        || activeNetworkIsVpn(appContext));
+        if (vpnOrTunnel) {
+            // AUTO over a VPN/tunnel is remote for the engine too: detection may leave it AUTO
+            // (a VPN captures the default route), but packet sizing already resolves it remote.
+            context.negotiatedRemoteStreaming = StreamConfiguration.STREAM_CFG_REMOTE;
+        }
         boolean jumboFrames = PreferenceConfiguration.jumboFrames(appContext);
         NightjarSessionJni.LinkProbe paceProbe = new NightjarSessionJni.LinkProbe() {
             @Override public String probeLinkMbps() { return "{\"error\":{\"kind\":\"cancelled\",\"message\":\"\"}}"; }
@@ -502,7 +555,9 @@ final class NvConnectionPreflight {
                 && context.packetNetwork != 0
                 && context.packetNetwork == context.streamConfig.getResumePacketNetwork();
         int[] pktRes = NightjarSessionJni.resolvePacketSizePreflight(
-                locationOrd, context.negotiatedRemoteStreaming != StreamConfiguration.STREAM_CFG_REMOTE,
+                // The real negotiated locality, not "not remote": AUTO fall-through is no private
+                // address, so jumbo probes only on a route detection actually found local/on-link.
+                locationOrd, context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_LOCAL,
                 vpnOrTunnel,
                 context.hostCaps.maxVideoPacket(), details.supportsPyroWavePaceCalibration(),
                 context.streamConfig.getMaxPacketSize(), jumboFrames, keepsPacketSize,
@@ -560,7 +615,7 @@ final class NvConnectionPreflight {
                     context.connListener.displayTransientMessage(appContext.getString(R.string.frame_warp_update_host));
                 }
                 boolean clientWireless = WiredLink.tellsHostWireless(
-                        true, conn.hostDetails.caps.family(), wirelessRoute);
+                        true, conn.hostDetails.caps.supportsClientWirelessHint(), wirelessRoute);
                 int sentLinkMbps = pyroWaveLinkMbps;
                 int pyroWavePaceMbps = pyroWave
                         ? PyroWavePaceStore.paceMbpsFor(appContext, conn.hostDetails.uuid, pyroWaveLinkMbps) : 0;
@@ -593,6 +648,9 @@ final class NvConnectionPreflight {
                             hintPrefs.audioPassthrough, hintPrefs.muteAudio,
                             context.streamConfig.getAudioConfiguration().channelCount));
                     MoonBridge.requestFrameWarp(hintPrefs.frameWarp, frameWarp.isSupported(), frameWarpHostTooOld);
+                    boolean wifiRoute = linkHints != null && linkHints.wifi;
+                    MoonBridge.requestWifiKeepAwake(hintPrefs.wifiKeepAwake && wifiRoute
+                            && context.streamConfig.getApp().getRole() != NvApp.Role.INPUT_ONLY);
                     // Before the handshake, whose DESCRIBE says whether the host keeps the curtain.
                     CurtainBridge.begin(NvHTTP.asksLaunchCurtain(context));
                     Network streamNetwork = RoamingNetworkWatch.defaultNetwork(appContext);
@@ -608,7 +666,11 @@ final class NvConnectionPreflight {
                             context.streamConfig.getApp().getRole() == NvApp.Role.INPUT_ONLY
                                     && !context.streamConfig.getApp().isSmallStreamInputOnly(),
                             context.streamConfig.getApp().getRole() == NvApp.Role.REMOTE_MONITOR,
-                            conn.micPermitted, hintPrefs.usbDualSenseHaptics, sentLinkMbps, pyroWavePaceMbps, clientWireless);
+                            conn.micPermitted,
+                            hintPrefs.usbDualSenseHaptics
+                                    || hintPrefs.waveformRumbleFallback
+                                    || com.limelight.binding.input.haptics.UsbWaveformCompanion.hasEligibleKishiAttached(appContext),
+                            sentLinkMbps, pyroWavePaceMbps, clientWireless);
                     if (context.streamConfig.isPacked444()) {
                         NvConnection.rememberPackedModes(appContext, conn.hostDetails.uuid, ret,
                                 ret == 0 ? MoonBridge.getHostPacked444Modes() : 0);
@@ -644,7 +706,7 @@ final class NvConnectionPreflight {
         } catch (NvHTTP.LaunchTimeoutException e) {
             if (!conn.stopRequested) {
                 LimeLog.warning("The PC did not answer the start within " + e.seconds + " s");
-                context.connListener.displayMessage(appContext.getString(R.string.startup_launch_timeout, e.seconds));
+                context.connListener.displayMessage(appContext.getResources().getQuantityString(R.plurals.startup_launch_timeout, e.seconds, e.seconds));
                 context.connListener.stageFailed(appName, 0, 0);
             }
         } catch (HostHttpResponseException e) {

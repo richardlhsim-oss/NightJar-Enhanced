@@ -20,9 +20,19 @@ use super::*;
 /// call that cannot answer, as after a driver reset, reaches it.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long opt-in BenQ GR10 dock VRR recovery may run before timing out (covers 600 ms settle +
+/// up to 30 s USB re-enumeration and display/Ethernet return).
+pub const DOCK_RECOVERY_TIMEOUT: Duration = Duration::from_secs(38);
+
+/// Whether decoder checks started at `started` have waited `timeout` at `now`.
+pub fn probe_overdue_after(started: Instant, now: Instant, timeout: Duration) -> bool {
+    now.saturating_duration_since(started) >= timeout
+}
+
 /// Whether decoder checks started at `started` have waited [`PROBE_TIMEOUT`] at `now`.
+#[cfg(test)]
 pub fn probe_overdue(started: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(started) >= PROBE_TIMEOUT
+    probe_overdue_after(started, now, PROBE_TIMEOUT)
 }
 
 /// What a worker checks.
@@ -37,6 +47,12 @@ pub(crate) enum ProbeWork {
     },
     /// The packed full-chroma fixtures, decoded for `hardware`; the launcher draws them.
     Packed { hardware: Hardware },
+    /// Opt-in SteamOS BenQ GR10 pre-stream dock VRR recovery, cancellable via `cancel`.
+    DockVrrRecovery {
+        enabled: bool,
+        vrr_active: bool,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 
 /// What a worker found.
@@ -46,6 +62,7 @@ pub(crate) enum ProbeResult {
         base: Option<(ProbeKey, stream::color_probe::Base)>,
     },
     Packed(Result<stream::packed444::Decodes, String>),
+    DockVrrRecovery(stream::steamos_vrr::gr10_recovery::Outcome),
 }
 
 // The renderer's device pointer is read on the main thread, and the device is held by a
@@ -71,6 +88,30 @@ impl ProbeWork {
                 ProbeResult::ColorAndBase { color, base }
             }
             Self::Packed { hardware } => ProbeResult::Packed(stream::packed444::decode_all(hardware)),
+            Self::DockVrrRecovery { enabled, vrr_active, cancel } => ProbeResult::DockVrrRecovery(
+                stream::steamos_vrr::gr10_recovery::run_live(enabled, vrr_active, &cancel),
+            ),
+        }
+    }
+
+    fn stage(&self) -> &'static str {
+        match self {
+            Self::DockVrrRecovery { .. } => strings::en("Checking dock VRR"),
+            Self::ColorAndBase { .. } | Self::Packed { .. } => strings::en("Connecting"),
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        match self {
+            Self::DockVrrRecovery { .. } => DOCK_RECOVERY_TIMEOUT,
+            Self::ColorAndBase { .. } | Self::Packed { .. } => PROBE_TIMEOUT,
+        }
+    }
+
+    fn cancel_handle(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        match self {
+            Self::DockVrrRecovery { cancel, .. } => Some(cancel.clone()),
+            Self::ColorAndBase { .. } | Self::Packed { .. } => None,
         }
     }
 }
@@ -98,12 +139,18 @@ pub(crate) struct LaunchProbe {
     #[cfg_attr(not(windows), allow(dead_code))]
     device: media::DeviceRef,
     started: Instant,
+    stage: &'static str,
+    timeout: Duration,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl LaunchProbe {
     /// Starts `work` on a worker with a reference on `device`, which must be the renderer's device
     /// just read on the main thread.
     pub(crate) fn start(work: ProbeWork, device: media::DeviceRef, launch: (u64, i32, bool, LaunchKind), app_name: String, hardware: Hardware) -> Self {
+        let stage = work.stage();
+        let timeout = work.timeout();
+        let cancel = work.cancel_handle();
         let (sender, result) = channel();
         let worker_device = device.clone();
         let worker = std::thread::Builder::new()
@@ -114,7 +161,21 @@ impl LaunchProbe {
             })
             .inspect_err(|e| eprintln!("nightjar: the decoder check thread cannot start: {e}"))
             .ok();
-        Self { launch, app_name, hardware, result, worker, device, started: Instant::now() }
+        Self { launch, app_name, hardware, result, worker, device, started: Instant::now(), stage, timeout, cancel }
+    }
+
+    pub(crate) fn is_dock_vrr(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    pub(crate) fn stage(&self) -> &'static str {
+        self.stage
+    }
+
+    pub(crate) fn cancel(&self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub(crate) fn launch(&self) -> (u64, i32, bool, LaunchKind) {
@@ -140,7 +201,7 @@ impl LaunchProbe {
         match self.result.try_recv() {
             Ok(result) => ProbeStep::Done(result),
             Err(std::sync::mpsc::TryRecvError::Empty) => {
-                if probe_overdue(self.started, Instant::now()) { ProbeStep::Overdue } else { ProbeStep::Waiting }
+                if probe_overdue_after(self.started, Instant::now(), self.timeout) { ProbeStep::Overdue } else { ProbeStep::Waiting }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => ProbeStep::Failed,
         }
@@ -190,6 +251,9 @@ mod tests {
             worker: Some(worker),
             device: media::DeviceRef::default(),
             started: Instant::now() - PROBE_TIMEOUT,
+            stage: strings::en("Connecting"),
+            timeout: PROBE_TIMEOUT,
+            cancel: None,
         };
         while !probe.ended() { std::thread::sleep(Duration::from_millis(1)); }
         assert!(matches!(probe.poll(), ProbeStep::Done(ProbeResult::Packed(Ok(decoded))) if decoded.is_empty()),
@@ -208,9 +272,44 @@ mod tests {
             worker: Some(worker),
             device: media::DeviceRef::default(),
             started: Instant::now(),
+            stage: strings::en("Connecting"),
+            timeout: PROBE_TIMEOUT,
+            cancel: None,
         };
         let started = Instant::now();
         assert!(!probe.finish_until(started + Duration::from_millis(50)), "the wait is bounded");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn dock_vrr_probe_uses_its_own_stage_timeout_and_cancel_handle() {
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let work = ProbeWork::DockVrrRecovery {
+            enabled: false,
+            vrr_active: true,
+            cancel: cancel.clone(),
+        };
+        assert_eq!(work.stage(), "Checking dock VRR");
+        assert_eq!(work.timeout(), DOCK_RECOVERY_TIMEOUT);
+        let mut probe = LaunchProbe::start(
+            work,
+            media::DeviceRef::default(),
+            (1, 7, false, LaunchKind::Stream),
+            "Zelda".into(),
+            Hardware::None,
+        );
+        probe.cancel();
+        assert!(cancel.load(std::sync::atomic::Ordering::Acquire));
+        while !probe.ended() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(matches!(
+            probe.poll(),
+            ProbeStep::Done(ProbeResult::DockVrrRecovery(
+                stream::steamos_vrr::gr10_recovery::Outcome::Skipped(
+                    stream::steamos_vrr::gr10_recovery::SkipReason::Disabled
+                )
+            ))
+        ));
     }
 }

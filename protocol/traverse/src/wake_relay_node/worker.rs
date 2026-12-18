@@ -117,10 +117,13 @@ impl WakeRelayPeer {
                 endpoints: public.clone(),
                 ports: None,
             };
-            let confirmed =
-                self.shared
-                    .node
-                    .put(&record.item(&keys, window, crate::crypto::random()));
+            let [bucketed, legacy] = record.items(&keys, window, crate::crypto::random());
+            // Dual-publish compat: a requester that has not upgraded looks up only the legacy
+            // static name, so the same record goes out under it too concurrently. Best effort:
+            // attempted whether or not the bucketed put landed, and its failure neither fails
+            // nor retries this publish, whose result the bucketed put alone decides. (This crate
+            // keeps no logger; the bucketed result is what `dht_error` reports.)
+            let (confirmed, _) = self.shared.node.put_both(&bucketed, &legacy);
             let now = self.shared.node.now();
             let mut devices = self.shared.devices.lock().unwrap();
             if let Some(state) = devices.iter_mut().find(|state| state.tag == tag) {
@@ -141,26 +144,30 @@ impl WakeRelayPeer {
     /// Looks for a device's request record; a fresh one naming this relay's session starts
     /// punching toward the device.
     fn poll_device(&self, tag: [u8; 8], keys: &Keys, unix: u64) {
-        let window = record::window(unix);
-        let get = |window: u64| {
-            let (item, _) = self.shared.node.get(
-                &keys.public(Role::WakeRequester),
-                &keys.salt(Role::WakeRequester, window),
-            );
-            item.and_then(|item| Record::from_item(keys, Role::WakeRequester, window, &item))
+        let queries = keys.lookup_queries(Role::WakeRequester, unix, true);
+        let targets: Vec<(&[u8; 32], &[u8])> = queries
+            .iter()
+            .map(|(_, public, salt)| (public, salt.as_slice()))
+            .collect();
+        let is_fresh_match = |record: &Record| {
+            unix.abs_diff(record.time) <= record::CLIENT_FRESH_SECONDS
+                && record.peer_session == self.shared.session
         };
-        let mut found = get(window);
-        // A record of the previous window can be fresh only in this window's first minutes.
-        if found.is_none() && unix % record::WINDOW_SECONDS <= record::CLIENT_FRESH_SECONDS {
-            found = get(window.saturating_sub(1));
-        }
+        let found = self
+            .shared
+            .node
+            .get_concurrent(
+                &targets,
+                None,
+                |index, item| Record::from_item(keys, Role::WakeRequester, queries[index].0, &item),
+                |_, record| is_fresh_match(record),
+            )
+            .into_iter()
+            .flatten()
+            .filter(is_fresh_match)
+            .max_by_key(|record| record.time);
         self.done_polling(&[(tag, keys.clone())]);
         let Some(record) = found else { return };
-        if unix.abs_diff(record.time) > record::CLIENT_FRESH_SECONDS
-            || record.peer_session != self.shared.session
-        {
-            return;
-        }
         self.apply_polled_record(tag, &record);
     }
 

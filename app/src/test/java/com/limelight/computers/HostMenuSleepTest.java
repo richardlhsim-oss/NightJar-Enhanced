@@ -157,4 +157,30 @@ public class HostMenuSleepTest {
             assertEquals(List.of(HostMenu.WAKE), chosen);
         }
     }
+
+    @Test
+    public void wakeRowAndActionWordAreHiddenWhenWakeOnLanIsDisabled() throws Exception {
+        try (ActivityController<ToolbarIconTintTest.Screen> controller =
+                     Robolectric.buildActivity(ToolbarIconTintTest.Screen.class).setup().visible()) {
+            ToolbarIconTintTest.Screen screen = controller.get();
+            android.preference.PreferenceManager.getDefaultSharedPreferences(screen).edit()
+                    .putBoolean(com.limelight.preferences.PreferenceConfiguration.WAKE_ON_LAN_PREF_STRING, false)
+                    .commit();
+            try {
+                new WakeTargets(screen).store("pc", NativeApiFixtures.wake("02:e0:4c:68:00:01"));
+                List<Integer> chosen = new ArrayList<>();
+                ComputerDetails offline = pc(power(1, 1), ComputerDetails.State.OFFLINE);
+                ActionSheet menu = HostMenu.build(screen, offline, PcGridAdapter.RowState.OFFLINE, null, chosen::add);
+                menu.show();
+                assertEquals(null, sleepRow((ViewGroup) menu.findViewById(android.R.id.content),
+                        screen.getString(R.string.pcview_menu_send_wol)));
+                menu.dismiss();
+                com.limelight.PcView.ComputerObject obj = new com.limelight.PcView.ComputerObject(offline);
+                assertEquals(0, PcGridAdapter.actionWord(screen, obj));
+                assertEquals(R.string.pc_accessibility_actions, PcGridAdapter.mainActionLabel(screen, obj));
+            } finally {
+                android.preference.PreferenceManager.getDefaultSharedPreferences(screen).edit().clear().commit();
+            }
+        }
+    }
 }

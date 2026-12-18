@@ -234,6 +234,27 @@ impl PointerMap {
         )
     }
 
+    /// Computes the effective window mouse confinement rectangle `(x, y, w, h)` in window units.
+    ///
+    /// Automatic mouse mode's host-requested clip takes precedence when present; otherwise an
+    /// active `pointer_region_lock` confines the cursor to the full visible video area. Returns
+    /// `None` whenever absolute stream input is inactive (unfocused, Control Center open, input
+    /// released, or relative Captured mode).
+    pub(super) fn effective_confinement(
+        &self,
+        active_absolute: bool,
+        auto_clip: Option<[u16; 4]>,
+        pointer_region_lock: bool,
+    ) -> Option<(i32, i32, i32, i32)> {
+        if !active_absolute {
+            return None;
+        }
+        if let Some(clip) = auto_clip {
+            return Some(self.confinement(clip));
+        }
+        pointer_region_lock.then(|| self.confinement([0, 0, u16::MAX, u16::MAX]))
+    }
+
     /// The picture's pixels per window unit, for the echo tolerance.
     pub fn stream_pixels_per_unit(&self) -> f64 {
         let (rw, _) = self.size();

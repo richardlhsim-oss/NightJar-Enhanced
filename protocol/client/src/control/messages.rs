@@ -1,6 +1,7 @@
 //! Client-to-host control messages: payloads, channels and delivery, as
 //! moonlight-common-c's `ControlStream.c` and Nightjar's `android_control.c` send them.
 
+use rubylight_protocol::capture_latency::CaptureClockRequest;
 use rubylight_protocol::control::{
     ClockSyncRequest, DisplayCaps, HostTimingRequest, LinkNoticeRequest, Reconfigure,
 };
@@ -84,6 +85,8 @@ pub enum ClientMessage {
     Reconfigure(Reconfigure),
     HostTimingRequest(HostTimingRequest),
     ClockSync(ClockSyncRequest),
+    /// Vibepollo / Rubylight capture-clock probe (0x5510, 8 bytes LE, unsequenced).
+    CaptureClockRequest(CaptureClockRequest),
     /// Asks the host to say when it lowers the video bitrate for the network (0x5538).
     LinkNoticeRequest(LinkNoticeRequest),
     /// The once-a-second video FEC loss report (0x5539).
@@ -156,6 +159,7 @@ impl ClientMessage {
             Self::Reconfigure(_) => ptype::RECONFIGURE,
             Self::HostTimingRequest(_) => ptype::HOST_TIMING,
             Self::ClockSync(_) => ptype::CLOCK_SYNC,
+            Self::CaptureClockRequest(_) => ptype::CAPTURE_CLOCK_REQUEST,
             Self::LinkNoticeRequest(_) => ptype::LINK_NOTICE,
             Self::FecReport(_) => ptype::FEC_REPORT,
             Self::FecSummary(_) => ptype::FEC_SUMMARY,
@@ -205,6 +209,7 @@ impl ClientMessage {
             Self::Reconfigure(request) => out.extend_from_slice(&request.encode()),
             Self::HostTimingRequest(request) => out.extend_from_slice(&request.encode()),
             Self::ClockSync(request) => out.extend_from_slice(&request.encode()),
+            Self::CaptureClockRequest(request) => out.extend_from_slice(&request.encode()),
             Self::LinkNoticeRequest(request) => out.extend_from_slice(&request.encode()),
             Self::FecReport(report) => out.extend_from_slice(&report.encode()),
             Self::FecSummary(summary) => out.extend_from_slice(&summary.encode()),
@@ -291,10 +296,12 @@ impl ClientMessage {
             // Arrival feedback is stale once the next report is due; a late one still counts.
             Self::FrameFecStatus(_)
             | Self::ClockSync(_)
+            | Self::CaptureClockRequest(_)
             | Self::ControllerMicrophone(_)
             | Self::TransportFeedback(_) => Delivery::Unsequenced,
-            // A lost report is replaced half a second later, a lost FEC report or summary a
-            // second later.
+            // Explicit VRR/mode release is one-shot and must not be silently dropped; periodic
+            // phase-lock, FEC report, and summary packets are replaced shortly after.
+            Self::PhaseLockReport(report) if report.is_release_report() => Delivery::Reliable,
             Self::PhaseLockReport(_) | Self::FecReport(_) | Self::FecSummary(_) => {
                 Delivery::Unreliable
             }
@@ -353,7 +360,9 @@ impl ClientMessage {
     pub fn is_valid(&self) -> bool {
         match self {
             Self::ServerCommand(bytes) => matches!(bytes.len(), 1 | 4),
-            Self::InvalidateReferenceFrames { first, last } => first <= last,
+            Self::InvalidateReferenceFrames { first, last } => {
+                !super::session::is_before32(*last, *first)
+            }
             Self::Reconfigure(request) => {
                 request.width > 0 && request.height > 0 && request.fps_millihz > 0
             }
@@ -469,8 +478,18 @@ mod tests {
             Delivery::Unsequenced
         );
         assert_eq!(
-            ClientMessage::PhaseLockReport(phase_lock::Report::default()).delivery(),
+            ClientMessage::PhaseLockReport(phase_lock::Report {
+                frames: 30,
+                period_ns: 16_666_667,
+                lead_ns: 1_500_000,
+                spread_ns: 200_000,
+            })
+            .delivery(),
             Delivery::Unreliable
+        );
+        assert_eq!(
+            ClientMessage::PhaseLockReport(phase_lock::Report::RELEASE).delivery(),
+            Delivery::Reliable
         );
         assert!(!ClientMessage::ServerCommand(vec![1, 2]).is_valid());
         assert!(ClientMessage::ServerCommand(vec![1, 2, 3, 4]).is_valid());
@@ -605,5 +624,25 @@ mod tests {
             };
             assert!(!ClientMessage::QuickSuspend(bad).is_valid());
         }
+    }
+
+    #[test]
+    fn invalidate_reference_frames_accepts_u32_wraparound_ranges() {
+        assert!(
+            ClientMessage::InvalidateReferenceFrames {
+                first: u32::MAX,
+                last: 0,
+            }
+            .is_valid()
+        );
+        assert!(ClientMessage::InvalidateReferenceFrames { first: 7, last: 7 }.is_valid());
+        assert!(!ClientMessage::InvalidateReferenceFrames { first: 10, last: 9 }.is_valid());
+        assert!(
+            !ClientMessage::InvalidateReferenceFrames {
+                first: 0,
+                last: u32::MAX,
+            }
+            .is_valid()
+        );
     }
 }

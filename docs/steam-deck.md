@@ -25,7 +25,7 @@ Each stable Nightjar release publishes a Flatpak OSTree repository on GitHub Pag
    ```
 
    Flatpak fetches the freedesktop runtime from Flathub the first time.
-3. For HDR in Game Mode, also install gamescope's Vulkan layer:
+3. On SteamOS x86-64, Nightjar's Flatpak automatically probes and prefers the host Gamescope WSI Vulkan layer (`libVkLayer_FROG_gamescope_wsi_x86_64.so`) for HDR and VRR in Game Mode. Installing the Flathub Gamescope Vulkan layer extension provides an automatic fallback on systems without a compatible host layer:
 
    ```sh
    flatpak install --user flathub org.freedesktop.Platform.VulkanLayer.gamescope//25.08
@@ -50,6 +50,20 @@ Every Nightjar release also carries `nightjar-desktop-X-x86_64.flatpak` (X is th
    ```
 
 Settings and paired PCs stay across updates. They live in `~/.var/app/io.github.ramazankara.nightjar/config/nightjar`.
+
+### Upgrading from 7.2.0 or earlier (`master` to `stable` branch)
+
+Nightjar switched its Flatpak branch from `master` to `stable` after 7.2.0. If you installed a 7.2.0 or earlier `.flatpak` bundle and then installed a newer release (from the Flatpak repository or a newer `.flatpak`), Flatpak can keep both branches installed side by side and launch the older `master` branch by default. Remove the old `master` branch once:
+
+```sh
+flatpak uninstall --user io.github.ramazankara.nightjar//master
+```
+
+Your settings and paired PCs are shared and stay untouched. To launch the newer `stable` branch explicitly before removing the old one, run:
+
+```sh
+flatpak run --branch=stable io.github.ramazankara.nightjar
+```
 
 Nightjar's self-hosted Flatpak repository provides Discover updates today; Flathub itself builds every app from source on its own servers and remains a future distribution step.
 
@@ -78,7 +92,17 @@ In Game Mode, when gamescope's frame queue holds a V-Sync stream back after a ga
 
 Steam keeps the Steam button in Game Mode, so the Hold Guide shortcut does not reach Nightjar there; Start+Back opens the Control Center instead, and the first seconds of each stream say so. The trackpads move the pointer, and the pointer hides again as soon as the controller is used. The Quick Access menu (…) still opens Steam's own overlay.
 
-In Game Mode, Nightjar keeps the Steam Deck's built-in controls in Xbox layout when streaming to a host without `usbip-win2`. When streaming to Rubylight with `usbip-win2` installed (or when pinned to PlayStation or Nintendo in Controller Studio), Nightjar automatically reads the physical Deck's raw gyroscope, accelerometer, dual trackpads, and back grips (L4/R4/L5/R5) directly from `/dev/hidraw*` alongside Steam Virtual Gamepad whenever **Motion controls** is enabled — no launch-option workaround or disabling Steam Input is required (leave the Deck's Steam Input trackpad/grip bindings neutral if you want host-side Steam Input to own them exclusively). To bypass Steam Virtual Gamepad completely and read the physical controller directly through SDL instead, prepend `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=0 SDL_GAMECONTROLLER_IGNORE_DEVICES="" %command%` before the existing `run ...` arguments in Steam's **Launch Options** (or pass `--env=SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=0 --env=SDL_GAMECONTROLLER_IGNORE_DEVICES=` after `run`).
+In Game Mode, Nightjar's Flatpak exposes Steam Input's read-only `virtualgamepadinfo.txt` so SDL sees the real Steam Deck or Steam Input controller identity instead of falling back to a generic virtual gamepad. Nightjar keeps the Steam Deck's built-in controls in Xbox layout when streaming to a host without `usbip-win2`. When streaming to Rubylight with `usbip-win2` installed (or when pinned to PlayStation or Nintendo in Controller Studio), Nightjar automatically reads the physical Deck's raw gyroscope, accelerometer, dual trackpads, and back grips (L4/R4/L5/R5) directly from `/dev/hidraw*` alongside Steam Virtual Gamepad whenever **Motion controls** is enabled — no launch-option workaround or disabling Steam Input is required (leave the Deck's Steam Input trackpad/grip bindings neutral if you want host-side Steam Input to own them exclusively). Note that Steam Input powers off the Deck's IMU while Nightjar's Steam Input layout has **Gyro Behavior** set to **None**; Nightjar keeps `/dev/hidraw*` read-only so it does not race Steam Input, so if gyro stops registering while Steam is running, enable a Gyro Behavior (for example **Joystick Camera**) in Nightjar's Steam Input layout and bind its activation button to an unused grip button (such as L5) so Steam keeps the IMU active without injecting duplicate stick input. To bypass Steam Virtual Gamepad completely and read the physical controller directly through SDL instead, prepend `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=0 SDL_GAMECONTROLLER_IGNORE_DEVICES="" %command%` before the existing `run ...` arguments in Steam's **Launch Options** (or pass `--env=SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD=0 --env=SDL_GAMECONTROLLER_IGNORE_DEVICES=` after `run`).
+
+## Variable refresh rate (VRR)
+
+- **Host Gamescope WSI preference.** On SteamOS x86-64, Nightjar's Flatpak wrapper tests whether the host's Gamescope WSI Vulkan layer loads cleanly (including SteamOS 3.10+ C++ runtime compatibility) and prefers it automatically for HDR + VRR presentation, falling back safely to the Flathub extension if unavailable.
+- **Steam Performance Overlay advisory.** Under SteamOS Gamescope, leaving Steam's Performance Overlay turned completely **Off** (level 0) can stall Gamescope VRR frame pacing on some displays. When Nightjar detects VRR enabled with Steam's overlay turned off, it shows a non-blocking hint during stream launch and in **Stream Doctor** recommending Performance Overlay level 1 or higher — it never blocks launching or changes your VRR setting.
+- **BenQ GR10 dock VRR recovery (opt-in).** When a Steam Deck docked to a BenQ GR10 dock wakes up with HDMI VRR stuck off on an external VRR-capable display, enabling **BenQ GR10 dock VRR recovery** under **Settings → Advanced** runs an automatic pre-stream DisplayPort/USB-C handshake reset before connecting. The setting is off by default and has no effect when disabled or on other docks.
+
+## Decky Loader plugin
+
+Nightjar includes a native [Decky Loader](../decky/README.md) Quick Access Panel plugin in `client/decky/`. Without leaving Steam Gaming Mode, it reads Nightjar's existing Flatpak or native config (`hosts.json` and `identity.json`), shows live paired PC reachability and running games, sends Wake-on-LAN packets, launches or resumes Nightjar Flatpak into a PC or game with one tap, and checks or installs Nightjar Flatpak updates. See [client/decky/README.md](../decky/README.md) for build and installation steps.
 
 ## HDR
 

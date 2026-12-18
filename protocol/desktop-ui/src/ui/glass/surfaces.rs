@@ -234,10 +234,31 @@ pub(super) fn slice_middle(side: egui::Rangef, baked: f32) -> (f32, f32) {
     }
 }
 
+/// The ring's width and gap: the TV's (`focus.ringWidthTv`, `focus.gapTv`) on an Apple TV, read
+/// from across a room.
+fn ring_width() -> f32 {
+    if cfg!(target_os = "tvos") {
+        crate::ui::design_tokens::FOCUS_RING_WIDTH_TV
+    } else {
+        ob::FOCUS_RING_WIDTH
+    }
+}
+
+fn ring_gap() -> f32 {
+    if cfg!(target_os = "tvos") {
+        crate::ui::design_tokens::FOCUS_GAP_TV
+    } else {
+        ob::FOCUS_GAP
+    }
+}
+
 /// The focus language of every page: a crisp dark/light gap, a luminous focus ring (`#F5F7FA`
 /// dark / `#111318` day / 4 px `#FFFFFF` high contrast), and a subtle outer halo (none in HC).
 /// Under [`with_halo_reach`] the halo fades out within that reach.
 pub fn focus(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, on_moon: bool) {
+    if !crate::ui::safe_area::shows_focus(ctx) {
+        return;
+    }
     let high = high_contrast();
     let (ring, width, gap) = if high {
         (
@@ -248,15 +269,11 @@ pub fn focus(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, on_moon: b
     } else if on_moon {
         (
             shade::FOCUS_RING_COLOR_ON_MOON.get(),
-            ob::FOCUS_RING_WIDTH,
-            ob::FOCUS_GAP,
+            ring_width(),
+            ring_gap(),
         )
     } else {
-        (
-            shade::FOCUS_RING_COLOR.get(),
-            ob::FOCUS_RING_WIDTH,
-            ob::FOCUS_GAP,
-        )
+        (shade::FOCUS_RING_COLOR.get(), ring_width(), ring_gap())
     };
     if !high {
         let spread = gap + width;
@@ -266,7 +283,11 @@ pub fn focus(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, on_moon: b
             rect.expand(spread),
             r + spread,
             ctx.data(|d| d.get_temp(halo_reach_id()))
-                .unwrap_or(ob::FOCUS_HALO_BLUR),
+                .unwrap_or(if cfg!(target_os = "tvos") {
+                    crate::ui::design_tokens::FOCUS_HALO_BLUR_TV
+                } else {
+                    ob::FOCUS_HALO_BLUR
+                }),
             shade::FOCUS_HALO_COLOR.get(),
         );
     }
@@ -347,16 +368,31 @@ pub fn without_backdrop(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32,
     finish(out, ctx, rect, r, &recipe);
 }
 
-/// What every glass surface has over its backdrop: fill and rim.
+/// What every glass surface has over its backdrop: fill, convex liquid-glass top catchlight sheen,
+/// and crisp specular bevel rim. Zero sheen when `recipe.sheen_top.a() == 0` (Menu / HC).
 fn finish(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, recipe: &Recipe) {
     solid(out, ctx, rect, r, recipe.fill);
+    if recipe.sheen_top.a() > 0 {
+        let sheen = gradient(
+            rect,
+            180.0,
+            &[
+                (0.0, recipe.sheen_top),
+                (0.18, scaled(recipe.sheen_top, 0.44)),
+                (0.50, Color32::TRANSPARENT),
+                (0.86, Color32::TRANSPARENT),
+                (1.0, scaled(recipe.sheen_top, 0.24)),
+            ],
+        );
+        shaded(out, ctx, rect, r, &[0.18, 0.50, 0.86], &sheen);
+    }
     let rim_color = gradient(
         rect,
-        168.0,
+        180.0,
         &[
             (0.0, recipe.rim_top),
-            (0.34, recipe.rim_mid),
-            (0.62, recipe.rim_mid),
+            (0.24, recipe.rim_mid),
+            (0.76, recipe.rim_mid),
             (1.0, recipe.rim_bottom),
         ],
     );
@@ -443,7 +479,7 @@ pub fn tinted(ctx: &Context) -> Vec<Rect> {
         .unwrap_or_default()
 }
 
-/// A flat tint inside glass or on art: the rim of a group. No blur, no nesting.
+/// A frosted tint inside glass or on art: soft top catchlight + specular rim. No blur, no nesting.
 pub fn group(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, fill: Color32) {
     if high_contrast() {
         solid(out, ctx, rect, r, t::SOLID_GROUP_FILL);
@@ -452,19 +488,33 @@ pub fn group(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32, fill: Colo
     }
     note_tint(ctx, rect);
     solid(out, ctx, rect, r, fill);
+    if look() != Look::Day {
+        let catchlight = Color32::from_rgba_premultiplied(16, 18, 22, 16);
+        let sheen = gradient(
+            rect,
+            180.0,
+            &[
+                (0.0, catchlight),
+                (0.28, Color32::TRANSPARENT),
+                (1.0, Color32::TRANSPARENT),
+            ],
+        );
+        shaded(out, ctx, rect, r, &[0.28], &sheen);
+    }
     let color = gradient(
         rect,
-        168.0,
+        180.0,
         &[
             (0.0, shade::TINT_GROUP_RIM_TOP.get()),
-            (0.4, shade::TINT_GROUP_RIM_MID.get()),
+            (0.28, shade::TINT_GROUP_RIM_MID.get()),
+            (0.78, shade::TINT_GROUP_RIM_MID.get()),
             (1.0, shade::TINT_GROUP_RIM_BOTTOM.get()),
         ],
     );
     rim(out, ctx, rect, r, 1.0, &color);
 }
 
-/// A control's tinted capsule.
+/// A frosted liquid-glass control capsule with top catchlight and specular bevel.
 pub fn control(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32) {
     if high_contrast() {
         solid(out, ctx, rect, r, t::SOLID_CONTROL_FILL);
@@ -473,12 +523,28 @@ pub fn control(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32) {
     }
     note_tint(ctx, rect);
     solid(out, ctx, rect, r, shade::TINT_CONTROL_FILL.get());
+    if look() != Look::Day {
+        let catchlight = Color32::from_rgba_premultiplied(24, 26, 32, 24);
+        let bounce = Color32::from_rgba_premultiplied(10, 12, 16, 10);
+        let sheen = gradient(
+            rect,
+            180.0,
+            &[
+                (0.0, catchlight),
+                (0.42, Color32::TRANSPARENT),
+                (0.85, Color32::TRANSPARENT),
+                (1.0, bounce),
+            ],
+        );
+        shaded(out, ctx, rect, r, &[0.42, 0.85], &sheen);
+    }
     let color = gradient(
         rect,
-        168.0,
+        180.0,
         &[
             (0.0, shade::TINT_CONTROL_RIM_TOP.get()),
-            (0.4, shade::TINT_CONTROL_RIM_MID.get()),
+            (0.28, shade::TINT_CONTROL_RIM_MID.get()),
+            (0.78, shade::TINT_CONTROL_RIM_MID.get()),
             (1.0, shade::TINT_CONTROL_RIM_BOTTOM.get()),
         ],
     );
@@ -522,16 +588,26 @@ pub fn play(out: &mut Vec<Shape>, ctx: &Context, rect: Rect, r: f32) {
         ],
     );
     shaded(out, ctx, rect, r, &[], &fill);
+    let sheen = gradient(
+        rect,
+        180.0,
+        &[
+            (0.0, Color32::from_rgba_premultiplied(36, 36, 36, 36)),
+            (0.42, Color32::TRANSPARENT),
+            (1.0, Color32::TRANSPARENT),
+        ],
+    );
+    shaded(out, ctx, rect, r, &[0.42], &sheen);
     let edge = gradient(
         rect,
         180.0,
         &[
             (0.0, ob::PLAY_RIM_TOP),
-            (0.45, Color32::TRANSPARENT),
+            (0.38, Color32::TRANSPARENT),
             (1.0, shade::PLAY_RIM_BOTTOM.get()),
         ],
     );
-    rim(out, ctx, rect, r, 1.0, &edge);
+    rim(out, ctx, rect, r, 1.1, &edge);
 }
 
 /// A cover's crisp 1 px hairline lip over its art (zero heavy glossy sheen).
@@ -571,7 +647,7 @@ pub struct Feel {
 /// under the pointer, the press scale while held. With reduced motion nothing scales.
 pub fn feel(ctx: &Context, response: &egui::Response, focus_scale: f32, hover_scale: f32) -> Feel {
     let (hovered, focused, pressed) = (
-        response.hovered(),
+        crate::ui::safe_area::shows_hover(ctx, response.hovered()),
         response.has_focus(),
         response.is_pointer_button_down_on(),
     );

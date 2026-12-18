@@ -86,7 +86,19 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     /** Physical controllers reach the PC: Controllers is not Off. */
     public boolean sendControllers = true;
     public boolean smallIconMode, multiController, usbDriver, usbDualSense, usbDualSenseHaptics, usbSwitchPro, flipFaceButtons;
+    /** Opt-in: convert authored DualSense waveform PCM into standard gamepad rumble on non-waveform pads. */
+    public volatile boolean waveformRumbleFallback;
     public boolean usbForwarding;
+    /** Preferred Android microphone input mode ("auto", "builtin", "wired", "usb", "bluetooth"). */
+    public String micInputDevice = "auto";
+    /** Explicit opt-in for classic Bluetooth SCO/HFP microphone capture (drops A2DP stereo to mono while active). */
+    public boolean micAllowBluetooth;
+    /** Client-side real-time audio-to-haptics toggle and DSP parameters. */
+    public boolean audioHaptics;
+    public String audioHapticsScene = com.limelight.binding.audio.AudioHapticsEngine.SCENE_AUTO;
+    public String audioHapticsTarget = com.limelight.binding.audio.AudioHapticsEngine.TARGET_DEVICE;
+    public int audioHapticsIntensity = com.limelight.binding.audio.AudioHapticsEngine.DEFAULT_INTENSITY_PCT;
+    public int audioHapticsNoiseGate = com.limelight.binding.audio.AudioHapticsEngine.DEFAULT_NOISE_GATE_PCT;
     public boolean onscreenController;
     /** Hide the on-screen controls while an external gamepad is connected, and bring them back when it leaves. */
     public boolean oscAutoHideOnController = true;
@@ -98,10 +110,18 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     /** The on-screen controls add a Steam Controller's trackpads, back buttons and grip touch. */
     public boolean oscSteamControls;
     public boolean enableHdr;
+    /** Temporarily set the stream window to maximum screen brightness while streaming HDR. */
+    public boolean hdrMaxBrightness;
     /** Ask for 10-bit SDR when HDR is not streamed (see Sdr10Policy). Global only: not part of a PC's profile. */
     public boolean enableSdr10Bit;
     public boolean enablePip;
     public boolean autoReconnect;
+    /** Run the network (conntest) port test by itself after a failed start/termination or a
+     *  failed manual add (on by default, the long-standing behaviour). Android only: the
+     *  desktop client runs that test only by hand. The manual button is never gated by it. */
+    public boolean conntestAuto = true;
+    /** Automatically Quick Suspend the game on the PC when pressing Power to sleep, and resume on unlock. */
+    public boolean autoQuickSuspend;
     /** Seconds a stream waits for a silent network; 0 is off (see NetworkGrace). */
     public int networkGraceSeconds;
     /** The video FEC asked for at launch from a PC that lets the client choose it; the PC's own by default. */
@@ -111,6 +131,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     /** Whether the bitrate is automatic for the stream's size and rate. */
     public boolean automaticBitrate;
     public boolean quickResume;
+    /** Subtle menu/focus interface sounds outside an active stream (default on). */
+    public boolean uiSounds = true;
     public com.limelight.nvstream.AdaptiveQualityController.Mode adaptiveQualityMode =
             com.limelight.nvstream.AdaptiveQualityController.Mode.OFF;
     public int qualityMinShortEdge = 720, qualityMinFps = 30;
@@ -142,6 +164,7 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean frameWarp;
     public boolean bindAllUsb;
     public boolean mouseEmulation;
+    public boolean gamepadRadialWheel;
     public boolean mouseEmulationFixedStep;
     public int mouseEmulationSensitivity = DEFAULT_MOUSE_EMULATION_SENSITIVITY;
     public boolean disableRumble;
@@ -173,9 +196,17 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     /** Offer Input-only over a small stream on PCs whose host has no Input-only mode. */
     public boolean inputOnlyAnyHost;
     public boolean unlockFps;
+    public static final String STEAM_HAPTICS_TARGET_CONTROLLER = "controller";
+    public static final String STEAM_HAPTICS_TARGET_DEVICE = "device";
+    public static final String STEAM_HAPTICS_TARGET_BOTH = "both";
+
     public boolean vibrateOsc;
     public boolean vibrateFallbackToDevice;
     public int vibrateFallbackToDeviceStrength;
+    /** Where Steam Controller haptics ({@code 0x5504}) play: "controller", "device", or "both". */
+    public String steamHapticsTarget = DEFAULT_STEAM_HAPTICS_TARGET;
+    /** Emulated controller profile for streams ({@code list_emulated_controller}); "auto" follows the PC's setting. */
+    public String emulatedController = DEFAULT_EMULATED_CONTROLLER;
     public boolean touchscreenTrackpad;
     public int touchMode;
     public int trackpadSpeed, mouseSpeed, localCursorSpeed;
@@ -187,6 +218,11 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public int trackpadScrollSpeed = DEFAULT_TRACKPAD_SCROLL_SPEED;
     /** Forward physical touchpad contacts to a PC that takes them. */
     public boolean nativeTouchpad;
+    /** Configurable Android 14+ stylus / pen button actions (nightjar#283). */
+    public String stylusButtonPrimary = com.limelight.binding.input.StylusButtonMapper.VALUE_DEFAULT;
+    public String stylusButtonSecondary = com.limelight.binding.input.StylusButtonMapper.VALUE_DEFAULT;
+    public String stylusButtonTertiary = com.limelight.binding.input.StylusButtonMapper.VALUE_DEFAULT;
+    public String stylusButtonTail = com.limelight.binding.input.StylusButtonMapper.VALUE_DEFAULT;
     public boolean trackpadAcceleration, trackpadMomentum;
     public String trackpadAccelerationCurve, trackpadMomentumGlide, trackpadArea, threeFingerTap;
     /** The on-screen PC keyboard layout id or "auto", size, and opacity. */
@@ -198,6 +234,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean pinchToZoom;
     public boolean fingerTapOnCancel;
     public MoonBridge.AudioConfiguration audioConfiguration;
+    /** Preferred Android audio output route: auto, hdmi, speaker, bluetooth, or usb (nightjar#285). */
+    public String audioOutputDevice = "auto";
     public int framePacing;
     /** Desktop pointer: the Mouse mode is {@link MouseModeChoice#DESKTOP}. */
     public boolean absoluteMouseMode;
@@ -205,6 +243,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public int mouseMode;
     public boolean enableAudioFx;
     public boolean muteAudio;
+    /** Mute in background: silence while another app is in front ({@code GameLifecycle.followFocusForAudio}). */
+    public boolean muteOnFocusLoss;
     public boolean dualScreen;
     public String secondScreenResolution = SECOND_SCREEN_NATIVE;
     public boolean audioPassthrough;
@@ -214,15 +254,61 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean gamepadTouchpadAsMouse;
     public boolean gamepadMotionSensorsFallbackToDevice;
     public boolean reportDeviceBattery;
+    /** The HEVC low-latency mode is Off; reference-frame invalidation for HEVC goes with it. */
+    public boolean disableHevcLowLatency;
+    /** Auto or On while {@link #disableHevcLowLatency} is false; use {@link #hevcLowLatency()}. */
+    public int hevcLowLatencyMode;
     public boolean phonePerformanceHints;
+    public String decoderCpuWarmup = "off";
     public boolean fractionalVsync;
+    /** Display phase lock (0x5530): report display latch timing to compatible hosts. */
+    public boolean phaseLock = true;
     public boolean clientRoaming, roamingMetered;
     /** Jumbo video packets (Rubylight's MaxVideoPacket and x-rl-max-packet-size). Off by default. */
     public boolean jumboFrames;
+    /** Keep Wi-Fi awake (Rubylight's WifiKeepAwakeVersion and x-rl-video[0].wifiKeepAwake). Off by default. */
+    public boolean wifiKeepAwake;
     /** Play over the internet: a punched path to a PC that offers it, after every direct path. */
     public boolean internetPlay;
+    /** Whether Nightjar is allowed to send Wake-on-LAN magic packets. */
+    public boolean wakeOnLan = true;
     public boolean virtualDisplay, enableYuv444, vrr;
+    /** Layered VRR choice before gating by the target video display's ARR capability. */
+    public boolean vrrRequested;
+    /** Layered frame pacing before VRR forces lowest-latency pacing. */
+    public int baseFramePacing;
+    /** Saved reduce-refresh-rate setting before VRR suppresses it. */
+    public boolean baseReduceRefreshRate;
+    /** Saved content-rate setting before VRR suppresses it. */
+    public boolean baseContentRateFrameRate;
+    /** Layered launch refresh rate (x100) before VRR overrides it to panel max Hz. */
+    public int baseLaunchRefreshRateX100;
     public boolean contentRateFrameRate;
+
+    /**
+     * Applies VRR availability for the target display, keeping or restoring the user's underlying
+     * frame pacing and refresh-rate settings whenever VRR is unavailable or turned off.
+     */
+    public void applyVrrAvailability(boolean vrrOffered) {
+        this.vrr = vrrRequested && vrrOffered;
+        this.framePacing = this.vrr ? FRAME_PACING_MIN_LATENCY : baseFramePacing;
+        this.reduceRefreshRate = !this.vrr && baseReduceRefreshRate;
+        this.contentRateFrameRate = com.limelight.binding.video.DisplayFrameRatePolicy.tracksContentRate(
+                baseContentRateFrameRate, this.reduceRefreshRate, this.vrr, false);
+    }
+
+    /**
+     * Re-resolves VRR and its pacing/FPS overrides against the actual video output display
+     * (such as an external presentation display or after fallback to the handset display).
+     */
+    public void resolveVrrForDisplay(Display outputDisplay, int requestedFrameRate) {
+        boolean offered = com.limelight.binding.video.DisplayFrameRatePolicy.vrrOfferedForDisplay(outputDisplay);
+        applyVrrAvailability(offered);
+        if (!this.vrr) {
+            this.fps = requestedFrameRate;
+            this.launchRefreshRateX100 = baseLaunchRefreshRateX100;
+        }
+    }
     public int virtualDisplayScale;
     public int virtualDisplayDpi;
     /** RTX HDR and RTX Video enhancement for this PC's streams (rlRtxHdr, rlRtxVideo). */
@@ -236,6 +322,7 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public UpscalingPolicy.Mode upscalingMode = UpscalingPolicy.Mode.OFF;
     public int upscalingSharpness = 50;
     public boolean vulkanRender;
+    public boolean vulkanFrontBuffer;
     public boolean debugHdrHlgOnly;
 
     public static boolean isNativeResolution(int width, int height) {
@@ -371,6 +458,13 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
                 MicProcessing.EchoEngine.of(micEchoEngine));
     }
 
+    /** Normalizes {@code list_steam_haptics_target} to "controller", "device", or "both" (default "controller"). */
+    public static String normalizeSteamHapticsTarget(String value) {
+        if (STEAM_HAPTICS_TARGET_DEVICE.equals(value)) return STEAM_HAPTICS_TARGET_DEVICE;
+        if (STEAM_HAPTICS_TARGET_BOTH.equals(value)) return STEAM_HAPTICS_TARGET_BOTH;
+        return DEFAULT_STEAM_HAPTICS_TARGET;
+    }
+
     /** The stored Hold Guide to open the stream menu time in ms; the default for anything else. */
     public static int guideMenuHoldMs(String stored) {
         return PreferenceResolution.guideMenuHoldMs(stored);
@@ -438,8 +532,12 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
         if (resolution == null || !resolution.matches("\\d{2,5}x\\d{2,5}")) {
             return false;
         }
-        int fixedWidth = getWidthFromResolutionString(resolution);
-        int fixedHeight = getHeightFromResolutionString(resolution);
+        // Raw sides, not the getWidthFromResolutionString helpers: those fall back to 1280/720 for a
+        // non-positive side, which would turn "00x720" into a valid fixed size instead of rejecting it.
+        // The regex above guarantees two parseable digit groups.
+        String[] parts = resolution.split("x");
+        int fixedWidth = Integer.parseInt(parts[0]);
+        int fixedHeight = Integer.parseInt(parts[1]);
         if (fixedWidth < 64 || fixedHeight < 64 || fixedWidth > 16384 || fixedHeight > 16384) {
             return false;
         }
@@ -499,6 +597,27 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
 
     public static void migrateToNativeDefaults(Context context) {
         PreferenceMigrations.migrateToNativeDefaults(context);
+    }
+
+    /** The HEVC low-latency mode. */
+    public static int readHevcLowLatencyMode(SharedPreferences prefs) {
+        if (prefs.getBoolean(DISABLE_HEVC_LOW_LATENCY_PREF_STRING, false)) return HEVC_LOW_LATENCY_OFF;
+        return "on".equals(prefs.getString(HEVC_LOW_LATENCY_MODE_PREF_STRING, "auto")) ?
+                HEVC_LOW_LATENCY_ON : HEVC_LOW_LATENCY_AUTO;
+    }
+
+    /** The HEVC low-latency mode the decoder uses: Off whenever {@link #disableHevcLowLatency} says so. */
+    public int hevcLowLatency() {
+        return disableHevcLowLatency ? HEVC_LOW_LATENCY_OFF : hevcLowLatencyMode;
+    }
+
+    static void writeHevcLowLatencyMode(SharedPreferences.Editor editor, int mode) {
+        editor.putBoolean(DISABLE_HEVC_LOW_LATENCY_PREF_STRING, mode == HEVC_LOW_LATENCY_OFF)
+                .putString(HEVC_LOW_LATENCY_MODE_PREF_STRING, hevcLowLatencyModeValue(mode));
+    }
+
+    static String hevcLowLatencyModeValue(int mode) {
+        return mode == HEVC_LOW_LATENCY_ON ? "on" : mode == HEVC_LOW_LATENCY_OFF ? "off" : "auto";
     }
 
     static boolean migrateAutoReconnectDefault(SharedPreferences prefs) {

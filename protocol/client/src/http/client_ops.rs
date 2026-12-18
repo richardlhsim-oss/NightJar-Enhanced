@@ -166,6 +166,27 @@ impl HostClient {
             .identity
             .as_deref()
             .ok_or_else(|| Error::InvalidIdentity("missing client certificate".into()))?;
+        if server_info
+            .capabilities
+            .has(nightjar_policy::http::Feature::PakePairing)
+        {
+            match self.pair_pake(server_info, identity, pin, passphrase, fingerprint) {
+                Ok(result) => {
+                    if !matches!(result, PairResult::Paired { .. }) {
+                        self.pin(previous);
+                    }
+                    return Ok(result);
+                }
+                Err(Error::NotFound(_)) => {
+                    // Host advertised PakeVersion but did not mount `/access/v1/pake/*`; fall back.
+                    self.pin(previous.clone());
+                }
+                Err(err) => {
+                    self.pin(previous);
+                    return Err(err);
+                }
+            }
+        }
         // A failed attempt keeps the previous pin (the Java client left the new one set).
         let mut transport = PairingClient {
             client: self,
@@ -176,6 +197,162 @@ impl HostClient {
             self.pin(previous);
         }
         result
+    }
+
+    fn pair_pake(
+        &self,
+        server_info: &ServerInfo,
+        identity: &ClientIdentity,
+        pin: &str,
+        passphrase: Option<&str>,
+        fingerprint: Option<[u8; 32]>,
+    ) -> Result<PairResult, Error> {
+        use rubylight_protocol::session_cipher::{PAKE_FINISH_PATH, PAKE_START_PATH};
+        use rubylight_wire::spake2::{CONFIRM_LEN, ClientPairing, cert_fingerprint_der};
+        let https_port = {
+            let mut state = self.state.lock().unwrap();
+            if state.https_port == 0 {
+                state.https_port = server_info.https_port;
+            }
+            state.https_port
+        };
+        let server_der = transport::probe_server_certificate(
+            &self.host,
+            https_port,
+            fingerprint,
+            identity.certificate_der(),
+            identity.private_key_pkcs8(),
+            LONG_CONNECT_TIMEOUT,
+            &self.cancel,
+        )?;
+        let client_fp = cert_fingerprint_der(identity.certificate_der());
+        let host_fp = cert_fingerprint_der(&server_der);
+        let (pake, client_msg) = ClientPairing::begin(pin, &client_fp, &host_fp)
+            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        let tls = transport::tls_config(
+            &server_der,
+            identity.certificate_der(),
+            identity.private_key_pkcs8(),
+        )?;
+        let mut start_body = serde_json::json!({
+            "unique_id": self.unique_id,
+            "name": self.device_name,
+            "client_msg_hex": der::hex_encode(&client_msg).to_ascii_lowercase(),
+        });
+        if let Some(passphrase) = passphrase {
+            let salt = crypto::random::<16>();
+            start_body["salt_hex"] = serde_json::Value::String(der::hex_encode(&salt));
+            start_body["otp_auth"] = serde_json::Value::String(
+                pairing::one_time_pin_auth(pin, &salt, passphrase),
+            );
+        }
+        let start_bytes = serde_json::to_vec(&start_body)
+            .map_err(|e| Error::Malformed(e.to_string()))?;
+        let start_target = PAKE_START_PATH.trim_start_matches('/');
+        let start_resp = transport::send(
+            &Request {
+                host: &self.host,
+                port: https_port,
+                target: start_target,
+                tls: Some(tls.clone()),
+                timeouts: Timeouts {
+                    connect: LONG_CONNECT_TIMEOUT,
+                    read: passphrase.map(|_| READ_TIMEOUT),
+                },
+                body_limit: MAX_XML_RESPONSE_BYTES,
+            },
+            &self.cancel,
+            Some(transport::Body::json(&start_bytes)),
+        )?;
+        match start_resp.status {
+            404 => return Err(Error::NotFound(PAKE_START_PATH.into())),
+            409 => return Ok(PairResult::AlreadyInProgress),
+            403 | 408 => {
+                return Ok(PairResult::Failed(PairFailure::Declined(
+                    PairStep::ServerCertificate,
+                )));
+            }
+            429 => return Ok(PairResult::PinWrong),
+            200..=299 => {}
+            code => {
+                return Err(Error::Status {
+                    code: code as i32,
+                    message: start_resp.reason,
+                });
+            }
+        }
+        #[derive(serde::Deserialize)]
+        struct StartReply {
+            session_id: String,
+            host_msg_hex: String,
+            host_confirm_hex: String,
+            #[serde(default)]
+            host_cert_pem: Option<String>,
+        }
+        let reply: StartReply = serde_json::from_slice(&start_resp.body)
+            .map_err(|e| Error::Malformed(format!("invalid SPAKE2 start reply: {e}")))?;
+        let server_certificate_pem = match reply.host_cert_pem {
+            Some(pem) => {
+                let decoded = der::pem_decode(&pem, "CERTIFICATE")?;
+                if decoded != server_der {
+                    return Err(Error::CertificateMismatch);
+                }
+                pem
+            }
+            None => der::pem_encode(&server_der, "CERTIFICATE"),
+        };
+        let host_msg = der::hex_decode(&reply.host_msg_hex)?;
+        let host_confirm_vec = der::hex_decode(&reply.host_confirm_hex)?;
+        let host_confirm: [u8; CONFIRM_LEN] = host_confirm_vec
+            .try_into()
+            .map_err(|_| Error::Malformed("invalid SPAKE2 host confirmation length".into()))?;
+        let Ok(client_confirm) = pake.finish(&host_msg, &host_confirm) else {
+            return Ok(PairResult::PinWrong);
+        };
+        let finish_bytes = serde_json::to_vec(&serde_json::json!({
+            "session_id": reply.session_id,
+            "client_confirm_hex": der::hex_encode(&client_confirm).to_ascii_lowercase(),
+        }))
+        .map_err(|e| Error::Malformed(e.to_string()))?;
+        let finish_target = PAKE_FINISH_PATH.trim_start_matches('/');
+        let finish_resp = transport::send(
+            &Request {
+                host: &self.host,
+                port: https_port,
+                target: finish_target,
+                tls: Some(tls),
+                timeouts: Timeouts {
+                    connect: LONG_CONNECT_TIMEOUT,
+                    read: Some(READ_TIMEOUT),
+                },
+                body_limit: MAX_XML_RESPONSE_BYTES,
+            },
+            &self.cancel,
+            Some(transport::Body::json(&finish_bytes)),
+        )?;
+        match finish_resp.status {
+            403 | 429 => return Ok(PairResult::PinWrong),
+            200..=299 => {}
+            code => {
+                return Err(Error::Status {
+                    code: code as i32,
+                    message: finish_resp.reason,
+                });
+            }
+        }
+        #[derive(serde::Deserialize)]
+        struct FinishReply {
+            paired: bool,
+        }
+        let finished: FinishReply = serde_json::from_slice(&finish_resp.body)
+            .map_err(|e| Error::Malformed(format!("invalid SPAKE2 finish reply: {e}")))?;
+        if !finished.paired {
+            return Ok(PairResult::PinWrong);
+        }
+        self.pin(Some(server_der));
+        Ok(PairResult::Paired {
+            server_certificate_pem,
+        })
     }
 
     /// Unpairs this client; over HTTPS when paired, else HTTP.
@@ -216,12 +393,28 @@ impl HostClient {
         format!("appid={app_id}&AssetType=2&AssetIdx=0")
     }
 
+    fn hero_art_query(app_id: i32) -> String {
+        format!("appid={app_id}&AssetType=3&AssetIdx=0")
+    }
+
     /// The box art image (PNG or JPEG bytes as the host sends them).
     pub fn box_art(&self, app_id: i32) -> Result<Vec<u8>, Error> {
         self.request(
             Scheme::Https,
             "appasset",
             Some(&Self::box_art_query(app_id)),
+            LONG_CONNECT_TIMEOUT,
+            Some(READ_TIMEOUT),
+            MAX_BOX_ART_BYTES,
+        )
+    }
+
+    /// Wide hero artwork (PNG or JPEG bytes) when the host advertises `artwork.hero`.
+    pub fn hero_art(&self, app_id: i32) -> Result<Vec<u8>, Error> {
+        self.request(
+            Scheme::Https,
+            "appasset",
+            Some(&Self::hero_art_query(app_id)),
             LONG_CONNECT_TIMEOUT,
             Some(READ_TIMEOUT),
             MAX_BOX_ART_BYTES,

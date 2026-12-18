@@ -108,6 +108,7 @@ unsafe fn direct_matches_reconstruction(window: *mut SDL_Window, renderer: *mut 
                 input_us: 0,
                 ready_us: 0,
                 host_latency: 0,
+                capture_start_host_us: 0,
                 early: 0,
                 first_block_us: 0,
                 visible: None,

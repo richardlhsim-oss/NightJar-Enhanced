@@ -10,6 +10,7 @@
 use std::ffi::CStr;
 
 use image::RgbaImage;
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 use sdl3_sys::everything::*;
 
 /// What the clipboard here holds, as it came.
@@ -34,6 +35,11 @@ const WRITE_TYPE: &CStr = c"image/png";
 
 /// The image on the clipboard, or `None` while it holds none. Main thread.
 pub fn read() -> Result<Option<Local>, String> {
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    {
+        return Ok(crate::ios_bridge::pasteboard_read_png().map(Local::Png));
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     for (mime, png) in [(c"image/png", true), (c"image/bmp", false)] {
         // SAFETY: NUL-terminated MIME types; SDL returns a buffer of `size` bytes we free.
         unsafe {
@@ -66,6 +72,7 @@ pub fn read() -> Result<Option<Local>, String> {
             }));
         }
     }
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
     Ok(None)
 }
 
@@ -78,25 +85,143 @@ pub fn to_png(local: Local) -> Result<Vec<u8>, String> {
     }
 }
 
-/// `png` from the PC, as the clipboard here takes it.
+/// `png` from the PC, as the clipboard here takes it. Enforces `png_size` before decoding.
 pub fn from_png(png: &[u8]) -> Result<Prepared, String> {
-    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-    if cfg!(windows) {
-        Ok(Prepared {
+    prepare_png_with_hash(png).map(|(prepared, _)| prepared)
+}
+
+/// Validates `png` against the host byte/dimension/pixel limits (`png_size`), decodes it once
+/// into RGBA8, and returns both the platform-ready clipboard image and its canonical RGBA pixel
+/// hash so live clipboard sync never double-decodes PNGs.
+pub fn prepare_png_with_hash(png: &[u8]) -> Result<(Prepared, u64), String> {
+    nightjar_core::http::png_size(png).map_err(|e| e.to_string())?;
+    let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let hash = rubylight_protocol::clipboard_sync::content_hash_rgba(w, h, rgba.as_raw());
+    let prepared = if cfg!(windows) {
+        Prepared {
             mime: WRITE_TYPE,
-            data: bmp_v5(&image.to_rgba8()),
-        })
+            data: bmp_v5(&rgba),
+        }
     } else {
-        Ok(Prepared {
+        Prepared {
             mime: WRITE_TYPE,
             data: png.to_vec(),
-        })
+        }
+    };
+    Ok((prepared, hash))
+}
+
+/// Canonical FNV-1a hash of a PNG's decoded RGBA8 pixels, used for platform-independent
+/// echo suppression across Windows DIB / PNG re-encodes. Enforces `png_size` before decoding.
+pub fn png_pixel_hash(png: &[u8]) -> Option<u64> {
+    nightjar_core::http::png_size(png).ok()?;
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
+    let (w, h) = image.dimensions();
+    Some(rubylight_protocol::clipboard_sync::content_hash_rgba(
+        w,
+        h,
+        image.as_raw(),
+    ))
+}
+
+/// Puts both UTF-8 `text` and `image` on the clipboard atomically in one update so
+/// compound copies (e.g. spreadsheet cells, web images with alt text) preserve both formats.
+/// Main thread.
+pub fn write_text_and_image(text: &str, image: Prepared) -> Result<(), String> {
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    {
+        return if crate::ios_bridge::pasteboard_write_text_and_png(text, &image.data) {
+            Ok(())
+        } else {
+            Err("the clipboard text and image could not be written".into())
+        };
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+    {
+    const TEXT_MIME: &CStr = c"text/plain;charset=utf-8";
+    struct Compound {
+        text: Vec<u8>,
+        image: Prepared,
+    }
+    unsafe extern "C" fn provide(
+        userdata: *mut std::ffi::c_void,
+        mime: *const std::ffi::c_char,
+        size: *mut usize,
+    ) -> *const std::ffi::c_void {
+        // SAFETY: `userdata` is `Handed<Compound>` boxed by `hand_over`, alive until `cleanup`.
+        let compound = unsafe { &(*userdata.cast::<Handed<Compound>>()).value };
+        if mime.is_null() {
+            unsafe { *size = 0 };
+            return std::ptr::null();
+        }
+        let requested = unsafe { CStr::from_ptr(mime) };
+        if requested == TEXT_MIME {
+            unsafe { *size = compound.text.len() };
+            compound.text.as_ptr().cast()
+        } else if requested == compound.image.mime {
+            unsafe { *size = compound.image.data.len() };
+            compound.image.data.as_ptr().cast()
+        } else {
+            unsafe { *size = 0 };
+            std::ptr::null()
+        }
+    }
+    let types = [TEXT_MIME.as_ptr(), image.mime.as_ptr()];
+    let compound = Compound {
+        text: text.as_bytes().to_vec(),
+        image,
+    };
+    let mut error = String::new();
+    let set = hand_over(
+        compound,
+        |userdata| {
+            // SAFETY: valid callbacks and NUL-terminated types; SDL frees `userdata` via `cleanup`.
+            let set = unsafe {
+                SDL_SetClipboardData(
+                    Some(provide),
+                    Some(cleanup::<Compound>),
+                    userdata,
+                    types.as_ptr(),
+                    types.len(),
+                )
+            };
+            if !set {
+                error = crate::sdl::error();
+            }
+            set
+        },
+        // SAFETY: main thread, like the set.
+        || unsafe {
+            SDL_ClearClipboardData();
+        },
+    );
+    if set {
+        Ok(())
+    } else if error.is_empty() {
+        Err("the clipboard could not be set".into())
+    } else {
+        Err(error)
+    }
     }
 }
 
 /// Puts `image` on the clipboard. Main thread.
 pub fn write(image: Prepared) -> Result<(), String> {
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    {
+        return if crate::ios_bridge::pasteboard_write_png(&image.data) {
+            Ok(())
+        } else {
+            Err("the clipboard image could not be written".into())
+        };
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
+    {
     unsafe extern "C" fn provide(
         userdata: *mut std::ffi::c_void,
         mime: *const std::ffi::c_char,
@@ -144,11 +269,12 @@ pub fn write(image: Prepared) -> Result<(), String> {
     } else {
         Err(error)
     }
+    }
 }
 
 /// What SDL holds as clipboard userdata: the value, and a flag its drop raises.
-struct Handed<T> {
-    value: T,
+pub(crate) struct Handed<T> {
+    pub(crate) value: T,
     dropped: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
@@ -158,7 +284,7 @@ impl<T> Drop for Handed<T> {
     }
 }
 
-unsafe extern "C" fn cleanup<T>(userdata: *mut std::ffi::c_void) {
+pub(crate) unsafe extern "C" fn cleanup<T>(userdata: *mut std::ffi::c_void) {
     // SAFETY: SDL calls this once, when the data is replaced or the clipboard cleared.
     drop(unsafe { Box::from_raw(userdata.cast::<Handed<T>>()) });
 }
@@ -167,7 +293,7 @@ unsafe extern "C" fn cleanup<T>(userdata: *mut std::ffi::c_void) {
 /// SDL may or may not have kept it (it keeps it when the platform refused, and returns before
 /// taking it on bad arguments or without video): `clear` makes SDL let go of what it kept,
 /// through `cleanup`, and what it never took is freed here. Whether `set` succeeded.
-fn hand_over<T>(
+pub(crate) fn hand_over<T>(
     value: T,
     set: impl FnOnce(*mut std::ffi::c_void) -> bool,
     clear: impl FnOnce(),
@@ -313,7 +439,7 @@ fn bmp_v5(image: &RgbaImage) -> Vec<u8> {
     out.extend_from_slice(&BI_RGB.to_le_bytes());
     out.extend_from_slice(&pixels.to_le_bytes());
     out.extend_from_slice(&[0; 16]); // resolution, palette
-                                     // The colour masks count only with BI_BITFIELDS; the alpha mask names the fourth byte.
+    // The colour masks count only with BI_BITFIELDS; the alpha mask names the fourth byte.
     for mask in [0u32, 0, 0, 0xff00_0000] {
         out.extend_from_slice(&mask.to_le_bytes());
     }
@@ -559,6 +685,24 @@ mod tests {
     fn broken_images_fail_loudly() {
         assert!(to_png(Local::Bmp(b"BM broken".to_vec())).is_err());
         assert!(from_png(b"\x89PNG\r\n\x1a\n broken").is_err());
+    }
+
+    #[test]
+    fn prepare_png_with_hash_matches_pixel_hash_and_rejects_oversized_headers() {
+        let png = encode_png(&picture()).unwrap();
+        let (prepared, hash) = prepare_png_with_hash(&png).unwrap();
+        assert_eq!(prepared.mime, WRITE_TYPE);
+        assert_eq!(Some(hash), png_pixel_hash(&png));
+
+        // Oversized IHDR dimensions (20000x20000 PNG bomb header) must be rejected before decode.
+        let mut bomb = nightjar_core::http::PNG_SIGNATURE.to_vec();
+        bomb.extend_from_slice(b"\0\0\0\x0dIHDR");
+        bomb.extend_from_slice(&20_000u32.to_be_bytes());
+        bomb.extend_from_slice(&20_000u32.to_be_bytes());
+        bomb.extend_from_slice(&[8, 6, 0, 0, 0]);
+        assert!(prepare_png_with_hash(&bomb).is_err());
+        assert!(from_png(&bomb).is_err());
+        assert_eq!(png_pixel_hash(&bomb), None);
     }
 
     #[test]

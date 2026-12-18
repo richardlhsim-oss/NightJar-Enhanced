@@ -789,3 +789,35 @@ fn automatic_mode_cursor_request_is_invariant_across_absolute_and_relative_trans
     assert_eq!(cursor_mode_asked(desktop), CursorMode::Automatic);
     assert_eq!(cursor_mode_asked(captured), CursorMode::Automatic);
 }
+
+#[test]
+fn pointer_region_lock_confines_to_video_rect_and_releases_when_inactive() {
+    let map = pillarboxed();
+    let hidpi = letterboxed_hidpi();
+    // Disabled and no automatic host clip -> unconfined.
+    assert_eq!(map.effective_confinement(true, None, false), None);
+    // Explicit pointer region lock active in absolute mode -> confined to exact video rect (excluding bars).
+    assert_eq!(
+        map.effective_confinement(true, None, true),
+        Some((320, 0, 1920, 1080))
+    );
+    assert_eq!(
+        hidpi.effective_confinement(true, None, true),
+        Some((0, 60, 1920, 1080))
+    );
+    // Unfocused, Control Center open, input released, or relative mode -> immediately unconfined.
+    assert_eq!(map.effective_confinement(false, None, true), None);
+    // Host-requested automatic clip takes precedence over full-video region lock when active.
+    let norm = |px: i32, extent: u32| CursorPosition::normalize(px, extent);
+    let sub_clip = [
+        norm(480, 1920),
+        norm(270, 1080),
+        norm(1439, 1920),
+        norm(809, 1080),
+    ];
+    assert_eq!(
+        map.effective_confinement(true, Some(sub_clip), true),
+        Some((800, 270, 960, 540))
+    );
+    assert_eq!(map.effective_confinement(false, Some(sub_clip), true), None);
+}

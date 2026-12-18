@@ -285,12 +285,13 @@ impl Gamepads {
         });
     }
 
-    /// Whether USB forwarding changed since [`Self::arbitrate`] last ran: an atomic load or two.
-    /// Calling it each loop tells claims that the gamepads look ([`usb_arbitration::Registry::watch`]).
+    /// Whether USB forwarding changed since [`Self::arbitrate`] last ran or an SC26 worker ACK is
+    /// still pending: atomic loads only. Calling it each loop tells claims that the gamepads look
+    /// ([`usb_arbitration::Registry::watch`]).
     pub fn arbitration_due(&self) -> bool {
         self.sync_attached_usb_ids();
         self.arbitration.watch();
-        self.arbitration.generation() != self.arbitrated
+        self.arbitration.generation() != self.arbitrated || self.sc26.has_pending_arbitration()
     }
 
     /// Pauses the open controllers that are now forwarded over USB and reopens the paused ones
@@ -310,7 +311,12 @@ impl Gamepads {
 
     fn arbitrate_inner(&mut self, mut sink: QueueSink<'_>, audio: bool) -> Vec<NotOpened> {
         let generation = self.arbitration.generation();
-        if generation == self.arbitrated { return Vec::new(); }
+        if generation == self.arbitrated {
+            if self.sc26.poll_arbitration_applied() {
+                self.arbitration.applied(generation);
+            }
+            return Vec::new();
+        }
         self.arbitrated = generation;
         let forwarded = self.arbitration.forwarded();
         let open = self.open_identities();
@@ -390,7 +396,9 @@ impl Gamepads {
         if opening && !self.sdl_suspended {
             self.suspend_for_usb_open(&mut sink);
         }
-        self.arbitration.applied(generation);
+        if self.sc26.poll_arbitration_applied() {
+            self.arbitration.applied(generation);
+        }
         failed
     }
 
@@ -420,11 +428,12 @@ impl Gamepads {
         // Guarantee `DirectMotion`'s `nightjar-controllers` thread has exited
         // `SDL_UpdateJoysticks()` and cannot re-enter while `SDL_INIT_GAMEPAD` is torn down.
         crate::stream::direct_motion::begin_gamepad_subsystem_suspend();
+        let forced_ctype = self.forced_ctype;
         for mut pad in self.pads.drain(..) {
             sink.with(|q| {
                 pad.mouse.release(q);
                 pad.touchpad.release(q);
-                pad.cancel_touchpad_contacts(q);
+                pad.cancel_touchpad_contacts_for(forced_ctype, q);
             });
             if let Some(audio) = &pad.audio {
                 audio.reset(pad.handle);
@@ -459,11 +468,8 @@ impl Gamepads {
         // handle releases SDL's Windows HIDAPI/DirectInput backends cleanly.
         unsafe {
             SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
-            SDL_FlushEvents(
-                SDL_EVENT_JOYSTICK_AXIS_MOTION.0,
-                SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED.0,
-            );
         }
+        crate::stream::direct_motion::flush_gamepad_events();
         self.sdl_suspended = true;
     }
 
@@ -508,7 +514,7 @@ impl Gamepads {
             .filter_map(|id| {
                 // SAFETY: read-only SDL query by live joystick instance id.
                 let (vid, pid) = unsafe { (SDL_GetGamepadVendorForID(id), SDL_GetGamepadProductForID(id)) };
-                if nightjar_policy::sc26_hid::is_sc26(vid, pid) {
+                if nightjar_policy::sc26_hid::is_sc26(vid, pid) && super::sc26_direct_hid_allowed() {
                     return None;
                 }
                 let raw = pad_identity(id, 0);
@@ -571,7 +577,7 @@ impl Gamepads {
         if self.motion {
             for (id, rates) in restore_motion {
                 let Some(pad) = self.pads.iter().find(|p| p.id == id) else { continue };
-                if pad.refused || !pad.exposes_motion() {
+                if pad.refused || !pad.exposes_motion_for(self.forced_ctype) {
                     continue;
                 }
                 for (slot, sensor, rate) in [
@@ -607,13 +613,9 @@ impl Gamepads {
                 sink.with(|q| self.send_removed(sp.sent_as, q));
             }
         }
-        // SAFETY: draining initial enumeration events already processed synchronously above.
-        unsafe {
-            SDL_FlushEvents(
-                SDL_EVENT_JOYSTICK_AXIS_MOTION.0,
-                SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED.0,
-            );
-        }
+        // Drain initial enumeration events already processed synchronously above and reset
+        // `DirectMotion`'s queued-pad count so discarded events never leak `queued`.
+        crate::stream::direct_motion::flush_gamepad_events();
         if audio {
             self.auto_audio();
         }

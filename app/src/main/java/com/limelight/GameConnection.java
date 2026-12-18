@@ -64,7 +64,7 @@ final class GameConnection {
     volatile Bitmap menuCover;
     HostLossWatch hostLossWatch;
     private Runnable openPlaySettled;
-    boolean streamFailed;
+    volatile boolean streamFailed;
     volatile String movedAwayTo;
     long moveWatchHandle;
     Runnable moveWatchTask;
@@ -72,7 +72,7 @@ final class GameConnection {
 
     static final long STOP_REPORT_MS = 10_000;
     static final long USB_DETACH_WAIT_MS = 500;
-    static final long BLE_CLOSE_WAIT_MS = 2000;
+    static final long BLE_CLOSE_WAIT_MS = 3000;
     @VisibleForTesting static final int MOVE_WATCH_READS = 50;
 
     final LaunchCurtainController launchCurtain;
@@ -201,6 +201,7 @@ final class GameConnection {
     void readCoverInto(ConnectingScreen screen) { GameStreamUiSetup.readCoverInto(game, this, screen); }
     Bitmap connectingCover() { Bitmap full = connectingCover; return full != null ? full : menuCover; }
     void dropConnectingCover() { connectingCover = null; }
+    void dropAllCovers() { connectingCover = null; menuCover = null; }
 
     void stageStarting(final String stage) {
         game.runOnUiThread(() -> {
@@ -263,6 +264,11 @@ final class GameConnection {
         hostLossWatch = new HostLossWatch(connectivity, host, game.conn.hostHttpsPort());
     }
 
+    private void endPlayback() {
+        game.videoOutput.stopDecoderWarmup();
+        launchCurtain.end();
+    }
+
     void stopConnection() {
         if (game.conn != null) {
             ComputerDetails details = game.conn.getHostDetails();
@@ -271,10 +277,12 @@ final class GameConnection {
             }
         }
         destroyMoveWatch();
-        launchCurtain.end();
+        endPlayback();
         if (hostLossWatch != null) hostLossWatch.stop();
         if (openPlaySettled != null) game.bitrateHandler.removeCallbacks(openPlaySettled);
         game.adaptation.stopFoundationAbr();
+        if (game.keyboardInput != null) game.keyboardInput.releaseKeyboardInput();
+        else game.stylusButtons.releaseAll();
         game.touchInput.releaseDesktopInput();
         if (game.trackpadPointer != null) game.trackpadPointer.stopMomentum();
         game.streamRecovery.rememberMicrophoneMute();
@@ -312,10 +320,14 @@ final class GameConnection {
         game.pyroWaveBitrate = null;
         game.displayCapsReporter = null;
         game.touchInput.stopHostCursorShapes();
+        final java.util.concurrent.CountDownLatch pendingSleepSuspend = game.takePendingSleepSuspend();
         game.menuActions.resetQuickSuspend();
         if (game.clipboardSync != null) { game.clipboardSync.stop(); game.clipboardSync = null; }
         if (game.httpClipboardSync != null) { game.httpClipboardSync.stop(); game.httpClipboardSync = null; }
         if (game.streamGuests != null) { game.streamGuests.stop(); game.streamGuests = null; }
+        if (game.audioHapticsEngine != null) { game.audioHapticsEngine.stop(); game.audioHapticsEngine = null; }
+        if (game.usbWaveformCompanion != null) { game.usbWaveformCompanion.stop(); game.usbWaveformCompanion = null; }
+        if (game.usbRumbleCompanion != null) { game.usbRumbleCompanion.stop(); game.usbRumbleCompanion = null; }
         com.limelight.binding.usb.UsbForwarding detaching = game.usbForwarding;
         if (detaching != null) { detaching.stop(); game.usbForwarding = null; }
         com.limelight.binding.input.driver.SteamControllerBleManager stoppingBle = releaseUsbDriverBinder(true);
@@ -329,6 +341,17 @@ final class GameConnection {
             UiHelper.notifyStreamEnded(game);
             com.limelight.nvstream.NvConnection stoppingConn = game.conn;
             Thread stopping = new Thread(() -> {
+                if (pendingSleepSuspend != null) {
+                    try {
+                        if (!pendingSleepSuspend.await(AutoQuickSuspendPolicy.STOP_WAIT_MS,
+                                java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            LimeLog.warning("Auto Quick Suspend: suspend request still running after "
+                                    + AutoQuickSuspendPolicy.STOP_WAIT_MS + " ms; stopping stream");
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 if (detaching != null && !detaching.awaitDetaches(USB_DETACH_WAIT_MS)) {
                     LimeLog.warning("USB: detaches still running when the stream stopped");
                 }
@@ -344,8 +367,22 @@ final class GameConnection {
                 String stuck = stuckStopReport(stopping);
                 if (stuck != null) LimeLog.severe(stuck);
             }, STOP_REPORT_MS);
-        } else if (stoppingBle != null && Looper.myLooper() != Looper.getMainLooper()) {
-            stoppingBle.awaitClose(BLE_CLOSE_WAIT_MS);
+        } else if (stoppingBle != null) {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                if (!stoppingBle.awaitClose(BLE_CLOSE_WAIT_MS)) {
+                    LimeLog.warning("SteamControllerBle: restore writes still running when the stream stopped");
+                }
+            } else {
+                Thread stopping = new Thread(() -> {
+                    if (!stoppingBle.awaitClose(BLE_CLOSE_WAIT_MS)) {
+                        LimeLog.warning("SteamControllerBle: restore writes still running when the stream stopped");
+                    }
+                }, "Stop BLE");
+                if (game.connectionStopThread == null || !game.connectionStopThread.isAlive()) {
+                    game.connectionStopThread = stopping;
+                }
+                stopping.start();
+            }
         }
     }
 
@@ -366,8 +403,16 @@ final class GameConnection {
         if (bleManager != null) {
             game.steamControllerBleManager = null;
             bleManager.stop();
-            if (!deferAwait && Looper.myLooper() != Looper.getMainLooper()) {
-                bleManager.awaitClose(BLE_CLOSE_WAIT_MS);
+            if (!deferAwait) {
+                if (Looper.myLooper() != Looper.getMainLooper()) {
+                    bleManager.awaitClose(BLE_CLOSE_WAIT_MS);
+                } else {
+                    Thread stopping = new Thread(() -> bleManager.awaitClose(BLE_CLOSE_WAIT_MS), "Stop BLE");
+                    if (game.connectionStopThread == null || !game.connectionStopThread.isAlive()) {
+                        game.connectionStopThread = stopping;
+                    }
+                    stopping.start();
+                }
             }
         }
         if (game.usbDriverBinder != null) {
@@ -389,8 +434,8 @@ final class GameConnection {
     }
 
     void connectionTerminated(final int reportedErrorCode) {
-        // A curtain still down ends with the stream, even when a failure dialog skips stopConnection.
-        game.runOnUiThread(launchCurtain::end);
+        // Stop immediately, even when recovery checks delay stopConnection or a dialog skips it.
+        game.runOnUiThread(this::endPlayback);
         GameTerminationFlow.connectionTerminated(game, this, reportedErrorCode);
     }
 
@@ -461,13 +506,14 @@ final class GameConnection {
                 openPlaySettled = OpenPlay.settleAfter(game, game.bitrateHandler);
             }
             dropConnectingCover();
+            game.connected = true;
             // Stays over the stream while the game starts on the PC, when the launch has a curtain.
             if (game.spinner != null) {
                 game.spinner.setOnMenuListener(game::showStreamMenuFromController);
                 launchCurtain.hold(game.spinner);
             }
-            game.connected = true;
-            game.videoOutput.updateCompositorHeartbeat();
+            game.videoOutput.startDecoderWarmup();
+            game.videoOutput.updatePlaybackState();
             startHostLossWatch();
             game.conn.refreshNativeHostControl(() -> game.runOnUiThread(() -> {
                 game.menuActions.startUsbAutoForwarding();
@@ -497,12 +543,20 @@ final class GameConnection {
                 com.limelight.update.UpdateFlow.notifyForStream(game, game.conn.getHostDetails(),
                         () -> game.foreground && game.connected, text -> game.messages.alert(text, Toast.LENGTH_LONG));
                 // The PC's setup fallback, once per launch: a recovery's resume does not repeat it.
+                // A code this client knows keeps its alert; an unknown code's host text goes to the
+                // status line only, so a future host warning cannot toast on every connect until
+                // this client learns it. (No severity exists in the protocol yet: that is a
+                // separate host/client decision.)
+                String warningCode = game.conn.getLaunchWarningCode();
                 String warning = com.limelight.nvstream.http.LaunchWarning.text(
-                        game.conn.getLaunchWarningCode(), game.conn.getLaunchWarningMessage(),
+                        warningCode, game.conn.getLaunchWarningMessage(),
                         game.getString(R.string.launch_warning_virtual_display_unavailable),
                         game.getString(R.string.launch_warning_virtual_display_disabled_by_client));
                 if (warning != null) {
-                    game.messages.alert(warning, Toast.LENGTH_LONG);
+                    boolean known = com.limelight.nvstream.http.LaunchWarning.VIRTUAL_DISPLAY_UNAVAILABLE.equals(warningCode)
+                            || com.limelight.nvstream.http.LaunchWarning.VIRTUAL_DISPLAY_DISABLED_BY_CLIENT.equals(warningCode);
+                    if (known) game.messages.alert(warning, Toast.LENGTH_LONG);
+                    else game.messages.note(warning);
                 }
             }
             if (game.app.getRole() != NvApp.Role.INPUT_ONLY && !game.app.isControlAction()) {
@@ -516,6 +570,7 @@ final class GameConnection {
             startClipboardSync();
             askForMicrophone();
             game.touchInput.updateHostCursorShapes();
+            game.touchInput.updateMicButton();
             if (!game.conn.canSendInput()) {
                 if (game.gameTouchControls != null) game.gameTouchControls.hideForPip(true);
                 if (game.modernController != null) game.modernController.hide();
@@ -621,7 +676,8 @@ final class GameConnection {
             game.decoderRenderer.setRenderTarget(game.videoSurface, game.renderView.getWidth(), game.renderView.getHeight());
             Renderers renderers = renderers(game.app.isSmallStreamInputOnly(), game.prefConfig.muteAudio,
                     game.decoderRenderer, game, game.prefConfig.enableAudioFx,
-                    game.prefConfig.usbDualSenseHaptics ? game.controllerHandler.headphoneAudioSink() : null);
+                    game.prefConfig.usbDualSenseHaptics ? game.controllerHandler.headphoneAudioSink() : null,
+                    game.prefConfig.audioOutputDevice);
             game.conn.start(renderers.audio, renderers.video, game);
         }
     }
@@ -634,9 +690,14 @@ final class GameConnection {
 
     static Renderers renderers(boolean inputOnly, boolean muteAudio, VideoDecoderRenderer decoder,
             Context context, boolean audioFx, AndroidAudioRenderer.HeadphoneSink headphones) {
+        return renderers(inputOnly, muteAudio, decoder, context, audioFx, headphones, "auto");
+    }
+
+    static Renderers renderers(boolean inputOnly, boolean muteAudio, VideoDecoderRenderer decoder,
+            Context context, boolean audioFx, AndroidAudioRenderer.HeadphoneSink headphones, String audioOutputDevice) {
         if (inputOnly) return new Renderers(new SilentAudioRenderer(), new DiscardingDecoderRenderer());
         if (muteAudio) return new Renderers(new SilentAudioRenderer(), decoder);
-        return new Renderers(new AndroidAudioRenderer(context, audioFx, headphones), decoder);
+        return new Renderers(new AndroidAudioRenderer(context, audioFx, headphones, audioOutputDevice), decoder);
     }
 
     void configureVideoSurface(Surface surface) {
@@ -644,7 +705,7 @@ final class GameConnection {
         game.appSurfaceFrameRateVote = null;
         game.surfaceCreated = true;
         if (game.streamRecovery.resumeStoppedStreamIfNeeded()) return;
-        game.videoOutput.updateCompositorHeartbeat();
+        game.videoOutput.updatePlaybackState();
         LimeLog.info("Video surface: SurfaceView, pacing: " + game.prefConfig.framePacing);
         game.videoOutput.voteSurfaceFrameRate(surface);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) surface.setProducerThrottlingEnabled(false);
@@ -655,7 +716,7 @@ final class GameConnection {
         game.surfaceCreated = false;
         game.videoSurface = null;
         game.appSurfaceFrameRateVote = null;
-        game.videoOutput.updateCompositorHeartbeat();
+        game.videoOutput.updatePlaybackState();
         if (game.attemptedConnection && game.decoderRenderer != null) game.decoderRenderer.prepareForStop();
         if (game.exiting) {
             return;
@@ -665,6 +726,7 @@ final class GameConnection {
             return;
         }
         if (game.attemptedConnection) {
+            game.lifecycle.maybeAutoSuspendForSleep(game.isScreenInteractive());
             game.streamRecovery.rememberStreamForResume(true);
             game.displayedFailureDialog = true;
             stopConnection();

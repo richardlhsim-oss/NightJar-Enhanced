@@ -82,7 +82,25 @@ pub fn step_value<N: egui::emath::Numeric>(
     let id = ui.next_auto_id();
     let typing = id.with("typing");
     let mut stepped = false;
-    if ui.is_enabled() && ui.memory(|m| m.has_focus(id)) {
+    let (low, high) = (range.start().to_f64(), range.end().to_f64());
+    // Apply any value committed by the controller numeric keypad popover for this field.
+    if let Some(committed) = crate::ui::numpad::take_committed(ui.ctx(), id) {
+        let clamped = committed.clamp(low, high);
+        if (value.to_f64() - clamped).abs() > f64::EPSILON {
+            *value = N::from_f64(clamped);
+            stepped = true;
+        }
+    }
+    if ui.is_enabled() && ui.memory(|m| m.has_focus(id)) && !crate::ui::numpad::is_open(ui.ctx()) {
+        let pad_active = crate::ui::numpad::pad_active(ui.ctx());
+        let open_keypad = ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::F2)
+                || (pad_active && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        });
+        if open_keypad {
+            let allow_decimal = !N::INTEGRAL;
+            crate::ui::numpad::open(ui.ctx(), id, value.to_f64(), low, high, step, allow_decimal);
+        }
         let typed = ui.data(|d| d.get_temp::<bool>(typing).unwrap_or(false))
             || ui.input(|i| i.events.iter().any(|e| match e {
                 egui::Event::Text(_) | egui::Event::Paste(_) => true,
@@ -90,18 +108,24 @@ pub fn step_value<N: egui::emath::Numeric>(
                 _ => false,
             }));
         if typed { ui.data_mut(|d| d.insert_temp(typing, true)); }
-        let steps = ui.input_mut(|i| {
+        let (steps, coarse_steps) = ui.input_mut(|i| {
             // Focus has already moved on these (egui reads them before the frame); the field must not step too.
             i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
             i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
-            if typed { return 0; }
-            i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) as i64
-                - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) as i64
+            let coarse = i.count_and_consume_key(egui::Modifiers::NONE, crate::ui::numpad::KEY_TRIGGER_RIGHT) as i64
+                + i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageUp) as i64
+                - i.count_and_consume_key(egui::Modifiers::NONE, crate::ui::numpad::KEY_TRIGGER_LEFT) as i64
+                - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageDown) as i64;
+            if typed { return (0, coarse); }
+            let fine = i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) as i64
+                - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) as i64;
+            (fine, coarse)
         });
-        if steps != 0 {
-            let (low, high) = (range.start().to_f64(), range.end().to_f64());
+        let delta = steps as f64 * step
+            + coarse_steps as f64 * crate::ui::numpad::coarse_step_for(low, high, step);
+        if delta != 0.0 {
             let before = value.to_f64();
-            *value = N::from_f64((before + steps as f64 * step).clamp(low, high));
+            *value = N::from_f64((before + delta).clamp(low, high));
             stepped = value.to_f64() != before;
         }
     } else {
@@ -231,6 +255,38 @@ fn slider_along<N: egui::emath::Numeric>(
             }
             ui.add(rail(egui::Slider::new(value, range.clone()).show_value(false)))
         }).inner;
+        let mut slid = slid;
+        if ui.is_enabled() && slid.has_focus() && !crate::ui::numpad::is_open(ui.ctx()) {
+            let coarse_steps = ui.input_mut(|i| {
+                i.count_and_consume_key(egui::Modifiers::NONE, crate::ui::numpad::KEY_TRIGGER_RIGHT) as i64
+                    + i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageUp) as i64
+                    - i.count_and_consume_key(egui::Modifiers::NONE, crate::ui::numpad::KEY_TRIGGER_LEFT) as i64
+                    - i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::PageDown) as i64
+            });
+            if coarse_steps != 0 {
+                let before = value.to_f64();
+                let coarse = crate::ui::numpad::coarse_step_for(low, high, step);
+                *value = N::from_f64((before + coarse_steps as f64 * coarse).clamp(low, high));
+                if value.to_f64() != before {
+                    slid.mark_changed();
+                }
+            }
+            let pad_active = crate::ui::numpad::pad_active(ui.ctx());
+            let open_keypad = ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F2)
+                    || (pad_active && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            });
+            if open_keypad {
+                crate::ui::numpad::open(ui.ctx(), slid.id, value.to_f64(), low, high, step, !N::INTEGRAL);
+            }
+        }
+        if let Some(committed) = crate::ui::numpad::take_committed(ui.ctx(), slid.id) {
+            let clamped = committed.clamp(low, high);
+            if (value.to_f64() - clamped).abs() > f64::EPSILON {
+                *value = N::from_f64(clamped);
+                slid.mark_changed();
+            }
+        }
         let typed = step_value(ui, value, range, step, field);
         let along = rail_position(value.to_f64(), low, high, ratios);
         let thumb = paint_rail(ui, &slid, along);

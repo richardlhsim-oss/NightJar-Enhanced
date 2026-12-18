@@ -130,6 +130,7 @@ public class CrashSafetyResetTest {
                 .putBoolean("checkbox_vendor_low_latency", true)
                 .putBoolean("checkbox_codec_performance", true)
                 .putBoolean("checkbox_phone_performance_hints", true)
+                .putString("list_decoder_cpu_warmup", "strong")
                 .commit();
         tombstone.edit().putString("CrashHostUuid", "crash-host").commit();
         app.getSharedPreferences("HostStreamProfiles", Context.MODE_PRIVATE).edit()
@@ -155,11 +156,15 @@ public class CrashSafetyResetTest {
         assertFalse(prefs.contains("checkbox_arr_fixed_timing"));
         assertFalse(prefs.contains("checkbox_experimental_chipset_tuning"));
         assertFalse(prefs.contains("list_hevc_low_latency_mode"));
+        assertFalse(prefs.contains("checkbox_disable_hevc_low_latency"));
+        assertEquals(PreferenceConfiguration.HEVC_LOW_LATENCY_AUTO, after.hevcLowLatency());
         assertFalse(prefs.contains("checkbox_covering_decoder_size"));
         assertFalse(prefs.contains("checkbox_codec_low_latency"));
         assertFalse(prefs.contains("checkbox_vendor_low_latency"));
         assertFalse(prefs.contains("checkbox_codec_performance"));
         assertFalse("phone performance hints must be disabled after crash reset", after.phonePerformanceHints);
+        assertEquals("off", after.decoderCpuWarmup);
+        assertFalse(prefs.contains("list_decoder_cpu_warmup"));
         assertNull("crashed host profile must be cleared",
                 app.getSharedPreferences("HostStreamProfiles", Context.MODE_PRIVATE).getString("crash-host", null));
     }

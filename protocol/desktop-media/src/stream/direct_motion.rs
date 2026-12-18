@@ -27,9 +27,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
-use nightjar_core::input::queue::FAST_MOUSE_FLOOR;
+use nightjar_core::input::queue::{InputQueue, FAST_MOUSE_FLOOR};
 use nightjar_core::session::InputHandle;
 use sdl3_sys::everything::*;
 
@@ -38,9 +38,12 @@ use crate::gamepad::{Action, Gamepads};
 
 /// Marks a click or wheel event that motion waits behind until the main loop has sent it.
 const ORDERED: u32 = 0x4E4A_4D4F;
-/// Marks a key, click or controller event the main loop handles itself: keys, clicks and
-/// controller events after it wait for it too (motion does not).
+/// Marks a key event the main loop handles itself: keys, clicks and controller events after it
+/// wait for it too (motion does not).
 const QUEUED: u32 = 0x4E4A_5155;
+/// Marks a controller/joystick event queued for the main loop; tracked separately from [`QUEUED`]
+/// so flushing SDL gamepad events during Windows USB forwarding clears only discarded pad events.
+const QUEUED_PAD: u32 = 0x4E4A_5150;
 /// Marks a window focus/visibility barrier (focus lost, minimized, hidden): holds both motion
 /// (`ordered`) and keys/clicks/controllers (`queued`) until the main loop processes it.
 const BARRIER: u32 = 0x4E4A_4252;
@@ -129,6 +132,23 @@ fn poller_sleep_ns(now_us: u64, last_pad_us: u64) -> u64 {
     }
 }
 
+/// Minimum sleep (ns) when clamping the controller poller for an imminent controller-mouse tick,
+/// preventing busy-spins while preserving 250 Hz tick phase during blocking presents.
+const MOUSE_TICK_SLEEP_FLOOR_NS: u64 = 250_000;
+
+/// Sleep duration (ns) for the controller poller thread, clamped to the next due 250 Hz
+/// controller-mouse tick when lent controller mouse emulation is active.
+fn poller_sleep_ns_with_mouse(now_us: u64, last_pad_us: u64, mouse_next: Option<std::time::Duration>) -> u64 {
+    let base = poller_sleep_ns(now_us, last_pad_us);
+    match mouse_next {
+        Some(next) => {
+            let clamped = next.as_nanos().min(u64::MAX as u128) as u64;
+            base.min(clamped.max(MOUSE_TICK_SLEEP_FLOOR_NS))
+        }
+        None => base,
+    }
+}
+
 /// The mouse speed setting as a factor.
 pub fn speed_factor(mouse_speed: u32) -> f32 {
     mouse_speed.clamp(25, 400) as f32 / 100.0
@@ -160,6 +180,7 @@ pub struct Rules {
 pub struct KeyRules {
     pub system_keys: bool,
     pub right_alt_as_meta: bool,
+    pub swap_macos_modifiers: bool,
 }
 
 /// The settings that map a click.
@@ -184,9 +205,10 @@ struct SentDown { keys: HashSet<u16>, buttons: HashSet<u8> }
 /// The main loop's controllers on loan.
 struct Lent(Gamepads);
 
-// SAFETY: another thread only calls `Gamepads::handle` on them (event fields, controller state and
-// the input queue, no SDL call through the controllers' handles), under `Frozen`'s lock, while the
-// main loop waits in the present without them.
+// SAFETY: another thread only calls `Gamepads::handle`, `Gamepads::mouse_active`,
+// `Gamepads::mouse_next_tick_in`, and `Gamepads::update_mouse_at` on them (event fields,
+// controller state, pure Rust mouse emulation, and the input queue; no SDL calls through
+// controller handles), under `Frozen`'s lock, while the main loop waits in the present without them.
 unsafe impl Send for Lent {}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -206,8 +228,10 @@ struct Shared {
     remainder: Mutex<(f32, f32)>,
     /// Clicks and wheel turns the main loop has not sent yet.
     ordered: AtomicU32,
-    /// Keys and controller events the main loop has not handled yet.
+    /// Keys and focus barriers the main loop has not handled yet.
     queued: AtomicU32,
+    /// Gamepad/joystick events the main loop has not handled yet (cleared on SDL gamepad flush).
+    queued_pads: Arc<AtomicU32>,
     frozen: Arc<Mutex<Frozen>>,
     sent_down: Mutex<SentDown>,
     sent_direct: AtomicU64,
@@ -270,7 +294,7 @@ fn direct_key(rules: Option<Rules>, held: (u32, u32), scancode: SDL_Scancode, mo
     if down && crate::shortcuts_runtime::key_action(crate::shortcuts::Scope::Stream, scancode, mods).is_some() {
         return None;
     }
-    key_input(scancode, mods, keys.system_keys, keys.right_alt_as_meta)
+    key_input(scancode, mods, keys.system_keys, keys.right_alt_as_meta, keys.swap_macos_modifiers)
 }
 
 /// Whether a click or wheel turn leaves from the filter (`own`: a mouse's, not touch, pen or the
@@ -319,7 +343,13 @@ unsafe fn route(shared: &Shared, event: &mut SDL_Event) -> bool {
     // SAFETY: union members read by event type.
     unsafe {
         let kind = SDL_EventType(event.r#type);
-        let held = (shared.ordered.load(Ordering::Acquire), shared.queued.load(Ordering::Acquire));
+        let held = (
+            shared.ordered.load(Ordering::Acquire),
+            shared
+                .queued
+                .load(Ordering::Acquire)
+                .saturating_add(shared.queued_pads.load(Ordering::Acquire)),
+        );
         let touchpad = shared.touchpad.load(Ordering::Acquire);
         let which = match kind {
             SDL_EVENT_MOUSE_MOTION => event.motion.which,
@@ -360,6 +390,10 @@ unsafe fn route(shared: &Shared, event: &mut SDL_Event) -> bool {
             SDL_EVENT_KEY_DOWN | SDL_EVENT_KEY_UP => {
                 let k = event.key;
                 let sent = shared.direct(|rules, _| {
+                    // Leave remote buttons, including Play/Pause, for the Control Center.
+                    if super::input::remote_key(cfg!(target_os = "tvos"), k.which) {
+                        return None;
+                    }
                     let key = direct_key(Some(rules), held, k.scancode, k.r#mod, k.down)?;
                     set_sent(&mut lock(&shared.sent_down).keys, key.code, k.down);
                     shared.input.input(|q| { let _ = q.send_keyboard(0x8000 | key.code, k.down, key.modifiers, key.flags); });
@@ -376,25 +410,30 @@ unsafe fn route(shared: &Shared, event: &mut SDL_Event) -> bool {
                 if lock(&shared.pad_activity).is_active(event) {
                     shared.last_pad_activity_us.store(nightjar_core::session::now_us(), Ordering::Relaxed);
                 }
-                let view: &SDL_Event = event;
                 let applied = shared.direct(|rules, frozen| {
                     let Lent(pads) = frozen.pads.as_mut().filter(|_| direct_pad(Some(rules), held))?;
-                    Some(shared.input.input(|q| pads.handle(view, q)))
+                    let action = shared.input.input(|q| pads.handle(&*event, q));
+                    if let Some(action) = action {
+                        // Publish `queued_pads` BEFORE releasing `Frozen` so the controller poller
+                        // thread cannot observe post-action state before `held` reflects it.
+                        mark(event, acted_mark(action), Some(&shared.queued_pads));
+                    }
+                    Some(action)
                 });
                 match applied {
                     Some(None) => {
                         shared.sent_input.fetch_add(1, Ordering::Relaxed);
                         return false;
                     }
-                    Some(Some(action)) => mark(event, acted_mark(action), Some(&shared.queued)),
-                    None => mark(event, QUEUED, Some(&shared.queued)),
+                    Some(Some(_)) => {}
+                    None => mark(event, QUEUED_PAD, Some(&shared.queued_pads)),
                 }
             }
             // A controller's later events wait until the main loop has opened or closed it.
-            SDL_EVENT_GAMEPAD_ADDED => mark(event, QUEUED, Some(&shared.queued)),
+            SDL_EVENT_GAMEPAD_ADDED => mark(event, QUEUED_PAD, Some(&shared.queued_pads)),
             SDL_EVENT_GAMEPAD_REMOVED => {
                 lock(&shared.pad_activity).remove_pad(event.gdevice.which.0);
-                mark(event, QUEUED, Some(&shared.queued));
+                mark(event, QUEUED_PAD, Some(&shared.queued_pads));
             }
             kind if is_barrier(kind) => mark_barrier(event, &shared.ordered, &shared.queued),
             _ => mark(event, 0, None),
@@ -438,16 +477,17 @@ fn release_one(count: &AtomicU32) {
 }
 
 /// The main loop is done with `event`: a marked one no longer holds others back.
-fn release(ordered: &AtomicU32, queued: &AtomicU32, event: &SDL_Event) {
+fn release(ordered: &AtomicU32, queued: &AtomicU32, queued_pads: &AtomicU32, event: &SDL_Event) {
     // SAFETY: every event starts with the common header.
     match unsafe { event.common.reserved } {
         ORDERED => release_one(ordered),
         QUEUED => release_one(queued),
+        QUEUED_PAD => release_one(queued_pads),
         BARRIER => {
             release_one(ordered);
             release_one(queued);
         }
-        mark if action_of(mark).is_some() => release_one(queued),
+        mark if action_of(mark).is_some() => release_one(queued_pads),
         _ => {}
     }
 }
@@ -613,6 +653,27 @@ fn global_poll_barrier() -> &'static Arc<PollBarrier> {
     BARRIER.get_or_init(|| Arc::new(PollBarrier::new()))
 }
 
+fn active_queued_pads() -> &'static Mutex<Option<Weak<AtomicU32>>> {
+    static ACTIVE: OnceLock<Mutex<Option<Weak<AtomicU32>>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+/// Flushes queued SDL joystick/gamepad events and resets the active [`DirectMotion`]'s
+/// `queued_pads` counter so discarded gamepad events never leak `queued` and block direct input.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn flush_gamepad_events() {
+    // SAFETY: called on the main thread while `PollBarrier` has suspended gamepad polling.
+    unsafe {
+        SDL_FlushEvents(
+            SDL_EVENT_JOYSTICK_AXIS_MOTION.0,
+            SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED.0,
+        );
+    }
+    if let Some(counter) = lock(active_queued_pads()).as_ref().and_then(Weak::upgrade) {
+        counter.store(0, Ordering::Release);
+    }
+}
+
 /// Enters an SDL gamepad/HID operation section if the gamepad subsystem is not currently
 /// suspended (e.g. during Windows `SDL_QuitSubSystem(SDL_INIT_GAMEPAD)` for USB forwarding).
 /// Keeps `begin_gamepad_subsystem_suspend` waiting until the returned guard drops.
@@ -654,12 +715,12 @@ struct Poller {
 }
 
 impl Poller {
-    fn start(last_pad_us: Arc<AtomicU64>) -> Option<Self> {
+    fn start(direct_shared: Arc<Shared>) -> Option<Self> {
         let state = Arc::new((Mutex::new(PollState::default()), Condvar::new()));
         let barrier = global_poll_barrier().clone();
         let shared = state.clone();
         let shared_barrier = barrier.clone();
-        match std::thread::Builder::new().name("nightjar-controllers".into()).spawn(move || poll_controllers(&shared, &last_pad_us, &shared_barrier)) {
+        match std::thread::Builder::new().name("nightjar-controllers".into()).spawn(move || poll_controllers(&shared, &direct_shared, &shared_barrier)) {
             Ok(thread) => Some(Self { state, barrier, thread: Some(thread) }),
             Err(e) => {
                 eprintln!("nightjar: controllers wait for the main loop: no thread to read them ({e})");
@@ -690,11 +751,73 @@ impl Drop for Poller {
     }
 }
 
+/// Advances lent controller-emulated mouse ticks under `frozen` (non-blocking `try_lock`) when
+/// `read_held() == (0, 0)` and `rules.pads` is active. Rechecks `read_held()` after acquiring
+/// `frozen` AND again inside `with_input` (after acquiring the potentially blocking input queue
+/// lock) immediately before advancing mouse state so focus barriers, queued keys, or controller
+/// actions published concurrently cannot be overtaken. Returns the remaining delay until the next
+/// 250 Hz tick when controller mouse emulation is active and eligible to send directly, or `None`.
+fn tick_frozen_controller_mouse(
+    frozen: &Mutex<Frozen>,
+    read_held: impl Fn() -> (u32, u32),
+    now: std::time::Instant,
+    with_input: impl FnOnce(&mut dyn FnMut(&mut InputQueue)),
+) -> Option<std::time::Duration> {
+    if read_held() != (0, 0) {
+        return None;
+    }
+    let mut guard = frozen.try_lock().ok()?;
+    let rules = guard.rules?;
+    if !direct_pad(Some(rules), read_held()) {
+        return None;
+    }
+    let Lent(pads) = guard.pads.as_mut()?;
+    if !pads.mouse_active() {
+        return None;
+    }
+    if pads.mouse_next_tick_in(now) == Some(std::time::Duration::ZERO) {
+        if !direct_pad(Some(rules), read_held()) {
+            return None;
+        }
+        let mut ticked = false;
+        with_input(&mut |q| {
+            // Recheck after acquiring the input queue lock so a focus barrier or queued key that
+            // arrived while waiting on the lock cannot be overtaken by a direct mouse tick.
+            if !direct_pad(Some(rules), read_held()) {
+                return;
+            }
+            pads.update_mouse_at(now, q);
+            ticked = true;
+        });
+        ticked.then(|| pads.mouse_next_tick_in(now)).flatten()
+    } else {
+        pads.mouse_next_tick_in(now)
+    }
+}
+
+/// Advances lent controller-emulated mouse ticks from the controller poller thread while the main
+/// loop blocks inside `present`. Returns the remaining delay until the next 250 Hz tick when
+/// controller mouse emulation is active and eligible to send directly, or `None` otherwise.
+fn tick_lent_controller_mouse(shared: &Shared, now: std::time::Instant) -> Option<std::time::Duration> {
+    let read_held = || {
+        (
+            shared.ordered.load(Ordering::Acquire),
+            shared
+                .queued
+                .load(Ordering::Acquire)
+                .saturating_add(shared.queued_pads.load(Ordering::Acquire)),
+        )
+    };
+    tick_frozen_controller_mouse(&shared.frozen, read_held, now, |run| {
+        shared.input.input(|q| run(q));
+    })
+}
+
 fn poll_loop(
     state: &(Mutex<PollState>, Condvar),
     last_pad_us: &AtomicU64,
     barrier: &PollBarrier,
-    mut update: impl FnMut(),
+    mut update: impl FnMut() -> Option<std::time::Duration>,
     mut sleep: impl FnMut(u64),
 ) {
     let (state, wake) = state;
@@ -709,8 +832,12 @@ fn poll_loop(
             }
         }
         let sleep_ns = if let Some(_in_update) = barrier.try_enter_update() {
-            update();
-            poller_sleep_ns(nightjar_core::session::now_us(), last_pad_us.load(Ordering::Relaxed))
+            let mouse_next = update();
+            poller_sleep_ns_with_mouse(
+                nightjar_core::session::now_us(),
+                last_pad_us.load(Ordering::Relaxed),
+                mouse_next,
+            )
         } else {
             POLL_IDLE_NS
         };
@@ -718,7 +845,7 @@ fn poll_loop(
     }
 }
 
-fn poll_controllers(state: &(Mutex<PollState>, Condvar), last_pad_us: &AtomicU64, barrier: &PollBarrier) {
+fn poll_controllers(state: &(Mutex<PollState>, Condvar), shared: &Shared, barrier: &PollBarrier) {
     // SAFETY: sets this thread's priority.
     if !unsafe { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH) } {
         let sdl = crate::sdl::error();
@@ -736,12 +863,16 @@ fn poll_controllers(state: &(Mutex<PollState>, Condvar), last_pad_us: &AtomicU64
     }
     poll_loop(
         state,
-        last_pad_us,
+        &shared.last_pad_activity_us,
         barrier,
         // SAFETY: SDL updates joysticks from any thread; their events go through the filter here.
         // `PollBarrier` guarantees the main thread is not tearing down or re-initializing
-        // `SDL_INIT_GAMEPAD` concurrently.
-        || unsafe { SDL_UpdateJoysticks() },
+        // `SDL_INIT_GAMEPAD` concurrently. Afterward, any due 250 Hz controller-mouse tick runs on
+        // the lent `Gamepads` so blocking presents never stall stick-driven cursor motion.
+        || {
+            unsafe { SDL_UpdateJoysticks() };
+            tick_lent_controller_mouse(shared, std::time::Instant::now())
+        },
         // SAFETY: plain high-resolution timer sleep (no CPU busy-spin).
         |sleep_ns| unsafe { SDL_DelayNS(sleep_ns) },
     );
@@ -776,6 +907,9 @@ pub struct DirectMotion {
     shell_keys: Option<super::system_keys::ShellKeyHook>,
     #[cfg(windows)]
     tab_guard: bool,
+    /// Gives the Mac's global shortcuts back when the stream or this filter drops.
+    #[cfg(target_os = "macos")]
+    mac_system_keys: Option<super::system_keys::macos::MacSystemKeysGuard>,
 }
 
 impl DirectMotion {
@@ -792,6 +926,7 @@ impl DirectMotion {
             remainder: Mutex::new((0.0, 0.0)),
             ordered: AtomicU32::new(0),
             queued: AtomicU32::new(0),
+            queued_pads: Arc::new(AtomicU32::new(0)),
             frozen: Arc::new(Mutex::new(Frozen::default())),
             sent_down: Mutex::new(SentDown::default()),
             sent_direct: AtomicU64::new(0),
@@ -804,6 +939,7 @@ impl DirectMotion {
         let direct_input = installed && std::env::var("NIGHTJAR_DIRECT_INPUT").map_or(true, |v| v.trim() != "0");
         let mut poller = None;
         if installed {
+            *lock(active_queued_pads()) = Some(Arc::downgrade(&shared.queued_pads));
             // The main loop's once-per-refresh pace used to merge a 4 or 8 kHz mouse's reports;
             // now the queue does, at most one packet per 0.5 ms.
             shared.input.input(|q| q.set_relative_motion_floor(FAST_MOUSE_FLOOR));
@@ -813,11 +949,22 @@ impl DirectMotion {
             eprintln!("nightjar: mouse motion through the main loop (NIGHTJAR_DIRECT_MOTION=0)");
         }
         if direct_input {
-            poller = Poller::start(shared.last_pad_activity_us.clone());
+            poller = Poller::start(shared.clone());
         } else if installed {
             eprintln!("nightjar: keys, clicks and controllers through the main loop (NIGHTJAR_DIRECT_INPUT=0)");
         }
-        Self { shared, installed, direct_input, poller, #[cfg(windows)] shell_keys: None, #[cfg(windows)] tab_guard: false }
+        Self {
+            shared,
+            installed,
+            direct_input,
+            poller,
+            #[cfg(windows)]
+            shell_keys: None,
+            #[cfg(windows)]
+            tab_guard: false,
+            #[cfg(target_os = "macos")]
+            mac_system_keys: None,
+        }
     }
 
     /// The keyboard grab ("Send system keys" while captured) changed: this stream's own hook
@@ -843,6 +990,28 @@ impl DirectMotion {
             }
         }
         grab
+    }
+
+    /// macOS: the stream holds the keyboard in `window` (its live SDL window) or no longer does.
+    /// The guard keeps ownership until this filter drops, so the Mac's global shortcuts are
+    /// restored even if `Streaming::finish` is bypassed.
+    #[cfg(target_os = "macos")]
+    pub fn set_mac_system_keys(&mut self, window: *mut SDL_Window, held: bool) {
+        if held {
+            // SAFETY: a live window on the main thread; SDL owns its NSWindow for the window's life.
+            let cocoa_window = unsafe {
+                SDL_GetPointerProperty(
+                    SDL_GetWindowProperties(window),
+                    SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
+                    std::ptr::null_mut(),
+                )
+            };
+            self.mac_system_keys
+                .get_or_insert_with(super::system_keys::macos::MacSystemKeysGuard::new);
+            super::system_keys::macos::hold(cocoa_window, true);
+        } else {
+            super::system_keys::macos::hold(std::ptr::null_mut(), false);
+        }
     }
 
     /// Whether the hook keeps the Tab of a stream hotkey Windows would take without the grab
@@ -890,7 +1059,7 @@ impl DirectMotion {
     /// Call once the main loop is done with `event` (every event it takes while streaming): a
     /// click, key or controller event it has sent, or the menu took, no longer holds others back.
     pub fn dispatched(&self, event: &SDL_Event) {
-        release(&self.shared.ordered, &self.shared.queued, event);
+        release(&self.shared.ordered, &self.shared.queued, &self.shared.queued_pads, event);
     }
 
     /// Lends the controllers until [`Loan::take_back`], around the main loop's present.
@@ -935,6 +1104,9 @@ impl DirectMotion {
 
     /// Takes keys and mouse buttons sent DOWN directly by the filter so `raise_all_keys()` releases them.
     pub fn take_sent_down(&self) -> (HashSet<u16>, HashSet<u8>) { take_sent_down_from(&self.shared.sent_down) }
+    /// Takes held Windows keys (`VK_LWIN`/`VK_RWIN`) sent DOWN by the filter so consumed stream
+    /// hotkeys can release them while other modifiers are still held.
+    pub fn take_sent_win_keys(&self) -> [Option<u16>; 2] { take_sent_win_keys_from(&self.shared.sent_down) }
     pub fn is_sent_key_down(&self, code: u16) -> bool { lock(&self.shared.sent_down).keys.contains(&code) }
     pub fn is_sent_button_down(&self, button: u8) -> bool { lock(&self.shared.sent_down).buttons.contains(&button) }
     /// Whether the filter sent a press that is still down, its event perhaps not handled yet.
@@ -947,6 +1119,11 @@ fn set_sent<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, item: T, down: bool) 
 
 fn take_sent_down_from(sent_down: &Mutex<SentDown>) -> (HashSet<u16>, HashSet<u8>) { let mut d = lock(sent_down); (std::mem::take(&mut d.keys), std::mem::take(&mut d.buttons)) }
 
+fn take_sent_win_keys_from(sent_down: &Mutex<SentDown>) -> [Option<u16>; 2] {
+    let mut d = lock(sent_down);
+    [d.keys.take(&0x5B), d.keys.take(&0x5C)]
+}
+
 impl Drop for DirectMotion {
     fn drop(&mut self) {
         // The controller thread ends first: none of its events reach a filter that is gone.
@@ -958,6 +1135,10 @@ impl Drop for DirectMotion {
         #[cfg(windows)]
         {
             self.shell_keys = None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_system_keys = None;
         }
     }
 }

@@ -194,3 +194,38 @@ fn mode_line_keeps_hdr_before_the_codec_when_the_line_is_long() {
     assert_eq!(mode_line(0, 1080, 60, 0x0200, false), None);
     assert_eq!(mode_line(1920, 1080, 0, 0x0200, false), None);
 }
+
+#[test]
+fn stream_menu_json_calls_honor_host_platform_hints() {
+    let mac_chord: serde_json::Value = serde_json::from_str(&json::call(
+        r#"{"op":"chord_label","keys":["WIN","Q"],"host_platform":"macos"}"#,
+    ))
+    .unwrap();
+    assert_eq!(mac_chord["ok"], "Cmd + Q");
+
+    let linux_chord: serde_json::Value = serde_json::from_str(&json::call(
+        r#"{"op":"chord_label","keys":["WIN","D"],"host_platform":"linux"}"#,
+    ))
+    .unwrap();
+    assert_eq!(linux_chord["ok"], "Super + D");
+
+    let mac_built_ins: serde_json::Value = serde_json::from_str(&json::call(
+        r#"{"op":"built_ins","saved":[],"host_platform":"macos"}"#,
+    ))
+    .unwrap();
+    let arr = mac_built_ins["ok"].as_array().unwrap();
+    assert!(arr.iter().any(|b| b["id"] == "switch_window" && b["label"] == "Cmd + Tab"));
+    assert!(!arr.iter().any(|b| b["id"] == "game_bar"));
+
+    let linux_picker: serde_json::Value = serde_json::from_str(&json::call(
+        r#"{"op":"picker","host_platform":"linux"}"#,
+    ))
+    .unwrap();
+    let win_cap = linux_picker["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["key"] == "WIN")
+        .unwrap();
+    assert_eq!(win_cap["label"], "Super");
+}

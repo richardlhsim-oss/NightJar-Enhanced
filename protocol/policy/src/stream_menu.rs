@@ -135,6 +135,7 @@ pub const TILES: &[Tile] = &[
     more("clipboard_receive"),
     more("host_menu"),
     more("usb_devices"),
+    more("waveform_haptics"),
     more("controller_settings"),
     more("guests"),
     more("controller_audio"),
@@ -357,13 +358,24 @@ pub mod json {
     #[serde(tag = "op", rename_all = "snake_case")]
     enum Request {
         /// The built-ins not saved under a name of their own, given each saved shortcut's keys.
-        BuiltIns { saved: Vec<Vec<String>> },
+        BuiltIns {
+            saved: Vec<Vec<String>>,
+            #[serde(default)]
+            host_platform: Option<String>,
+        },
         /// The key picker's keys.
-        Picker,
+        Picker {
+            #[serde(default)]
+            host_platform: Option<String>,
+        },
         /// A shortcut about to be saved: its keys in their saved names, or why it is refused.
         Validate { name: String, keys: Vec<String> },
         /// A chord's text, `Ctrl + Shift + Esc`.
-        ChordLabel { keys: Vec<String> },
+        ChordLabel {
+            keys: Vec<String>,
+            #[serde(default)]
+            host_platform: Option<String>,
+        },
         /// The header's line for the stream's mode ([`mode_line`]); null while it is not known.
         ModeLine { width: u32, height: u32, fps: u32, format: u32, hdr: bool },
         /// Each tile ID's label key ([`label`]), for the Control Center cards, Add, Return and the ways out.
@@ -406,22 +418,29 @@ pub mod json {
 
     fn answer(request: Request) -> Result<Value, Refusal> {
         Ok(match request {
-            Request::BuiltIns { saved } => {
+            Request::BuiltIns { saved, host_platform } => {
+                let platform = crate::http::HostPlatform::parse(host_platform.as_deref());
                 let saved: Vec<_> = saved.into_iter().map(|keys| shortcuts::Shortcut { id: String::new(), name: String::new(), keys }).collect();
-                Value::Array(shortcuts::built_ins(&saved).iter().map(|b| {
+                Value::Array(shortcuts::built_ins_for_platform(&saved, platform).iter().map(|b| {
                     let keys = keys(b.keys);
-                    json!({"id": b.id, "label": shortcuts::chord_label(&keys), "keys": keys})
+                    json!({"id": b.id, "label": shortcuts::chord_label_for_platform(&keys, platform), "keys": keys})
                 }).collect())
             }
-            Request::Picker => Value::Array(shortcuts::PICKER.iter().map(|key| {
-                json!({"key": key, "label": shortcuts::key_label(key), "modifier": shortcuts::is_modifier(key)})
-            }).collect()),
+            Request::Picker { host_platform } => {
+                let platform = crate::http::HostPlatform::parse(host_platform.as_deref());
+                Value::Array(shortcuts::PICKER.iter().map(|key| {
+                    json!({"key": key, "label": shortcuts::key_label_for_platform(key, platform), "modifier": shortcuts::is_modifier(key)})
+                }).collect())
+            }
             Request::Validate { name, keys } => {
                 let mut scratch = shortcuts::Shortcuts::default();
                 scratch.save(None, &name, &keys, "check")?;
                 json!(scratch.data[0].keys)
             }
-            Request::ChordLabel { keys } => json!(shortcuts::chord_label(&keys)),
+            Request::ChordLabel { keys, host_platform } => {
+                let platform = crate::http::HostPlatform::parse(host_platform.as_deref());
+                json!(shortcuts::chord_label_for_platform(&keys, platform))
+            }
             Request::ModeLine { width, height, fps, format, hdr } => json!(mode_line(width, height, fps, format, hdr)),
             Request::Labels => {
                 let ids = [CLOSE, ADD].into_iter().chain(TILES.iter().map(|t| t.id));

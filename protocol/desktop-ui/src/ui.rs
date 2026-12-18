@@ -4,6 +4,7 @@ mod about;
 mod backdrop;
 mod cards;
 mod chrome;
+mod color_lut;
 pub mod control_center;
 pub mod control_center_cards;
 mod controller_studio;
@@ -19,6 +20,8 @@ pub mod viewport_scale;
 pub mod feedback_hook;
 mod first_run;
 mod game;
+mod game_detail_cards;
+mod hdr_calibration;
 mod help;
 mod hero_stage;
 mod home;
@@ -30,12 +33,20 @@ mod launch_scene;
 mod latency_bench;
 mod library;
 mod navigation;
+pub mod numpad;
+pub mod onscreen_pad;
 mod pages;
 pub mod party_audio;
+pub mod pc_keyboard;
 pub(crate) mod pcs;
+mod popover;
+pub mod safe_area;
+mod search;
 mod settings;
+pub use settings::ios::touch_mode_name;
 mod settings_previews;
 mod spring;
+mod store_badges;
 pub mod stream_hud;
 mod types;
 mod widgets;
@@ -49,11 +60,13 @@ use crate::config::{
     step_zoom, AudioChannels, CardSize, CodecPreference, DecoderPreference, ErrorCorrection, HomeEnumLabel, HomeGroup, HomeLayout, HomeOrder, HostDisplay, Language,
     MouseMode, Overrides, Profiles, ReduceMotion, Settings, WindowMode, CONTROL_CENTER_SCALE_STEPS, UI_ZOOM_STEPS,
 };
-use crate::console::{self, EndAction, GameState, Playing, Source};
+use crate::console::{self, EndAction, GameState, Source};
 use crate::hosts::{Apps, Art, Handed, Host, Hosts, PcPowerStep, Reach, SleepStep, UpdateStep};
 use nightjar_policy::http::PcPower;
 use crate::strings::{en, tr, trf};
-use crate::stream_types::{pyrowave_bitrate_warning, stream_mode, Display};
+use crate::stream_types::{
+    Display, pyrowave_bitrate_warning, stream_mode, stream_mode_default_bitrate,
+};
 use crate::theme::*;
 use cards::*;
 use dialogs::*;
@@ -64,17 +77,20 @@ pub(crate) use widgets::{column, focus_ring, focus_ring_around, glass_behind, gr
 pub use widgets::{Combo, Tone};
 pub(crate) use chrome::{BACK_SIZE, PAGE_TITLE};
 use widgets::*;
+pub use hdr_calibration::{calibration_notice, HdrCalibrationNotice};
 pub use launch_scene::settings_line;
 pub use settings::{pick_display_choice, DISPLAY_CHOICES};
 /// The TV's warning for a stream above what its decoder is known to keep up with.
 pub mod tv_stream {
-    pub use super::settings::{fall_behind_warning, stream_may_fall_behind};
+    pub use super::settings::{
+        decoder_falling_behind_warning, fall_behind_warning, stream_may_fall_behind,
+    };
 }
 pub(crate) use icons::Icon;
 use navigation::{destination_icon, page_area};
 pub use types::{
-    Command, ConnectingView, Dialog, HubConflictChoice, Screen, View, WakeRelayView, WakingView,
-    DESTINATIONS, GUIDES,
+    Command, ConnectingView, Dialog, HubConflictChoice, Screen, UpdateCheckStatus, View,
+    WakeRelayView, WakingView, DESTINATIONS, GUIDES,
 };
 
 pub struct Launcher {
@@ -104,11 +120,16 @@ pub struct Launcher {
     custom_size: Option<Screen>,
     custom_fps: Option<Screen>,
     pub controller_key: String,
-    /// Drawn on a TV (the webOS app): Settings leaves out what only the desktop app does
-    /// (`settings::tv`).
+    /// Drawn on a TV (the webOS and Apple TV apps): Settings leaves out what only the desktop app
+    /// does (`settings::tv`).
     pub tv: bool,
+    /// Drawn on iOS / iPadOS: Settings hides desktop-only rows and exposes mobile touch,
+    /// orientation, on-screen controls, and haptics settings (`settings::ios`).
+    pub ios: bool,
     pub controller_mapping: crate::gamepad_types::Mapping,
     pub controller_test: bool,
+    /// Physical pad and start time for leaving input capture without a keyboard.
+    test_exit_hold: Option<(u8, f64)>,
     /// The device in the hand: what the button hints name.
     pub input_source: crate::input_source::InputSource,
     pub shortcuts: crate::shortcuts::Shortcuts,
@@ -145,6 +166,8 @@ pub struct Launcher {
     /// All games' genre and length filters, from IGDB's facts; None shows every game.
     genre_filter: Option<String>,
     length_filter: Option<nightjar_policy::game_info::library::Length>,
+    /// Currently open inverted filter/sort popover on All games, if any.
+    pub(crate) library_popover: Option<LibraryPopover>,
     /// The SteamGridDB and IGDB keys as Settings → Advanced edits them; taken in when a field is left.
     pub game_info_keys: nightjar_policy::game_info::job::Keys,
     /// The item to focus when the screen is drawn again after Back.
@@ -242,12 +265,34 @@ pub struct Launcher {
     pub files: files::Files,
     /// The latency benchmark page's test and results (`crate::latency_bench`); app/launcher.rs feeds it.
     pub latency_bench: crate::latency_bench_state::Bench,
+    /// Per-display HDR calibration store (`hdr-calibration.json`).
+    pub hdr_calibration_store: nightjar_policy::hdr_calibration::CalibrationStore,
+    /// Per-display 3D LUT color calibration store (`color-luts.json`).
+    pub color_lut_store: nightjar_policy::color_lut::ColorLutStore,
+    /// Last plain-English `.cube` import/save error displayed inside the Color LUT modal.
+    pub color_lut_error: Option<String>,
+    /// Whether the active display's `(sdr, hdr)` assigned `.njlut` asset file is missing on disk.
+    pub color_lut_missing_assets: (bool, bool),
+    /// Renderer/mode note shown when 3D LUT calibration cannot run on the active renderer.
+    pub color_lut_renderer_note: Option<String>,
+    /// Active 3-step interactive HDR calibration wizard state.
+    pub hdr_calibration: nightjar_policy::hdr_calibration::CalibrationSession,
+    /// Normalized display id (`DisplayMatcher::id`) for the window's active monitor.
+    pub current_display_id: String,
+    /// Human-readable display name for the window's active monitor.
+    pub current_display_name: String,
+    /// True while SDL or direct KMS HDR planes are presenting true HDR output for `Screen::HdrCalibration`.
+    pub hdr_calibration_output_hdr: bool,
+    /// Fallback notice shown under the calibration badge when `hdr_calibration_output_hdr` is false.
+    pub hdr_calibration_notice: HdrCalibrationNotice,
     /// A short notice over the launcher, such as the game quitting after leaving its stream.
     toast: Option<(String, std::time::Instant)>,
     /// The PIN lock; None in tests that do not look at it.
     pub pin: Option<crate::pin_ui::PinLock>,
     /// Live status of the desktop LAN wake relay, fed by `App`.
     pub wake_relay: WakeRelayView,
+    /// Live status of manual/automatic update checks, fed by `App`.
+    pub update_status: UpdateCheckStatus,
 }
 
 const CONTENT_MAX: f32 = 1760.0;
@@ -270,6 +315,20 @@ fn auto_zoom_now(ctx: &egui::Context) -> u32 {
 }
 
 impl Launcher {
+    /// Whether this platform and display offer VRR in the settings UI: matches `startup.rs`,
+    /// where Linux checks DRM `vrr_capable` (plus opt-in GR10 dock recovery), Windows queries the
+    /// DXGI swap chain, macOS requires a variable display + `NIGHTJAR_MAC_VRR=1`, and iOS leaves
+    /// `tearing_supported` off.
+    pub(in crate::ui) fn vrr_offered_for(tearing_supported: bool) -> bool {
+        tearing_supported
+    }
+
+    /// Whether the current display actually supports VRR right now (without Linux dock-recovery
+    /// opt-in overriding a negative connector capability check).
+    pub(in crate::ui) fn vrr_capable(&self) -> bool {
+        Self::vrr_offered_for(self.tearing_supported)
+    }
+
     pub fn new(settings: Settings, profiles: Profiles, shortcuts: crate::shortcuts::Shortcuts, display: Display) -> Self {
         let more_settings = settings.settings_more_open;
         Self {
@@ -292,9 +351,11 @@ impl Launcher {
             custom_size: None,
             custom_fps: None,
             controller_key: String::new(),
-            tv: false,
+            tv: cfg!(target_os = "tvos"),
+            ios: cfg!(target_os = "ios"),
             controller_mapping: crate::gamepad_types::Mapping::default(),
             controller_test: false,
+            test_exit_hold: None,
             input_source: crate::input_source::InputSource::None,
             shortcuts,
             recents: Vec::new(),
@@ -316,6 +377,7 @@ impl Launcher {
             library_filter: console::LibraryFilter::All,
             genre_filter: None,
             length_filter: None,
+            library_popover: None,
             game_info_keys: Default::default(),
             restore_key: None,
             cards: Vec::new(),
@@ -364,19 +426,96 @@ impl Launcher {
             neural: Default::default(),
             files: Default::default(),
             latency_bench: Default::default(),
+            hdr_calibration_store: Default::default(),
+            color_lut_store: Default::default(),
+            color_lut_error: None,
+            color_lut_missing_assets: (false, false),
+            color_lut_renderer_note: None,
+            hdr_calibration: Default::default(),
+            current_display_id: "default".into(),
+            current_display_name: String::new(),
+            hdr_calibration_output_hdr: false,
+            hdr_calibration_notice: HdrCalibrationNotice::None,
             toast: None,
             pin: None,
             wake_relay: WakeRelayView::default(),
+            update_status: UpdateCheckStatus::Idle,
         }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, view: View<'_>) -> Vec<Command> {
         let mut commands = Vec::new();
         let ctx = ui.ctx().clone();
+        feedback_hook::set_sounds_enabled(&ctx, self.settings.ui_sounds);
+        numpad::set_pad_active(
+            &ctx,
+            matches!(self.input_source, crate::input_source::InputSource::Pad(_)),
+        );
         if self.zoom_keys(&ctx) {
             commands.push(Command::SaveSettings);
         }
         self.sync_look(&ctx, view.hosts);
+        // What had focus before this frame: a TV's arrows go from it (`gui::tv_focus`).
+        let focus_before = ctx.memory(|m| m.focused());
+        // A TV never leaves nothing focused, or the remote has nothing to move from: egui drops
+        // focus on Escape (an Apple TV's Menu) and with a list's option when the list closes. Focus
+        // goes back at once to the page's item it was last on (what opened the list or menu); with
+        // that gone, a press puts it on the page's or dialog's first item, and does only that (a
+        // controller's first press does the same, `controller_key`).
+        if cfg!(target_os = "tvos") {
+            let last_id = Id::unique("tv-last-focus");
+            match focus_before {
+                // A page's or the chrome's item, not a list's option or a menu's row: those are
+                // gone once it closes, and focus goes back to what opened it.
+                Some(id)
+                    if ctx
+                        .read_response(id)
+                        .is_some_and(|r| r.layer_id.order <= egui::Order::Middle) =>
+                {
+                    ctx.data_mut(|d| d.insert_temp(last_id, id));
+                }
+                Some(_) => {}
+                None => {
+                    let pressed = ctx.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key {
+                                    key: Key::ArrowUp
+                                        | Key::ArrowDown
+                                        | Key::ArrowLeft
+                                        | Key::ArrowRight
+                                        | Key::Enter,
+                                    pressed: true,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+                    let last = ctx
+                        .data(|d| d.get_temp::<Id>(last_id))
+                        .filter(|id| ctx.read_response(*id).is_some());
+                    if !egui::Popup::is_any_open(&ctx) && (pressed || last.is_some()) {
+                        // Back at once on what opened the list or menu that closed; a press
+                        // with that gone puts it on the page's or dialog's first item.
+                        match last {
+                            Some(id) => ctx.memory_mut(|m| {
+                                m.request_focus(id);
+                                m.move_focus(egui::FocusDirection::None);
+                            }),
+                            None if matches!(self.dialog, Dialog::None) => self.focus_screen = true,
+                            None => self.focus_dialog = true,
+                        }
+                        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                    }
+                }
+            }
+        }
+        if self.screen == Screen::HdrCalibration {
+            self.hdr_calibration_overlay(&ctx, &mut commands);
+            self.draw_toast(&ctx);
+            return commands;
+        }
         #[cfg(any(test, feature = "demo-library"))]
         if let Some(menu) = self.demo_menu {
             self.demo_stream_menu(ui, menu);
@@ -432,9 +571,14 @@ impl Launcher {
         self.home_ready = console::has_library(&sources);
         self.no_pcs = view.hosts.list.is_empty();
         self.home_root = console::has_native_library(&sources);
-        // With a menu open, Escape (B) only closes it: the menu closes itself as it is drawn.
+        // With a menu, inverted popover, or controller numpad open, Escape (B) only closes it.
+        if self.screen != Screen::AllGames {
+            self.library_popover = None;
+        }
         let menu_open = egui::Popup::is_any_open(&ctx);
-        let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !menu_open;
+        let popover_open = self.library_popover.is_some();
+        let numpad_open = numpad::is_open(&ctx);
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !menu_open && !popover_open && !numpad_open;
         let pad = std::mem::take(&mut self.pad_back);
         // From Play until the stream takes the window, or a failed start's card: the launch scene
         // covers the launcher whole.
@@ -446,6 +590,7 @@ impl Launcher {
         }
         // On a settings page and on All games, Escape leaves the search before the page.
         if escape && view.connecting.is_none() && view.waking.is_none() && !(matches!(self.dialog, Dialog::None) && (self.escape_search() || self.escape_library_search())) {
+            feedback_hook::report(&ctx, nightjar_policy::ui_feedback_contract::Event::Back);
             self.back(&mut commands, pad);
         } else if view.connecting.is_none() && view.waking.is_none() {
             self.help_keys(&ctx, &mut commands);
@@ -475,17 +620,20 @@ impl Launcher {
         self.ambient.prepare(&ctx, want);
         let under = ui.painter().clone();
         let backdrop_slot = under.add(egui::Shape::Noop);
-        let margin = chrome::page_margin(full.width());
+        let (left, right) = chrome::page_margins(&ctx, full.width());
         let content = Rect::from_min_max(
-            Pos2::new(full.left() + margin, full.top() + chrome::PAGE_TOP),
-            Pos2::new(full.right() - margin, full.bottom() - 16.0),
+            Pos2::new(full.left() + left, full.top() + chrome::page_top(&ctx)),
+            Pos2::new(full.right() - right, full.bottom() - 16.0),
         );
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
         let ui = &mut child;
         self.cards.clear();
         // A menu by its card leaves the page as it is (it holds the input itself); a dialog dims it.
         let menu = matches!(self.dialog, Dialog::HostOptions { .. } | Dialog::PcSheet { .. } | Dialog::GameMenu { .. } | Dialog::HomeView | Dialog::ListView { .. }) && self.menu_anchor != Anchor::Center;
-        let blocked = (!matches!(self.dialog, Dialog::None) && !menu) || view.connecting.is_some() || view.waking.is_some();
+        let blocked = (!matches!(self.dialog, Dialog::None) && !menu)
+            || numpad_open
+            || view.connecting.is_some()
+            || view.waking.is_some();
         // Screens take focus only when nothing covers them.
         let held_focus = self.focus_screen;
         if blocked {
@@ -495,7 +643,7 @@ impl Launcher {
         let brand = self.top_bar(&ctx, &view, blocked, &mut commands);
         self.back_slot = None;
         // Every page scrolls whole beneath the chrome, so whatever is revealed rests below it.
-        self.scroll_inset = chrome::PAGE_TOP;
+        self.scroll_inset = chrome::page_top(&ctx);
         ui.add_enabled_ui(!blocked, |ui| {
             match self.screen {
                 Screen::Home => {
@@ -521,19 +669,26 @@ impl Launcher {
                             Screen::Help => self.help_page(ui, &view, &mut commands),
                             Screen::About => self.about_page(ui, &mut commands),
                             Screen::LatencyBenchmark => self.latency_benchmark_page(ui, &view, &mut commands),
-                            Screen::Home | Screen::Settings | Screen::HostSettings(_) | Screen::AppSettings(_) | Screen::ProfileSettings(_) => {}
+                            Screen::Home | Screen::Settings | Screen::HostSettings(_) | Screen::AppSettings(_) | Screen::ProfileSettings(_) | Screen::HdrCalibration => {}
                         }
                     });
                 }
             }
             // Back, once the page it leaves is drawn: the next one starts in its own scroll area.
             if std::mem::take(&mut self.back_pressed) {
+                feedback_hook::report(&ctx, nightjar_policy::ui_feedback_contract::Event::Back);
                 self.back(&mut commands, false);
             }
             self.paint_brand(&ctx, brand, logo);
             // What rose over its neighbours, under the chrome and whatever covers the page.
             glass::flush_deferred(ui);
-            under.set(backdrop_slot, egui::Shape::Vec(self.ambient.finish(&ctx)));
+            let bg_shapes = if self.screen == Screen::AllGames && self.search_open {
+                let _ = self.ambient.finish(&ctx);
+                search::backdrop_shapes(full)
+            } else {
+                self.ambient.finish(&ctx)
+            };
+            under.set(backdrop_slot, egui::Shape::Vec(bg_shapes));
             let veil = self.ambient.veil(&ctx, full, chrome::brand_rect(full), self.page_scrolled);
             ui.painter().with_clip_rect(full).extend(veil);
         });
@@ -543,6 +698,34 @@ impl Launcher {
             // The remembered item is gone (or not loaded yet): the first one takes focus.
             ctx.request_repaint();
         }
+        // Issue #330: LT / RT also switch main menu tabs after focused sliders and open numpads
+        // have had first dibs to consume the trigger keys.
+        if !blocked
+            && !menu_open
+            && !popover_open
+            && !numpad_open
+            && !ctx.text_edit_focused()
+            && self.screen != Screen::HdrCalibration
+        {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, numpad::KEY_TRIGGER_LEFT)) {
+                self.step_destination(&ctx, false, &mut commands);
+            } else if ctx
+                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, numpad::KEY_TRIGGER_RIGHT))
+            {
+                self.step_destination(&ctx, true, &mut commands);
+            }
+        }
+        if commands.iter().any(|c| {
+            matches!(
+                c,
+                Command::Launch { .. } | Command::LaunchInputOnly { .. }
+            )
+        }) {
+            feedback_hook::report(
+                &ctx,
+                nightjar_policy::ui_feedback_contract::Event::LaunchStart,
+            );
+        }
         // A or a screen reader's click in an open menu closes it as a mouse click does (egui only
         // closes on the pointer), so the next B leaves the page rather than closing a used menu.
         let activated = ctx.input(|i| i.key_pressed(Key::Enter)
@@ -551,10 +734,16 @@ impl Launcher {
             egui::Popup::close_all(&ctx);
         }
         self.dialogs(&ctx, &view, &mut commands);
+        numpad::show(&ctx);
         if let Some(waking_view) = &view.waking {
             waking(&ctx, waking_view, &mut commands);
         }
         self.button_hints(&ctx, &view);
+        if safe_area::uses_bottom_tab_bar(&ctx, full) {
+            self.bottom_tab_bar(&ctx, blocked, &mut commands);
+        } else if let Some(duo) = safe_area::duo(&ctx) {
+            self.side_rail(&ctx, duo, blocked, &mut commands);
+        }
         // A Files page left while it transfers: its transfers go on, and this opens it again. One
         // that failed meanwhile keeps it until the page shows the failure.
         let files_shown = match self.screen { Screen::Files(id) => Some(id), _ => None };
@@ -565,6 +754,16 @@ impl Launcher {
                 }
                 commands.push(Command::OpenFiles(host));
             }
+        // An Apple TV moves focus by row and column, past what egui's cone reaches. Menus,
+        // dialogs, the numpad and open lists keep their own keys.
+        if cfg!(target_os = "tvos")
+            && !self.panel_is_up(&view)
+            && !egui::Popup::is_any_open(&ctx)
+            && self.library_popover.is_none()
+            && !numpad::is_open(&ctx)
+        {
+            crate::gui::tv_focus(&ctx, focus_before);
+        }
         self.draw_toast(&ctx);
         commands
     }
@@ -589,8 +788,8 @@ impl Launcher {
         use backdrop::Want;
         match self.screen {
             Screen::Home => match &self.hero {
-                Some(hero) => home::ambient_for(view, hero.host, hero.app, &hero.title),
-                None => Want::Stage,
+                Some(hero) if self.settings.home_artwork => home::ambient_for(view, hero.host, hero.app, &hero.title),
+                _ => Want::Stage,
             },
             Screen::Game { host, app } => {
                 let game = sources.iter().find(|s| s.id == host).and_then(|s| s.library).and_then(|l| l.games.iter().find(|g| g.app_id == app));
@@ -614,6 +813,8 @@ impl Launcher {
     fn header(&mut self, ui: &mut Ui, view: &View<'_>, commands: &mut Vec<Command>) {
         let title = match self.screen {
             Screen::Home | Screen::Hosts | Screen::Settings | Screen::Help => return,
+            // Search stage renders its own circular close pill, bold heading, and magnified glass capsule.
+            Screen::AllGames if self.search_open => return,
             // The page itself is headed by the game's title, beside its cover.
             Screen::Game { .. } => String::new(),
             Screen::AllGames => tr("All games").to_owned(),
@@ -625,26 +826,42 @@ impl Launcher {
             Screen::StreamHotkeys => tr("Stream hotkeys").to_owned(),
             Screen::About => tr("About").to_owned(),
             Screen::LatencyBenchmark => tr("Latency benchmark").to_owned(),
+            Screen::HdrCalibration => tr("HDR display calibration").to_owned(),
         };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.set_min_height(chrome::BACK_SIZE);
-            // Back names where it leads when that is a destination's page, so a screen reader tells
-            // it from the destination of the same name in the row above.
-            let said = match self.screen {
-                Screen::Apps(_) if self.trail.last().is_none_or(|(s, _)| *s == Screen::Hosts) => en("Back to PCs"),
-                Screen::Profiles | Screen::Controllers | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark => en("Back to Settings"),
-                _ => en("Back"),
-            };
-            let (slot, _) = ui.allocate_exact_size(Vec2::splat(chrome::BACK_SIZE), Sense::hover());
+        // Back names where it leads when that is a destination's page, so a screen reader tells
+        // it from the destination of the same name in the row above.
+        let said = match self.screen {
+            Screen::Apps(_) if self.trail.last().is_none_or(|(s, _)| *s == Screen::Hosts) => en("Back to PCs"),
+            Screen::Profiles | Screen::Controllers | Screen::Shortcuts | Screen::StreamHotkeys | Screen::About | Screen::LatencyBenchmark | Screen::HdrCalibration => en("Back to Settings"),
+            _ => en("Back"),
+        };
+        // iPhone Duo's Back stands on the side rail: the row keeps no room for it, and a page with
+        // nothing else in its row has no row.
+        let on_rail = safe_area::duo(ui.ctx()).is_some();
+        if on_rail {
+            let slot = Rect::from_min_size(ui.cursor().min, Vec2::splat(chrome::BACK_SIZE));
             if self.sticky_back(ui, slot, tr(said)).clicked() {
                 self.back_pressed = true;
             }
-            if !title.is_empty() {
-                // A long name ends in an ellipsis before the page's actions.
-                let room = ui.available_width() - self.header_width - 2.0 * space::M;
+            if title.is_empty() {
+                return;
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.set_min_height(chrome::BACK_SIZE);
+            if !on_rail {
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(chrome::BACK_SIZE), Sense::hover());
+                if self.sticky_back(ui, slot, tr(said)).clicked() {
+                    self.back_pressed = true;
+                }
+            }
+            // A long name ends in an ellipsis before the page's actions.
+            let room = ui.available_width() - self.header_width - 2.0 * space::M;
+            // A folded Duo held upright has room for the actions alone: no title rather than three dots.
+            if !title.is_empty() && (!on_rail || room >= 2.0 * chrome::BACK_SIZE) {
                 ui.allocate_ui(vec2(room.max(0.0), chrome::BACK_SIZE), |ui| {
-                    ui.add(egui::Label::new(RichText::new(title).font(semibold(chrome::PAGE_TITLE)).color(PAPER)).truncate());
+                    ui.add(egui::Label::new(RichText::new(title).font(bold(chrome::PAGE_TITLE)).color(PAPER)).truncate());
                 });
             }
             self.actions(ui, view, commands);

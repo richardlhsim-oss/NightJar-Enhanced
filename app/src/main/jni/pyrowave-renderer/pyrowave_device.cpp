@@ -9,7 +9,7 @@ namespace pyrowave_renderer {
 bool Renderer::create(ANativeWindow *nativeWindow, int streamWidth, int streamHeight, int frameRate, float displayRefreshRate,
             float topRefreshRate, int pacingMode,
             bool fullChroma, bool tenBitOutput, bool fullRangeOutput, bool stretchOutput, int upscale, float sharpness,
-            bool preacquireSetting) {
+            bool preacquireSetting, bool requestFrontBuffer) {
     window = nativeWindow;
     upscaleMode = upscale;
     stretch = stretchOutput;
@@ -22,7 +22,9 @@ bool Renderer::create(ANativeWindow *nativeWindow, int streamWidth, int streamHe
     displayRefreshRateHz = displayRefreshRate;
     framePacingMode = pacingMode >= 0 && pacingMode <= HOST_TIMES_MODE ? pacingMode : 0;
     if (framePacingMode == HOST_TIMES_MODE && !createPresentClock(topRefreshRate)) framePacingMode = 0;
-    schedule.setFifoReady(framePacingMode != 0);
+    // Lowest latency and Balanced keep single-slot replace-with-latest semantics so stale frames
+    // never queue up; FPS-capped, Smoothest, and HostTimes preserve intermediate frames in a FIFO.
+    schedule.setFifoReady(framePacingMode != 0 && framePacingMode != BALANCED_MODE);
     const int64_t periodNs = displayRefreshRate > 1.0f && displayRefreshRate <= 1000.0f ?
             int64_t(1'000'000'000.0 / displayRefreshRate) : 16'666'667;
     presentTiming.configure(static_cast<PyroWavePresentTiming::Mode>(framePacingMode), periodNs);
@@ -33,9 +35,10 @@ bool Renderer::create(ANativeWindow *nativeWindow, int streamWidth, int streamHe
     submissionDiagnostics.configure();
     presentationDiagnostics.configure(submissionDiagnostics.isEnabled());
     pacingDiagnostics.configure(submissionDiagnostics.isEnabled());
+    frontBuffer = requestFrontBuffer && pacingMode == 0;
+    if (!apiVersionSupported() || !createInstanceAndSurface() || !createDevice() || !createSwapchain()) return false;
     configurePreacquire(preacquireSetting);
-    return apiVersionSupported() && createInstanceAndSurface() && createDevice() &&
-           createSwapchain() && checkDecoderLimits() && createDecoder() && createPlanes() &&
+    return checkDecoderLimits() && createDecoder() && createPlanes() &&
            createPipeline() && createUpscaler() && createFrameResources() && warmUpDecoder() &&
            startWorkers();
 }
@@ -77,6 +80,8 @@ bool Renderer::createInstanceAndSurface() {
     }
     if (tenBit && !colorspace) return false;
     if (colorspace) instanceExtensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
+    frontBuffer = frontBuffer && hasExtension(extensions, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (frontBuffer) instanceExtensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
     instanceInfo.enabledExtensionCount = uint32_t(instanceExtensions.size());
     instanceInfo.ppEnabledExtensionNames = instanceExtensions.data();
     if (!check(vk.CreateInstance(&instanceInfo, nullptr, &instance), "vkCreateInstance")) {
@@ -236,6 +241,8 @@ bool Renderer::createDevice() {
             deviceExtensions.push_back(VK_EXT_PRESENT_MODE_FIFO_LATEST_READY_EXTENSION_NAME);
         }
     }
+    frontBuffer = frontBuffer && hasExtension(extensions, VK_KHR_SHARED_PRESENTABLE_IMAGE_EXTENSION_NAME);
+    if (frontBuffer) deviceExtensions.push_back(VK_KHR_SHARED_PRESENTABLE_IMAGE_EXTENSION_NAME);
     if (displayTimingSupported) deviceExtensions.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
     // KHR present_id + present_wait provide no timestamp, and can signal for replaced images.
     // Sampling CLOCK_MONOTONIC after a wait would invent a per-frame presentation time.
@@ -275,7 +282,7 @@ bool Renderer::createDevice() {
     }
     if (tenBit && vk.SetHdrMetadataEXT == nullptr) LOGI("HDR metadata unavailable; HDR is signalled without it");
     displayTimingSupported = displayTimingSupported && vk.GetPastPresentationTimingGOOGLE != nullptr;
-    LOGI("Actual presentation timestamps: %s", displayTimingSupported ? "VK_GOOGLE_display_timing" : "unavailable");
+    frontBuffer = frontBuffer && vk.GetSwapchainStatusKHR != nullptr;
     // PyroWave's backend uses queue 0. Prefer a separate higher-priority
     // render queue from the same family, so no ownership transfers are needed.
     vk.GetDeviceQueue(device, queueFamily, 0, &decodeQueue);
@@ -455,56 +462,74 @@ void Renderer::destroy() {
         rp_present_clock_free(presentClock);
         presentClock = nullptr;
     }
+    bool deviceIdle = true;
     if (device != VK_NULL_HANDLE) {
-        vk.DeviceWaitIdle(device);
+        const VkResult idle = vk.DeviceWaitIdle(device);
+        deviceIdle = (idle == VK_SUCCESS || idle == VK_ERROR_DEVICE_LOST);
+        if (!deviceIdle) {
+            LOGE("PyroWave vkDeviceWaitIdle failed (%d); leaking device to protect in-flight GPU work", idle);
+        }
     }
     // PyroWave objects before the VkDevice they borrow.
-    if (decoder != nullptr) {
+    if (deviceIdle && decoder != nullptr) {
         pyrowave_decoder_destroy(decoder);
         decoder = nullptr;
     }
-    if (pyroDevice != nullptr) {
+    if (deviceIdle && pyroDevice != nullptr) {
         pyrowave_device_destroy(pyroDevice);
         pyroDevice = nullptr;
     }
     if (device != VK_NULL_HANDLE) {
-        destroySwapchainResources();
-        // A fence with an acquire's signal on the way must not be destroyed.
-        if (acquireFence != VK_NULL_HANDLE && swapchain != VK_NULL_HANDLE &&
-            !imageHold.release([this] { return settleAcquireFence(); })) {
-            LOGE("PyroWave acquire fence never signalled before teardown");
-        }
-        if (swapchain != VK_NULL_HANDLE) vk.DestroySwapchainKHR(device, swapchain, nullptr);
-        if (acquireFence != VK_NULL_HANDLE) vk.DestroyFence(device, acquireFence, nullptr);
-        if (startupFence != VK_NULL_HANDLE) vk.DestroyFence(device, startupFence, nullptr);
-        if (decodeTimeline != VK_NULL_HANDLE) vk.DestroySemaphore(device, decodeTimeline, nullptr);
-        if (decodeSemaphore != VK_NULL_HANDLE) vk.DestroySemaphore(device, decodeSemaphore, nullptr);
-        for (auto &slot : slots) {
-            if (slot.decodeFence != VK_NULL_HANDLE) vk.DestroyFence(device, slot.decodeFence, nullptr);
-        }
-        destroyWarpResources();
-        if (commandPool != VK_NULL_HANDLE) vk.DestroyCommandPool(device, commandPool, nullptr);
-        if (drawCommandPool != VK_NULL_HANDLE) vk.DestroyCommandPool(device, drawCommandPool, nullptr);
-        if (pipeline != VK_NULL_HANDLE) vk.DestroyPipeline(device, pipeline, nullptr);
-        if (upscalePipeline != VK_NULL_HANDLE) vk.DestroyPipeline(device, upscalePipeline, nullptr);
-        if (upscaleLayout != VK_NULL_HANDLE) vk.DestroyPipelineLayout(device, upscaleLayout, nullptr);
-        if (descriptorPool != VK_NULL_HANDLE) vk.DestroyDescriptorPool(device, descriptorPool, nullptr);
-        if (pipelineLayout != VK_NULL_HANDLE) vk.DestroyPipelineLayout(device, pipelineLayout, nullptr);
-        if (setLayout != VK_NULL_HANDLE) vk.DestroyDescriptorSetLayout(device, setLayout, nullptr);
-        if (sampler != VK_NULL_HANDLE) vk.DestroySampler(device, sampler, nullptr);
-        if (renderPass != VK_NULL_HANDLE) vk.DestroyRenderPass(device, renderPass, nullptr);
-        for (auto &slot : slots) {
-            if (slot.drawFence != VK_NULL_HANDLE) vk.DestroyFence(device, slot.drawFence, nullptr);
-            for (auto &plane : slot.planes) {
-                if (plane.view != VK_NULL_HANDLE) vk.DestroyImageView(device, plane.view, nullptr);
-                if (plane.image != VK_NULL_HANDLE) vk.DestroyImage(device, plane.image, nullptr);
-                if (plane.memory != VK_NULL_HANDLE) vk.FreeMemory(device, plane.memory, nullptr);
+        if (!deviceIdle) {
+            // Drain only any uploads whose fence has already signalled; leave device/instance
+            // untouched rather than freeing resources under unconfirmed GPU work.
+            destroyLutResources(false);
+            device = VK_NULL_HANDLE;
+            instance = VK_NULL_HANDLE;
+        } else {
+            destroySwapchainResources();
+            // A fence with an acquire's signal on the way must not be destroyed.
+            if (acquireFence != VK_NULL_HANDLE && swapchain != VK_NULL_HANDLE &&
+                !imageHold.release([this] { return settleAcquireFence(); })) {
+                LOGE("PyroWave acquire fence never signalled before teardown");
             }
+            if (swapchain != VK_NULL_HANDLE) vk.DestroySwapchainKHR(device, swapchain, nullptr);
+            if (acquireFence != VK_NULL_HANDLE) vk.DestroyFence(device, acquireFence, nullptr);
+            if (startupFence != VK_NULL_HANDLE) vk.DestroyFence(device, startupFence, nullptr);
+            if (decodeTimeline != VK_NULL_HANDLE) vk.DestroySemaphore(device, decodeTimeline, nullptr);
+            if (decodeSemaphore != VK_NULL_HANDLE) vk.DestroySemaphore(device, decodeSemaphore, nullptr);
+            for (auto &slot : slots) {
+                if (slot.decodeFence != VK_NULL_HANDLE) vk.DestroyFence(device, slot.decodeFence, nullptr);
+            }
+            destroyWarpResources();
+            destroyLutResources(true);
+            if (commandPool != VK_NULL_HANDLE) vk.DestroyCommandPool(device, commandPool, nullptr);
+            if (drawCommandPool != VK_NULL_HANDLE) vk.DestroyCommandPool(device, drawCommandPool, nullptr);
+            if (pipeline != VK_NULL_HANDLE) vk.DestroyPipeline(device, pipeline, nullptr);
+            if (upscalePipeline != VK_NULL_HANDLE) vk.DestroyPipeline(device, upscalePipeline, nullptr);
+            if (upscaleLayout != VK_NULL_HANDLE) vk.DestroyPipelineLayout(device, upscaleLayout, nullptr);
+            if (descriptorPool != VK_NULL_HANDLE) vk.DestroyDescriptorPool(device, descriptorPool, nullptr);
+            if (pipelineLayout != VK_NULL_HANDLE) vk.DestroyPipelineLayout(device, pipelineLayout, nullptr);
+            if (setLayout != VK_NULL_HANDLE) vk.DestroyDescriptorSetLayout(device, setLayout, nullptr);
+            if (sampler != VK_NULL_HANDLE) vk.DestroySampler(device, sampler, nullptr);
+            if (renderPass != VK_NULL_HANDLE) vk.DestroyRenderPass(device, renderPass, nullptr);
+            for (auto &slot : slots) {
+                if (slot.drawFence != VK_NULL_HANDLE) vk.DestroyFence(device, slot.drawFence, nullptr);
+                for (auto &plane : slot.planes) {
+                    if (plane.view != VK_NULL_HANDLE) vk.DestroyImageView(device, plane.view, nullptr);
+                    if (plane.image != VK_NULL_HANDLE) vk.DestroyImage(device, plane.image, nullptr);
+                    if (plane.memory != VK_NULL_HANDLE) vk.FreeMemory(device, plane.memory, nullptr);
+                }
+            }
+            vk.DestroyDevice(device, nullptr);
+            device = VK_NULL_HANDLE;
         }
-        vk.DestroyDevice(device, nullptr);
-        device = VK_NULL_HANDLE;
     }
     if (instance != VK_NULL_HANDLE) {
+        // The next stream may reconnect MediaCodec directly to this same Surface.
+        if (presentMode.load() == VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR && !nwds::restoreBufferQueue(window)) {
+            LOGW("Could not restore the Android buffer queue after shared presentation");
+        }
         if (surface != VK_NULL_HANDLE) vk.DestroySurfaceKHR(instance, surface, nullptr);
         vk.DestroyInstance(instance, nullptr);
         instance = VK_NULL_HANDLE;

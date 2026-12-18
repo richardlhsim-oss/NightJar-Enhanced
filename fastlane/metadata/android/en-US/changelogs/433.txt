@@ -1,0 +1,5 @@
+- Stronger pairing, faster mobile encryption, and cleaner recovery with Rubylight 7.4+.
+- Audio-to-haptics and USB waveform haptics for DualSense and Razer Kishi controllers.
+- Interactive HDR display calibration, stick calibration, and built-in host Web Console.
+- Controller radial menu, draggable HUD overlay, PC home screen widget, and encrypted backups.
+- Smoother Balanced pacing, clock-synced latency readout, and reliability fixes.

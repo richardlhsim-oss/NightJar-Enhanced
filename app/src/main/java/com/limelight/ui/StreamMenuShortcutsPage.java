@@ -31,6 +31,7 @@ final class StreamMenuShortcutsPage {
     // The shortcut being edited (null for a new one), and the editor's name and keys in their saved names.
     private KeyboardShortcuts.Shortcut editing;
     private String draftName = "";
+    private String hostPlatform;
     private final List<String> draftKeys = new ArrayList<>();
     private TextView draftChord, draftError;
     private final Map<String, MaterialButton> keyCaps = new HashMap<>();
@@ -63,6 +64,10 @@ final class StreamMenuShortcutsPage {
         onOpenEditor.run();
     }
 
+    void setHostPlatform(String hostPlatform) {
+        this.hostPlatform = hostPlatform;
+    }
+
     // The shortcuts page: the user's, in their order, then the built-ins not saved under a name of their own, Add, then a
     // row to edit each. The user's come first so a new built-in never pushes them along (nightjar#61).
     TextView renderShortcuts() {
@@ -72,14 +77,14 @@ final class StreamMenuShortcutsPage {
         for (KeyboardShortcuts.Shortcut shortcut : saved) keys.add(names(shortcut.keys()));
         List<StreamMenuModel.BuiltIn> builtIns;
         try {
-            builtIns = StreamMenuModel.builtIns(keys);
+            builtIns = StreamMenuModel.builtIns(keys, hostPlatform);
         } catch (StreamMenuModel.Refused e) {
             failure = sheet.addNote(sheet.addGroup(), activity.getString(R.string.stream_menu_model_failed, e.getMessage()), true);
             builtIns = new ArrayList<>();
         }
         TileGrid tiles = sheet.addTileGrid();
         for (KeyboardShortcuts.Shortcut shortcut : saved) {
-            MaterialButton tile = tiles.addTile(R.drawable.ic_keyboard, shortcut.name, keysUnder(shortcut), null, null);
+            MaterialButton tile = tiles.addTile(R.drawable.ic_keyboard, shortcut.name, keysUnder(shortcut, hostPlatform), null, null);
             tile.setOnClickListener(view -> shortcuts.send(shortcut.keys()));
             if (tiles.getChildCount() == 1) sheet.setFirstAction(tile);
         }
@@ -97,7 +102,7 @@ final class StreamMenuShortcutsPage {
         if (saved.isEmpty()) return failure;
         sheet.addSection(R.string.desktop_controls_edit_shortcuts);
         for (KeyboardShortcuts.Shortcut shortcut : saved) {
-            MaterialButton row = sheet.addAction(R.drawable.ic_edit, shortcut.name, chordText(shortcut.keys()));
+            MaterialButton row = sheet.addAction(R.drawable.ic_edit, shortcut.name, chordText(shortcut.keys(), hostPlatform));
             row.setOnClickListener(view -> edit(shortcut));
         }
         return failure;
@@ -128,7 +133,7 @@ final class StreamMenuShortcutsPage {
         group.addView(draftChord);
         List<StreamMenuModel.Key> picker;
         try {
-            picker = StreamMenuModel.picker();
+            picker = StreamMenuModel.picker(hostPlatform);
         } catch (StreamMenuModel.Refused e) {
             failure = sheet.addNote(group, activity.getString(R.string.stream_menu_model_failed, e.getMessage()), true);
             picker = new ArrayList<>();
@@ -141,7 +146,7 @@ final class StreamMenuShortcutsPage {
         Set<String> offered = new HashSet<>();
         for (StreamMenuModel.Key key : picker) offered.add(key.name);
         for (String key : new ArrayList<>(draftKeys)) {
-            if (!offered.contains(key)) addCap(caps, key, keyText(key));
+            if (!offered.contains(key)) addCap(caps, key, keyText(key, hostPlatform));
         }
         for (StreamMenuModel.Key key : picker) addCap(caps, key.name, key.label);
         draftError = sheet.addNote(group, "", true);
@@ -169,7 +174,7 @@ final class StreamMenuShortcutsPage {
         String[] keys = draftKeys.toArray(new String[0]);
         try {
             if (keys.length == 0) throw new StreamMenuModel.Refused("chord_length", "");
-            String name = draftName.trim().isEmpty() ? StreamMenuModel.chordLabel(keys) : draftName.trim();
+            String name = draftName.trim().isEmpty() ? StreamMenuModel.chordLabel(keys, hostPlatform) : draftName.trim();
             String[] checked = StreamMenuModel.validate(name, keys);
             int[] codes = KeyboardShortcuts.parseChord(String.join("+", checked));
             List<KeyboardShortcuts.Shortcut> list = new ArrayList<>(shortcuts.saved());
@@ -188,7 +193,7 @@ final class StreamMenuShortcutsPage {
             if ("chord_length".equals(code)) draftError.setText(R.string.stream_shortcut_pick_keys);
             // The key that cannot go in a shortcut, as its cap shows it, so it can be taken out.
             else if ("unsupported_key".equals(code) && !detail.isEmpty()) {
-                draftError.setText(activity.getString(R.string.stream_shortcut_key_unsupported, keyText(detail)));
+                draftError.setText(activity.getString(R.string.stream_shortcut_key_unsupported, keyText(detail, hostPlatform)));
             } else draftError.setText(R.string.keyboard_shortcuts_invalid);
             draftError.setVisibility(android.view.View.VISIBLE);
         }
@@ -196,15 +201,23 @@ final class StreamMenuShortcutsPage {
 
     /** The keys under a shortcut's name, or null when the name already says them (a shortcut saved unnamed). */
     static String keysUnder(KeyboardShortcuts.Shortcut shortcut) {
-        String keys = chordText(shortcut.keys());
+        return keysUnder(shortcut, null);
+    }
+
+    static String keysUnder(KeyboardShortcuts.Shortcut shortcut, String hostPlatform) {
+        String keys = chordText(shortcut.keys(), hostPlatform);
         return keys.equals(shortcut.name) ? null : keys;
     }
 
     // The keys' text the model gives, as Ctrl + Shift + Esc; the saved names when it cannot.
     static String chordText(int[] keys) {
+        return chordText(keys, null);
+    }
+
+    static String chordText(int[] keys, String hostPlatform) {
         String[] names = names(keys);
         try {
-            return StreamMenuModel.chordLabel(names);
+            return StreamMenuModel.chordLabel(names, hostPlatform);
         } catch (StreamMenuModel.Refused e) {
             return String.join(" + ", names);
         }
@@ -215,9 +228,9 @@ final class StreamMenuShortcutsPage {
     }
 
     // A key's cap text from the model; its saved name when the model cannot say.
-    private static String keyText(String key) {
+    private static String keyText(String key, String hostPlatform) {
         try {
-            return StreamMenuModel.chordLabel(new String[] {key});
+            return StreamMenuModel.chordLabel(new String[] {key}, hostPlatform);
         } catch (StreamMenuModel.Refused e) {
             return key;
         }
@@ -258,7 +271,7 @@ final class StreamMenuShortcutsPage {
         String text = "—";
         if (!draftKeys.isEmpty()) {
             try {
-                text = StreamMenuModel.chordLabel(draftKeys.toArray(new String[0]));
+                text = StreamMenuModel.chordLabel(draftKeys.toArray(new String[0]), hostPlatform);
             } catch (StreamMenuModel.Refused e) {
                 text = String.join(" + ", draftKeys);
             }

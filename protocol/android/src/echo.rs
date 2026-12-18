@@ -15,12 +15,15 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 
-use jni::objects::{JClass, JShortArray};
-use jni::sys::{jboolean, jint, jintArray, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use jni::objects::{JClass, JShortArray};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jintArray, jlong};
 use sonora::config::{EchoCanceller, HighPassFilter, MaxProcessingRate, Pipeline};
 use sonora::{AudioProcessing, Config, StreamConfig};
+
+use crate::slab::{Slab, lock};
 
 /// The rate of the stream's sound and of the microphone.
 pub const RATE: usize = 48_000;
@@ -96,7 +99,7 @@ impl Canceller {
         if channels == 0 {
             return;
         }
-        let mut reference = self.reference.lock().unwrap();
+        let mut reference = lock(&self.reference);
         for frame in pcm.chunks_exact(channels) {
             let sum: i32 = frame.iter().map(|&s| i32::from(s)).sum();
             reference.queued.push_back((sum / channels as i32) as i16);
@@ -110,7 +113,7 @@ impl Canceller {
     /// Drops the queued sound: the microphone starts reading again after a pause, and what
     /// played meanwhile is in none of its frames.
     pub fn restart(&self) {
-        self.reference.lock().unwrap().queued.clear();
+        lock(&self.reference).queued.clear();
     }
 
     /// Takes the stream's sound out of one microphone frame in place. `pcm` is whole 10 ms
@@ -119,14 +122,14 @@ impl Canceller {
         if pcm.is_empty() || !pcm.len().is_multiple_of(FRAME) {
             return false;
         }
-        let mut processing = self.processing.lock().unwrap();
+        let mut processing = lock(&self.processing);
         let Processing {
             apm,
             render,
             scratch,
         } = &mut *processing;
         let output_ms = {
-            let mut reference = self.reference.lock().unwrap();
+            let mut reference = lock(&self.reference);
             let whole = reference.queued.len() / FRAME * FRAME;
             render.clear();
             render.extend(reference.queued.drain(..whole));
@@ -150,10 +153,27 @@ impl Canceller {
     /// AEC3's echo return loss enhancement in dB and its delay estimate in ms, once it has them,
     /// and whether the renderer handed over any sound at all.
     pub fn stats(&self) -> (Option<f64>, Option<i32>, bool) {
-        let heard = self.reference.lock().unwrap().heard;
-        let processing = self.processing.lock().unwrap();
+        let heard = lock(&self.reference).heard;
+        let processing = lock(&self.processing);
         let stats = processing.apm.statistics();
         (stats.echo_return_loss_enhancement, stats.delay_ms, heard)
+    }
+}
+
+static CANCELLERS: Slab<Canceller> = Slab::new();
+static ACTIVE_CANCELLER: AtomicI64 = AtomicI64::new(0);
+
+/// Feeds decoded host playback directly into the active canceller without copying through Java.
+pub(crate) fn tap_reference(pcm: &[i16], channels: usize, sample_rate: u32, output_ms: i32) {
+    if sample_rate != RATE as u32 || channels == 0 || pcm.is_empty() {
+        return;
+    }
+    let handle = ACTIVE_CANCELLER.load(Ordering::Acquire);
+    if handle <= 0 {
+        return;
+    }
+    if let Some(canceller) = CANCELLERS.get(handle) {
+        canceller.reference(pcm, channels, output_ms);
     }
 }
 
@@ -161,19 +181,16 @@ thread_local! {
     static SCRATCH: RefCell<Vec<i16>> = const { RefCell::new(Vec::new()) };
 }
 
-/// # Safety
-/// `handle` is 0 or a live handle from `nativeCreate`; EchoCanceller.java keeps it so.
-unsafe fn canceller<'a>(handle: jlong) -> Option<&'a Canceller> {
-    // SAFETY: caller guarantees `handle` is 0 or a live `Canceller` pointer.
-    unsafe { (handle as *const Canceller).as_ref() }
-}
-
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoCreate(
     _: JNIEnv,
     _: JClass,
 ) -> jlong {
-    Box::into_raw(Box::new(Canceller::new())) as jlong
+    let handle = CANCELLERS.insert(Canceller::new());
+    if handle > 0 {
+        ACTIVE_CANCELLER.store(handle, Ordering::Release);
+    }
+    handle
 }
 
 #[unsafe(no_mangle)]
@@ -186,21 +203,22 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoReference
     channels: jint,
     output_ms: jint,
 ) {
-    // SAFETY: EchoCanceller.java passes a live handle under its reference lock.
-    let Some(canceller) = (unsafe { canceller(handle) }) else {
+    let Some(canceller) = CANCELLERS.get(handle) else {
         return;
     };
-    if pcm.is_null()
-        || length <= 0
+    if length <= 0
         || channels <= 0
-        || env.get_array_length(&pcm).unwrap_or(0) < length
+        || !crate::bridge::array_len(&env, &pcm).is_some_and(|n| n >= length as usize)
     {
         return;
     }
-    SCRATCH.with_borrow_mut(|samples| {
+    SCRATCH.with(|cell| {
+        let Ok(mut samples) = cell.try_borrow_mut() else {
+            return;
+        };
         samples.resize(length as usize, 0);
-        if env.get_short_array_region(&pcm, 0, samples).is_ok() {
-            canceller.reference(samples, channels as usize, output_ms);
+        if crate::bridge::read_shorts(&env, &pcm, samples.as_mut_slice()) {
+            canceller.reference(samples.as_slice(), channels as usize, output_ms);
         }
     });
 }
@@ -213,23 +231,22 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoProcess(
     pcm: JShortArray,
     samples: jint,
 ) -> jboolean {
-    // SAFETY: EchoCanceller.java passes a live handle under its capture lock.
-    let Some(canceller) = (unsafe { canceller(handle) }) else {
+    let Some(canceller) = CANCELLERS.get(handle) else {
         return JNI_FALSE;
     };
-    if pcm.is_null() || samples <= 0 || env.get_array_length(&pcm).unwrap_or(0) < samples {
+    if samples <= 0 || !crate::bridge::array_len(&env, &pcm).is_some_and(|n| n >= samples as usize)
+    {
         return JNI_FALSE;
     }
-    SCRATCH.with_borrow_mut(|frame| {
+    SCRATCH.with(|cell| {
+        let Ok(mut frame) = cell.try_borrow_mut() else {
+            return JNI_FALSE;
+        };
         frame.resize(samples as usize, 0);
-        let done = env.get_short_array_region(&pcm, 0, frame).is_ok()
-            && canceller.process(frame)
-            && env.set_short_array_region(&pcm, 0, frame).is_ok();
-        if done {
-            JNI_TRUE
-        } else {
-            JNI_FALSE
-        }
+        let done = crate::bridge::read_shorts(&env, &pcm, frame.as_mut_slice())
+            && canceller.process(frame.as_mut_slice())
+            && crate::bridge::write_shorts(&env, &pcm, frame.as_slice());
+        if done { JNI_TRUE } else { JNI_FALSE }
     })
 }
 
@@ -239,8 +256,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoRestart(
     _: JClass,
     handle: jlong,
 ) {
-    // SAFETY: as in nativeProcess.
-    if let Some(canceller) = unsafe { canceller(handle) } {
+    if let Some(canceller) = CANCELLERS.get(handle) {
         canceller.restart();
     }
 }
@@ -252,9 +268,9 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoStats(
     _: JClass,
     handle: jlong,
 ) -> jintArray {
-    // SAFETY: as in nativeProcess.
-    let (erle, delay, heard) =
-        unsafe { canceller(handle) }.map_or((None, None, false), Canceller::stats);
+    let (erle, delay, heard) = CANCELLERS
+        .get(handle)
+        .map_or((None, None, false), |c| c.stats());
     // {ERLE measured, ERLE in tenths of a dB (negative when it added echo), delay or -1, heard}.
     let erle = erle.filter(|value| value.is_finite());
     let values = [
@@ -263,13 +279,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoStats(
         delay.unwrap_or(-1),
         jint::from(heard),
     ];
-    match env.new_int_array(values.len() as jint) {
-        Ok(array) => {
-            let _ = env.set_int_array_region(&array, 0, &values);
-            array.into_raw()
-        }
-        Err(_) => std::ptr::null_mut(),
-    }
+    crate::bridge::new_int_array(&env, &values)
 }
 
 #[unsafe(no_mangle)]
@@ -278,11 +288,8 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_echoDestroy(
     _: JClass,
     handle: jlong,
 ) {
-    if handle != 0 {
-        // SAFETY: EchoCanceller.java destroys a handle once, holding both its locks, after
-        // which no call can pass it again.
-        drop(unsafe { Box::from_raw(handle as *mut Canceller) });
-    }
+    let _ = ACTIVE_CANCELLER.compare_exchange(handle, 0, Ordering::AcqRel, Ordering::Acquire);
+    CANCELLERS.remove(handle);
 }
 
 #[cfg(test)]
@@ -460,5 +467,73 @@ mod tests {
             vec![200, -100]
         );
         assert_eq!(reference.output_ms, 12);
+    }
+
+    #[test]
+    fn slab_handles_create_lookup_remove_and_reject_invalid_handles() {
+        let handle = CANCELLERS.insert(Canceller::new());
+        assert!(handle > 0);
+        assert!(CANCELLERS.get(handle).is_some());
+        assert!(CANCELLERS.remove(handle));
+        assert!(!CANCELLERS.remove(handle));
+        assert!(CANCELLERS.get(handle).is_none());
+        assert!(CANCELLERS.get(0).is_none());
+        assert!(CANCELLERS.get(-1).is_none());
+        assert!(!CANCELLERS.remove(0));
+        assert!(!CANCELLERS.remove(-1));
+    }
+
+    #[test]
+    fn active_canceller_tap_reference_feeds_canceller_without_jni_and_honors_lifecycle() {
+        let h1 = CANCELLERS.insert(Canceller::new());
+        assert!(h1 > 0);
+        ACTIVE_CANCELLER.store(h1, Ordering::Release);
+
+        // Mismatched sample rate or zero channels must be ignored harmlessly.
+        tap_reference(&[1000, -1000], 2, 44_100, 10);
+        tap_reference(&[1000, -1000], 0, RATE as u32, 10);
+
+        // Feeding 10ms at 48kHz stereo populates the canceller's reference queue directly.
+        let stereo_frame = vec![4000i16; FRAME * 2];
+        tap_reference(&stereo_frame, 2, RATE as u32, 12);
+        {
+            let c = CANCELLERS.get(h1).expect("active canceller");
+            let r = lock(&c.reference);
+            assert_eq!(r.queued.len(), FRAME);
+        }
+
+        // Removing an older handle must never clobber a newer active canceller.
+        let h2 = CANCELLERS.insert(Canceller::new());
+        ACTIVE_CANCELLER.store(h2, Ordering::Release);
+        let _ = ACTIVE_CANCELLER.compare_exchange(h1, 0, Ordering::AcqRel, Ordering::Acquire);
+        CANCELLERS.remove(h1);
+        assert_eq!(ACTIVE_CANCELLER.load(Ordering::Acquire), h2);
+
+        let _ = ACTIVE_CANCELLER.compare_exchange(h2, 0, Ordering::AcqRel, Ordering::Acquire);
+        CANCELLERS.remove(h2);
+        assert_eq!(ACTIVE_CANCELLER.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn poisoned_mutexes_recover_without_panicking() {
+        let canceller = std::sync::Arc::new(Canceller::new());
+        let poison_ref = std::sync::Arc::clone(&canceller);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_ref.reference.lock().unwrap();
+            panic!("simulated reference panic");
+        })
+        .join();
+        let poison_proc = std::sync::Arc::clone(&canceller);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_proc.processing.lock().unwrap();
+            panic!("simulated processing panic");
+        })
+        .join();
+
+        canceller.reference(&[100, 300], 2, 10);
+        assert!(canceller.stats().2);
+        let mut frame = vec![0i16; FRAME];
+        assert!(canceller.process(&mut frame));
+        canceller.restart();
     }
 }

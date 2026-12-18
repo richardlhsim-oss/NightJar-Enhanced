@@ -4,7 +4,7 @@
 mod tls;
 mod transfer;
 
-pub(crate) use tls::{io_tls_error, tls_config, tls_error};
+pub(crate) use tls::{io_tls_error, tls_config, tls_config_observe_server_cert, tls_error};
 pub(crate) use transfer::{Upload, download, download_optional, upload};
 use transfer::{CONTINUE_WAIT, ContinueBy, continue_elapsed};
 #[cfg(test)]
@@ -22,20 +22,16 @@ use std::time::Duration;
 
 static USER_AGENT: OnceLock<String> = OnceLock::new();
 
-/// Names the app's version in every request's `User-Agent`, `Nightjar/<version>`; until it is
-/// set (tools and tests) the header is plain `Nightjar`. The first call wins.
+/// Every request's `User-Agent` is plain `Nightjar`, with no version: hosts and GitHub learn
+/// nothing about which Nightjar version asked. `version` is accepted (and ignored) so existing
+/// callers keep their shape. The first call wins.
 pub fn set_app_version(version: &str) {
     let _ = USER_AGENT.set(user_agent_for(version));
 }
 
-/// `Nightjar/<version>` with only printable ASCII kept, so a version can never end the header.
-fn user_agent_for(version: &str) -> String {
-    let version: String = version.chars().filter(|c| c.is_ascii_graphic()).collect();
-    if version.is_empty() {
-        "Nightjar".into()
-    } else {
-        format!("Nightjar/{version}")
-    }
+/// Plain `Nightjar`, whatever version was offered: the version itself is never sent.
+fn user_agent_for(_version: &str) -> String {
+    "Nightjar".into()
 }
 
 pub(super) fn user_agent() -> &'static str {
@@ -316,6 +312,46 @@ pub(crate) fn send_request(method: &str, request: &Request<'_>, cancel: &Cancel,
     send_inner(Some(method), request, cancel, extra_headers, body, None, &mut |_, _, _| Ok(()))
 }
 
+/// Performs a TLS handshake against `host:port` to observe the peer server certificate DER
+/// (verifying `expected_fingerprint` if supplied), returning it for SPAKE2 binding and pinning.
+pub(crate) fn probe_server_certificate(
+    host: &Host,
+    port: u16,
+    expected_fingerprint: Option<[u8; 32]>,
+    client_certificate: &[u8],
+    client_key_pkcs8: &[u8],
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<Vec<u8>, Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let (tls, observed) =
+        tls_config_observe_server_cert(expected_fingerprint, client_certificate, client_key_pkcs8)?;
+    let mut tcp = connect_with_cancels(host, port, timeout, None, &[cancel])?;
+    let _ = tcp.set_read_timeout(Some(timeout));
+    let _ = tcp.set_write_timeout(Some(timeout));
+    let abort = Abort::new(&tcp)?;
+    let id = cancel.register(&abort)?;
+    let server_name = ServerName::try_from("moonlight").expect("static server name");
+    let result = (|| -> Result<Vec<u8>, Error> {
+        let mut conn = ClientConnection::new(tls, server_name).map_err(tls_error)?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut tcp).map_err(io_tls_error)?;
+        }
+        observed
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or_else(|| Error::Tls("server presented no certificate".into()))
+    })();
+    cancel.unregister(id);
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    result
+}
+
 type HeaderHook<'a> = dyn FnMut(u16, &[(String, String)], SocketAddr) -> Result<(), Error> + 'a;
 
 pub(crate) fn probe(request: &Request<'_>, cancel: &Cancel, timeout: Duration, headers: &mut HeaderHook<'_>) -> Result<Response, Error> {
@@ -459,9 +495,14 @@ pub(crate) fn connect(host: &Host, port: u16, timeout: Duration, deadline: Optio
 }
 
 pub(crate) fn connect_with_cancels(host: &Host, port: u16, timeout: Duration, deadline: Option<std::time::Instant>, cancels: &[&Cancel]) -> Result<TcpStream, Error> {
-    connect_each_with(&host.socket_addrs(port)?, timeout, deadline, cancels, |address, budget| {
-        connect_timeout_cancellable(address, budget, cancels)
-    })
+    let addresses = host.socket_addrs(port)?;
+    if addresses.len() > 1 {
+        connect_happy_eyeballs(&addresses, timeout, deadline, cancels)
+    } else {
+        connect_each_with(&addresses, timeout, deadline, cancels, |address, budget| {
+            connect_timeout_cancellable(address, budget, cancels)
+        })
+    }
 }
 
 /// Non-blocking TCP connect that checks `cancels` every ~15 ms so cancelling a poll or request
@@ -532,10 +573,12 @@ fn is_connect_in_progress(err: &std::io::Error) -> bool {
         use windows_sys::Win32::Networking::WinSock::{WSAEINPROGRESS, WSAEWOULDBLOCK};
         matches!(err.raw_os_error(), Some(code) if code == WSAEWOULDBLOCK || code == WSAEINPROGRESS)
     }
+    // POSIX/Unix (Linux, Android, macOS, iOS): non-blocking TCP connect returns EINPROGRESS.
     #[cfg(unix)]
     {
         err.raw_os_error() == Some(libc::EINPROGRESS)
     }
+    // Non-Windows, non-Unix targets rely solely on ErrorKind::WouldBlock above.
     #[cfg(not(any(windows, unix)))]
     {
         false
@@ -578,6 +621,7 @@ fn poll_connect_ready(socket: &socket2::Socket, timeout: Duration) -> std::io::R
     }
 }
 
+// POSIX/Unix (Linux, Android, macOS, iOS): poll(POLLOUT) waits for non-blocking TCP connect.
 #[cfg(unix)]
 fn poll_connect_ready(socket: &socket2::Socket, timeout: Duration) -> std::io::Result<ConnectPoll> {
     use std::os::unix::io::AsRawFd;
@@ -605,6 +649,7 @@ fn poll_connect_ready(socket: &socket2::Socket, timeout: Duration) -> std::io::R
     }
 }
 
+// Other platforms without WinSock select or POSIX poll fall back to sleeping before retry.
 #[cfg(not(any(windows, unix)))]
 fn poll_connect_ready(_socket: &socket2::Socket, timeout: Duration) -> std::io::Result<ConnectPoll> {
     std::thread::sleep(timeout);
@@ -616,6 +661,170 @@ fn poll_connect_ready(_socket: &socket2::Socket, timeout: Duration) -> std::io::
 /// rustls rejects as DNS names. Certificate identity is always enforced by the pinned cert.
 pub(super) fn tls_server_name(host: &Host, peer: SocketAddr) -> ServerName<'static> {
     ServerName::try_from(host.name.clone()).unwrap_or_else(|_| ServerName::from(peer.ip()))
+}
+
+/// Delay before starting the next address in Happy Eyeballs (RFC 8305 §5, matching
+/// `session::net::PREFERENCE_WAIT`).
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
+
+/// Orders resolved addresses per RFC 8305 §4, alternating address families starting with the
+/// resolver's first address so a blackholed family falls back after one stagger interval.
+fn interleave_address_families(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
+    let Some(first) = addresses.first() else {
+        return Vec::new();
+    };
+    let first_is_v6 = first.is_ipv6();
+    let mut primary = addresses.iter().copied().filter(|a| a.is_ipv6() == first_is_v6);
+    let mut secondary = addresses.iter().copied().filter(|a| a.is_ipv6() != first_is_v6);
+    let mut out = Vec::with_capacity(addresses.len());
+    loop {
+        let a = primary.next();
+        let b = secondary.next();
+        if let Some(addr) = a {
+            out.push(addr);
+        }
+        if let Some(addr) = b {
+            out.push(addr);
+        }
+        if a.is_none() && b.is_none() {
+            break;
+        }
+    }
+    out
+}
+
+fn connect_happy_eyeballs(
+    addresses: &[SocketAddr],
+    timeout: Duration,
+    deadline: Option<std::time::Instant>,
+    cancels: &[&Cancel],
+) -> Result<TcpStream, Error> {
+    connect_happy_eyeballs_with(
+        addresses,
+        timeout,
+        deadline,
+        cancels,
+        HAPPY_EYEBALLS_DELAY,
+        |address, budget, race_cancel| connect_timeout_cancellable(&address, budget, &[race_cancel]),
+    )
+}
+
+/// Staggered Happy Eyeballs connect: launches the preferred address immediately, falls back
+/// immediately on fast failure or after `stagger` on a stalled/blackholed address, and cancels
+/// all losing attempts as soon as the first connection succeeds.
+fn connect_happy_eyeballs_with<S, F>(
+    addresses: &[SocketAddr],
+    timeout: Duration,
+    deadline: Option<std::time::Instant>,
+    cancels: &[&Cancel],
+    stagger: Duration,
+    attempt: F,
+) -> Result<S, Error>
+where
+    S: Send + 'static,
+    F: Fn(SocketAddr, Duration, &Cancel) -> std::io::Result<S> + Clone + Send + 'static,
+{
+    let ordered = interleave_address_families(addresses);
+    let is_cancelled = || cancels.iter().any(|cancel| cancel.is_cancelled());
+    if is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if ordered.is_empty() {
+        return Err(Error::Io(ErrorKind::NotFound.into()));
+    }
+    let race_cancel = Arc::new(Cancel::default());
+    let (tx, rx) = std::sync::mpsc::channel::<std::io::Result<S>>();
+    let mut tx = Some(tx);
+    let mut next_idx = 0usize;
+    let mut in_flight = 0usize;
+    let mut next_launch = Some(std::time::Instant::now());
+    let mut last: Option<std::io::Error> = None;
+    loop {
+        if is_cancelled() {
+            race_cancel.cancel();
+            return Err(Error::Cancelled);
+        }
+        let now = std::time::Instant::now();
+        if let Some(dl) = deadline
+            && now >= dl
+        {
+            race_cancel.cancel();
+            return Err(Error::Io(ErrorKind::TimedOut.into()));
+        }
+        if next_idx < ordered.len()
+            && (in_flight == 0 || next_launch.is_some_and(|at| now >= at))
+        {
+            let budget = match deadline {
+                None => timeout,
+                Some(dl) => match dl
+                    .checked_duration_since(now)
+                    .filter(|left| !left.is_zero())
+                {
+                    Some(left) => timeout.min(left),
+                    None => {
+                        race_cancel.cancel();
+                        return Err(Error::Io(ErrorKind::TimedOut.into()));
+                    }
+                },
+            };
+            let addr = ordered[next_idx];
+            next_idx += 1;
+            next_launch = (next_idx < ordered.len()).then(|| now + stagger);
+            let tx_worker = if next_idx >= ordered.len() {
+                tx.take().expect("last worker takes final sender")
+            } else {
+                tx.as_ref()
+                    .expect("sender alive while addresses remain")
+                    .clone()
+            };
+            let attempt_worker = attempt.clone();
+            let worker_cancel = Arc::clone(&race_cancel);
+            match std::thread::Builder::new()
+                .name(format!("http-connect-{next_idx}"))
+                .spawn(move || {
+                    let res = attempt_worker(addr, budget, &worker_cancel);
+                    let _ = tx_worker.send(res);
+                }) {
+                Ok(_) => in_flight += 1,
+                Err(err) => last = Some(err),
+            }
+            continue;
+        }
+        if in_flight == 0 && next_idx >= ordered.len() {
+            return Err(Error::Io(
+                last.unwrap_or_else(|| ErrorKind::NotFound.into()),
+            ));
+        }
+        let mut wait = Duration::from_millis(15);
+        if let Some(at) = next_launch {
+            wait = wait.min(at.saturating_duration_since(now));
+        }
+        if let Some(dl) = deadline {
+            wait = wait.min(dl.saturating_duration_since(now));
+        }
+        match rx.recv_timeout(wait) {
+            Ok(Ok(stream)) => {
+                race_cancel.cancel();
+                if is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                return Ok(stream);
+            }
+            Ok(Err(err)) => {
+                in_flight = in_flight.saturating_sub(1);
+                last = Some(err);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                in_flight = 0;
+                if next_idx >= ordered.len() {
+                    return Err(Error::Io(
+                        last.unwrap_or_else(|| ErrorKind::NotFound.into()),
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Tries the addresses in turn, each for `timeout` but never past `deadline`; a deadline that

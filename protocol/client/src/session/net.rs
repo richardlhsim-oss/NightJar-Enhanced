@@ -15,7 +15,7 @@ mod uro;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -174,6 +174,35 @@ pub fn is_private(address: IpAddr) -> bool {
     }
 }
 
+/// Whether `remote` is on this device's own link, for an IPv6 global unicast
+/// address ([`is_private`] never matches those): the local address a connected
+/// UDP socket picks toward it — a connect sends nothing — shares its /64, the
+/// subnet a SLAAC LAN puts its hosts in. Conservative by construction: anything
+/// else (IPv4, loopback, no route, a different /64) is false, which keeps the
+/// caller's private-only behaviour as the fallback. The host side asks the same
+/// question of its routing table (`routed_same_link`); this crate has no
+/// route-table API, so the /64 the OS itself chose is the on-link evidence.
+pub fn is_on_link(remote: IpAddr) -> bool {
+    let IpAddr::V6(remote) = remote else {
+        return false;
+    };
+    if remote.is_loopback() || remote.is_unspecified() {
+        return false;
+    }
+    let Ok(local) = local_address_toward(SocketAddr::new(IpAddr::V6(remote), 0)) else {
+        return false;
+    };
+    let IpAddr::V6(local) = local.ip() else {
+        return false;
+    };
+    on_link_64(local, remote)
+}
+
+/// Whether two IPv6 addresses share their /64: on the same SLAAC link.
+fn on_link_64(local: Ipv6Addr, remote: Ipv6Addr) -> bool {
+    !local.is_loopback() && local.segments()[..4] == remote.segments()[..4]
+}
+
 /// The IPv4 address embedded in an IPv6 address under an RFC 6052 prefix of `bits`.
 fn rfc6052_embedded(address: &[u8; 16], bits: usize) -> [u8; 4] {
     // Byte 8 (bits 64-71) is reserved and skipped.
@@ -291,17 +320,45 @@ pub fn bind_udp(
 static TOS_REFUSED: AtomicBool = AtomicBool::new(false);
 
 fn set_recv_buffer_stepped(socket: &Socket, buffer_size: usize) {
-    let mut size = buffer_size;
-    while size != 0 {
-        if socket.set_recv_buffer_size(size).is_ok() || size <= RCV_BUFFER_SIZE_MIN {
+    let _ = set_recv_buffer_with(buffer_size, |size| {
+        socket.set_recv_buffer_size(size).is_ok()
+    });
+}
+
+/// Sets the largest accepted receive buffer up to `buffer_size` (down to `RCV_BUFFER_SIZE_MIN`)
+/// via exponential halving to bracket the OS cap followed by binary search to
+/// `RCV_BUFFER_SIZE_STEP` (16 KiB) granularity.
+fn set_recv_buffer_with(buffer_size: usize, mut try_set: impl FnMut(usize) -> bool) -> usize {
+    if buffer_size == 0 {
+        return 0;
+    }
+    if try_set(buffer_size) {
+        return buffer_size;
+    }
+    if buffer_size <= RCV_BUFFER_SIZE_MIN {
+        return 0;
+    }
+    let mut high = buffer_size;
+    let mut low = (buffer_size / 2).max(RCV_BUFFER_SIZE_MIN);
+    loop {
+        if try_set(low) {
             break;
         }
-        size = if size - RCV_BUFFER_SIZE_STEP <= RCV_BUFFER_SIZE_MIN {
-            RCV_BUFFER_SIZE_MIN
-        } else {
-            size - RCV_BUFFER_SIZE_STEP
-        };
+        if low <= RCV_BUFFER_SIZE_MIN {
+            return 0;
+        }
+        high = low;
+        low = (low / 2).max(RCV_BUFFER_SIZE_MIN);
     }
+    while high.saturating_sub(low) > RCV_BUFFER_SIZE_STEP {
+        let mid = low + (high - low) / 2;
+        if try_set(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// Probes the OS-granted UDP receive buffer for `local`'s address family without binding a port,
@@ -443,23 +500,88 @@ pub fn ping_datagram(payload: Option<[u8; 16]>, count: u32) -> Vec<u8> {
     }
 }
 
-/// The socket a receive thread moves to when the session rebinds its media for a roam. The
-/// thread looks only when a receive times out or fails, so the packet path is unchanged: it
-/// reads the old socket until the host stops sending there.
+/// The connected media socket only accepts datagrams from the host. A separate local
+/// socket can wake the same poll even when the old interface has disappeared.
 #[derive(Default)]
 pub struct NextSocket {
     socket: Mutex<Option<UdpSocket>>,
+    pending: AtomicBool,
+    wake: OnceLock<(UdpSocket, UdpSocket)>,
     set: Condvar,
 }
 
 impl NextSocket {
+    /// Called once before starting the reader. Both sockets are connected to loopback
+    /// so only the writer can signal the reader. No wake bytes enter the media stream.
+    pub fn prepare(&self, socket: &UdpSocket) -> io::Result<()> {
+        let pair = |ip: IpAddr| -> io::Result<_> {
+            let reader = UdpSocket::bind((ip, 0))?;
+            let writer = UdpSocket::bind((ip, 0))?;
+            reader.connect(writer.local_addr()?)?;
+            writer.connect(reader.local_addr()?)?;
+            reader.set_nonblocking(true)?;
+            writer.set_nonblocking(true)?;
+            Ok((reader, writer))
+        };
+        let wake =
+            pair(Ipv4Addr::LOCALHOST.into()).or_else(|_| pair(Ipv6Addr::LOCALHOST.into()))?;
+        let _ = self.wake.set(wake);
+        socket.set_nonblocking(true)
+    }
+
     pub fn set(&self, socket: UdpSocket) {
-        *self.socket.lock().unwrap_or_else(|p| p.into_inner()) = Some(socket);
+        let mut slot = self.socket.lock().unwrap_or_else(|p| p.into_inner());
+        let signal = slot.replace(socket).is_none();
+        self.pending.store(true, Ordering::Release);
+        if signal && let Some((_, writer)) = self.wake.get() {
+            let _ = writer.send(&[1]);
+        }
         self.set.notify_all();
     }
 
+    /// Try the queued datagrams first. Only an empty socket pays for poll, and a
+    /// rebind wins even if the old host never stops sending. A move returns zero
+    /// so the caller can take the replacement before handling a real timeout.
+    pub fn receive(
+        &self,
+        batch: &mut BatchReceiver,
+        socket: &UdpSocket,
+        timeout: Duration,
+    ) -> io::Result<usize> {
+        if self.pending.load(Ordering::Acquire) {
+            return Ok(0);
+        }
+        let count = batch.receive(socket)?;
+        if count != 0 || timeout.is_zero() {
+            return Ok(count);
+        }
+        let (reader, _) = self
+            .wake
+            .get()
+            .expect("prepared before starting the reader");
+        loop {
+            let (media, wake) = wait_media(socket, reader, timeout)?;
+            if wake {
+                // A move taken between batches can leave its signal queued.
+                let _ = reader.recv(&mut [0]);
+            }
+            if self.pending.load(Ordering::Acquire) || (!wake && !media) {
+                return Ok(0);
+            }
+            if media {
+                return batch.receive(socket);
+            }
+        }
+    }
+
+    fn take_locked(&self, slot: &mut Option<UdpSocket>) -> Option<UdpSocket> {
+        let socket = slot.take()?;
+        self.pending.store(false, Ordering::Release);
+        Some(socket)
+    }
+
     pub fn take(&self) -> Option<UdpSocket> {
-        self.socket.lock().unwrap_or_else(|p| p.into_inner()).take()
+        self.take_locked(&mut self.socket.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// The next socket once it is set, waiting up to `timeout` for it: a receive that failed
@@ -468,7 +590,7 @@ impl NextSocket {
         let deadline = Instant::now() + timeout;
         let mut socket = self.socket.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            if let Some(next) = socket.take() {
+            if let Some(next) = self.take_locked(&mut socket) {
                 return Some(next);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -482,6 +604,45 @@ impl NextSocket {
                 .0;
         }
     }
+}
+
+fn wait_media(socket: &UdpSocket, wake: &UdpSocket, timeout: Duration) -> io::Result<(bool, bool)> {
+    let ms = i32::try_from(timeout.as_micros().div_ceil(1000)).unwrap_or(i32::MAX);
+    // POSIX poll is shared by Linux, Android, macOS and iOS.
+    #[cfg(unix)]
+    let (ready, fds) = {
+        use std::os::fd::AsRawFd;
+        let mut fds = [socket, wake].map(|s| libc::pollfd {
+            fd: s.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: both descriptors remain open and the array has two writable entries.
+        (unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) }, fds)
+    };
+    #[cfg(windows)]
+    let (ready, fds) = {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+        let mut fds = [socket, wake].map(|s| WSAPOLLFD {
+            fd: s.as_raw_socket() as _,
+            events: POLLRDNORM,
+            revents: 0,
+        });
+        // SAFETY: both sockets and poll entries live until WSAPoll returns.
+        (unsafe { WSAPoll(fds.as_mut_ptr(), 2, ms) }, fds)
+    };
+    if ready < 0 {
+        #[cfg(windows)]
+        let error = uro::last_error();
+        // POSIX poll reports errno on Linux, Android, macOS and iOS.
+        #[cfg(unix)]
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok((fds[0].revents != 0, fds[1].revents != 0))
 }
 
 #[derive(Default)]

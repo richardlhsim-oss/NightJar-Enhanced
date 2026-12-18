@@ -24,10 +24,16 @@ final class PcViewChrome {
     private static final int PULSE_MOST_DP = 232;
     private static final int PULSE_LEAST_DP = 96;
 
+    /** How long "searching" stands before the words say what to check instead. */
+    private static final long STILL_LOOKING_MS = 8000;
+
     private View noPcFoundLayout;
-    private com.limelight.ui.ScanPulseView pulse;
+    private android.widget.TextView discoveryMessage;
     /** PCs are being looked for: the poller runs. */
     private boolean discovering;
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable stillLooking;
+    private com.limelight.ui.ScanPulseView pulse;
     private AbsListView pcList;
     private boolean listWasEmpty = true;
     /** Resumed and not yet back in the window's focus: the first focus after a stream or another screen. */
@@ -52,9 +58,20 @@ final class PcViewChrome {
 
     PcViewChrome(PcView view) {
         this.view = view;
+        // Assigned here, after view: a field initializer runs before the constructor sets the blank final view.
+        stillLooking = () -> {
+            if (discovering && discoveryMessage != null
+                    && (view.pcGridAdapter == null || view.pcGridAdapter.getCount() == 0)) {
+                // Settled-empty (the mDNS empty window has passed and the list is still empty):
+                // keep the still-looking guidance and add the not-seen hint.
+                discoveryMessage.setText(view.getString(R.string.discovery_still_looking)
+                        + "\n\n" + view.getString(R.string.pc_list_not_seen_hint));
+            }
+        };
     }
 
     void bindViews() {
+        discoveryMessage = view.findViewById(R.id.discovery_message);
         noPcFoundLayout = view.findViewById(R.id.no_pc_found_layout);
         pulse = view.findViewById(R.id.first_run_pulse);
         noPcFoundLayout.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitPulse());
@@ -65,6 +82,13 @@ final class PcViewChrome {
     void setDiscovering(boolean discovering) {
         this.discovering = discovering;
         showScan();
+        // Bounded settle: "searching" only stands for a while, then the words guide instead.
+        handler.removeCallbacks(stillLooking);
+        if (discovering) {
+            handler.postDelayed(stillLooking, STILL_LOOKING_MS);
+        } else if (discoveryMessage != null) {
+            discoveryMessage.setText(R.string.searching_pc);
+        }
     }
 
     /** The pulse runs while PCs are looked for and none is listed; the view itself rests while it is not on screen. */
@@ -107,6 +131,7 @@ final class PcViewChrome {
     }
 
     void onDestroy() {
+        handler.removeCallbacks(stillLooking);
         if (chrome != null) chrome.stop();
     }
 
@@ -224,7 +249,13 @@ final class PcViewChrome {
     /** What OK does on this PC, which is what a tap does: the word must not promise anything else. */
     private CharSequence goWord(PcView.ComputerObject computer) {
         PcGridAdapter.RowState state = computer.rowState();
-        if (LaunchPolicy.resumesOnPcTap(PreferenceConfiguration.readPreferences(view).quickResume, state == PcGridAdapter.RowState.RUNNING)) {
+        boolean quickResume = false;
+        try {
+            quickResume = android.preference.PreferenceManager.getDefaultSharedPreferences(view)
+                    .getBoolean("checkbox_quick_resume", false);
+        } catch (ClassCastException ignored) {
+        }
+        if (LaunchPolicy.resumesOnPcTap(quickResume, state == PcGridAdapter.RowState.RUNNING)) {
             return view.getString(R.string.applist_menu_resume);
         }
         if (state == PcGridAdapter.RowState.RUNNING) return view.getString(R.string.console_hint_open);
@@ -243,8 +274,14 @@ final class PcViewChrome {
             setKeysAreLastInput(true);
         }
         // Up from the grid's first row goes to the current tab of the shell bar, as on Home; on a phone the tabs are at the foot.
-        return GlassForm.of(view) != GlassForm.PHONE && com.limelight.ui.ShellFocus.upToCurrentTab(view, event,
-                view.findViewById(R.id.fragmentView), view.findViewById(R.id.manuallyAddPc));
+        if (GlassForm.of(view) == GlassForm.PHONE) return false;
+        if (com.limelight.ui.ShellFocus.upToCurrentTab(view, event,
+                view.findViewById(R.id.fragmentView), view.findViewById(R.id.manuallyAddPc))) {
+            return true;
+        }
+        return com.limelight.ui.ShellFocus.downFromTopRow(event, view.findViewById(R.id.pc_top_row),
+                pcList != null ? pcList : view.findViewById(R.id.fragmentView),
+                view.findViewById(R.id.discovery_add));
     }
 
     void onTouchEvent(MotionEvent event) {

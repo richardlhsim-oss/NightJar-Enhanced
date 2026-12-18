@@ -167,9 +167,13 @@ fn changing_one_recommended_row_never_wipes_manual_bitrate_or_mode() {
     simple_apply_row(&mut s, &display, &caps, simple::Choices { hdr: simple::Hdr::Auto, ..choices }, SimpleRow::Hdr);
     assert!(s.hdr);
     assert_eq!((s.width, s.height, s.fps, s.bitrate_kbps, s.codec), (2560, 1440, 165, 150_000, CodecPreference::Hevc));
-    // Changing Stream smoothness must also keep manual bitrate, resolution, FPS, codec, and HDR intact.
+    // Changing Stream smoothness must also keep manual bitrate, resolution, FPS, codec, and HDR intact,
+    // while turning VRR off for Balanced and turning V-Sync + fractional V-Sync off for Lowest delay.
     simple_apply_row(&mut s, &display, &caps, simple::Choices { smoothness: simple::Smoothness::Balanced, ..choices }, SimpleRow::Smoothness);
-    assert_eq!(s.frame_pacing, FramePacing::Balanced);
+    assert_eq!((s.frame_pacing, s.vrr, s.vsync, s.fractional_vsync), (FramePacing::Balanced, false, true, true));
+    assert_eq!((s.width, s.height, s.fps, s.bitrate_kbps, s.codec, s.hdr), (2560, 1440, 165, 150_000, CodecPreference::Hevc, true));
+    simple_apply_row(&mut s, &display, &caps, simple::Choices { smoothness: simple::Smoothness::LowestDelay, ..choices }, SimpleRow::Smoothness);
+    assert_eq!((s.frame_pacing, s.vrr, s.vsync, s.fractional_vsync), (FramePacing::Latency, false, false, false));
     assert_eq!((s.width, s.height, s.fps, s.bitrate_kbps, s.codec, s.hdr), (2560, 1440, 165, 150_000, CodecPreference::Hevc, true));
 }
 
@@ -300,9 +304,10 @@ fn a_hand_change_that_equals_another_profile_reads_as_custom() {
     let caps = simple_caps(&display, false, true);
     let mut s = Settings::default();
     simple_apply(&mut s, &display, &caps, simple::recommended(&caps));
-    // Auto writes the newest frame at Latency; Balanced's pacing now matches everything else Auto
-    // writes, but the stored choice is still Auto, so the rows must not claim Balanced.
+    // Auto writes the newest frame at Latency with VRR; Balanced's pacing + VRR off matches the
+    // Balanced profile, but the stored choice is still Auto, so the rows must not claim Balanced.
     s.frame_pacing = FramePacing::Balanced;
+    s.vrr = false;
     assert!(simple_state(&s, &display, &caps, true).1, "a hand change equal to another profile is Custom");
 }
 
@@ -418,13 +423,14 @@ fn resolution_offers_native_aspect_scales_and_windowed_launcher_saves_live() {
     open_folds(&mut f);
     f.settle();
     assert!(shows(&f, "Windowed launcher"), "{:?}", f.drawn);
+    let before = f.l.settings.windowed_launcher;
     let bounds = f.access.as_ref().expect("AccessKit is on").nodes.iter()
         .find(|(_, n)| n.label() == Some("Windowed launcher") && n.toggled().is_some())
         .map(|(_, n)| n.bounds().expect("laid out"))
         .expect("the Windowed launcher switch");
     let at = Pos2::new(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
     let commands = f.click_at(at, egui::PointerButton::Primary);
-    assert!(f.l.settings.windowed_launcher);
+    assert_eq!(f.l.settings.windowed_launcher, !before);
     assert!(commands.iter().any(|c| matches!(c, Command::SaveSettings)), "toggling Windowed launcher saves live ({} commands)", commands.len());
 }
 
@@ -456,11 +462,11 @@ fn row_counts_at_defaults() {
 /// Each platform lists only the rows its build can use, so the number is its own: macOS has none of
 /// Linux' renderer and display output rows; Windows has rows of its own in their place.
 const ROWS_AT_DEFAULTS: usize = if cfg!(windows) {
-    104
+    119
 } else if cfg!(target_os = "macos") {
-    102
+    118
 } else {
-    104
+    120
 };
 
 /// Debug is listed only with "Show debug settings", while one of its settings is changed, while it

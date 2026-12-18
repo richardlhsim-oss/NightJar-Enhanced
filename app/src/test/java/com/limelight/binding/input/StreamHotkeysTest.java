@@ -51,9 +51,11 @@ public class StreamHotkeysTest {
         assertEquals(StreamHotkeys.MOUSE_MODE, id(mouse));
         assertNull(mouse.old);
         assertEquals(StreamHotkeys.MOUSE_MODE_LOCK, id(table.at(CTRL_ALT_SHIFT, 'A')));
-        StreamHotkeys.Match cursor = table.at(CTRL_ALT_SHIFT, 'C');
-        assertEquals(StreamHotkeys.CURSOR, id(cursor));
-        assertEquals("Ctrl + Alt + Shift + C", cursor.old.label);
+        // V and C send and fetch the clipboard on Android too (nightjar#269).
+        assertEquals(StreamHotkeys.SEND_CLIPBOARD, id(table.at(CTRL_ALT_SHIFT, 'V')));
+        StreamHotkeys.Match fetch = table.at(CTRL_ALT_SHIFT, 'C');
+        assertEquals(StreamHotkeys.FETCH_CLIPBOARD, id(fetch));
+        assertNull(fetch.old);
         // The exact modifiers: Ctrl+Alt+Q or Ctrl+Alt+Shift+Win+Q goes to the PC.
         assertNull(table.at(0x06, 'Q'));
         assertNull(table.at(CTRL_ALT_SHIFT | 0x08, 'Q'));
@@ -129,12 +131,16 @@ public class StreamHotkeysTest {
 
     @Test
     public void anOldChordSaysOnceWhereItMoved() throws Exception {
+        StreamHotkeys.turnOff(prefs, StreamHotkeys.FETCH_CLIPBOARD);
         StreamHotkeys.Match cursor = table().at(CTRL_ALT_SHIFT, 'C');
+        assertEquals(StreamHotkeys.CURSOR, id(cursor));
+        assertEquals("Ctrl + Alt + Shift + C", cursor.old.label);
         assertTrue(cursor.firstOldUse(prefs));
         assertFalse(table().at(CTRL_ALT_SHIFT, 'C').firstOldUse(prefs));
         assertFalse(table().at(CTRL_ALT_SHIFT, 'P').firstOldUse(prefs));
-        // The notice's flag is no binding.
-        assertTrue(StreamHotkeys.bindings(prefs).isEmpty());
+        // The notice's flag is no binding (only the explicit fetch_clipboard=off binding exists).
+        assertEquals(java.util.Collections.singletonMap(StreamHotkeys.FETCH_CLIPBOARD, StreamHotkeys.OFF),
+                StreamHotkeys.bindings(prefs));
     }
 
     @Test

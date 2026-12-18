@@ -1,0 +1,3 @@
+- Added Mute in background in Settings -> Audio so streams stay silent when another app is in front and resume in step on return.
+- Fixed high-refresh PyroWave streams above 2 Gbps stuttering from premature GF(2^16) switching.
+- Added a subtle neutral surround to Step 1 of HDR display calibration so near-black steps are easier to judge.

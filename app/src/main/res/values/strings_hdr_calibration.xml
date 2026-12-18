@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hdr_calibration_title">HDR display calibration</string>
+    <string name="hdr_calibration_summary">Measure this display\'s black floor, peak brightness, and full-frame luminance for Rubylight HDR</string>
+    <string name="hdr_calibration_not_calibrated">Not calibrated</string>
+    <string name="hdr_calibration_step_badge">Step %1$d of 3</string>
+    <string name="hdr_calibration_step_min_title">Minimum luminance (black floor)</string>
+    <string name="hdr_calibration_step_min_hint">Lower until the inner square barely disappears into the black patch.</string>
+    <string name="hdr_calibration_step_peak_title">Peak luminance (10% window)</string>
+    <string name="hdr_calibration_step_peak_hint">Raise until the inner square barely disappears into the bright patch.</string>
+    <string name="hdr_calibration_step_fall_title">Full-frame sustained luminance</string>
+    <string name="hdr_calibration_step_fall_hint">Raise until the inner square barely disappears into the full-screen field.</string>
+    <string name="hdr_calibration_sdr_preview">SDR preview mode — enable HDR on this display for accurate calibration.</string>
+    <string name="hdr_calibration_nits_fine">%1$.3f nits</string>
+    <string name="hdr_calibration_nits_int">%1$d nits</string>
+    <string name="hdr_calibration_pq_code">PQ %1$d / 1023</string>
+    <string name="hdr_calibration_previous">Previous</string>
+    <string name="hdr_calibration_cancel">Cancel</string>
+    <string name="hdr_calibration_next">Next</string>
+    <string name="hdr_calibration_save">Save calibration</string>
+    <string name="hdr_calibration_reset_step">Reset step</string>
+    <string name="hdr_calibration_enter_values">Enter values</string>
+    <string name="hdr_calibration_enter_values_title">Enter luminance values</string>
+    <string name="hdr_calibration_enter_min_label">Black floor (0.000–0.500 nits)</string>
+    <string name="hdr_calibration_enter_peak_label">Peak brightness (200–4000 nits)</string>
+    <string name="hdr_calibration_enter_fall_label">Full-frame sustained (100–2000 nits)</string>
+    <string name="hdr_calibration_enter_apply">Apply</string>
+    <string name="hdr_calibration_enter_invalid">Enter valid luminance numbers in nits.</string>
+    <string name="hdr_calibration_clear_saved">Clear saved</string>
+    <string name="hdr_calibration_controls_hint">Left/Right: fine · Hold, L1/R1 or −−/++: coarse · OK/A: next · Back/B: previous</string>
+    <string name="hdr_calibration_saved_toast">HDR calibration saved: %1$s</string>
+    <string name="hdr_calibration_cleared_toast">Saved HDR calibration cleared</string>
+    <string name="hdr_calibration_coarse_down_cd">Decrease coarse</string>
+    <string name="hdr_calibration_fine_down_cd">Decrease</string>
+    <string name="hdr_calibration_fine_up_cd">Increase</string>
+    <string name="hdr_calibration_coarse_up_cd">Increase coarse</string>
+    <string name="hdr_calibration_step_coarse_down" translatable="false">−−</string>
+    <string name="hdr_calibration_step_fine_down" translatable="false">−</string>
+    <string name="hdr_calibration_step_fine_up" translatable="false">+</string>
+    <string name="hdr_calibration_step_coarse_up" translatable="false">++</string>
+</resources>

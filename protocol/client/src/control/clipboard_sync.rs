@@ -16,23 +16,40 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use rand_core::{OsRng, RngCore};
-use rubylight_protocol::clipboard_sync::{Frame, KIND_PNG, KIND_REF, KIND_TEXT, MAX_PAYLOAD_BYTES};
+use rubylight_protocol::clipboard_sync::{
+    BlobRef, FileChunkRequest, FileOffer, Frame, KIND_FILE_CHUNK_REQ, KIND_FILES, KIND_PNG,
+    KIND_REF, KIND_TEXT, MAX_PAYLOAD_BYTES, MIME_FILE_OFFER, MIME_PNG, content_hash_file_offer,
+    content_hash_text,
+};
 
 use super::ClientMessage;
 
 /// How long a token sent marks a frame as the device's own copy coming back, as V+ and the
 /// host keep them.
 pub const ECHO: Duration = Duration::from_secs(5);
-/// The most tokens kept for [`ECHO`].
+/// The most tokens / content hashes kept for [`ECHO`].
 pub const ECHO_TOKENS: usize = 16;
+/// Window during which a `KIND_TEXT` frame can pair with a same-token image frame.
+const COMPOUND_WINDOW: Duration = Duration::from_secs(10);
 
 /// One clipboard item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardItem {
     /// UTF-8 text without a NUL.
     Text(String),
-    /// A PNG image.
+    /// A PNG image (inline or dereferenced from `KIND_REF`).
     Png(Vec<u8>),
+    /// Combined text + PNG image (token-grouped burst).
+    TextAndPng { text: String, png: Vec<u8> },
+    /// Out-of-band HTTPS blob reference (`KIND_REF = 3`), optionally carrying compound text.
+    BlobRef {
+        reference: BlobRef,
+        compound_text: Option<String>,
+    },
+    /// Bidirectional OS clipboard file offer (`KIND_FILES = 4`).
+    Files(FileOffer),
+    /// Host-to-client on-demand chunk pull request (`KIND_FILE_CHUNK_REQ = 5`).
+    FileChunkRequest(FileChunkRequest),
 }
 
 impl ClipboardItem {
@@ -40,6 +57,10 @@ impl ClipboardItem {
         match self {
             Self::Text(text) => text.len(),
             Self::Png(png) => png.len(),
+            Self::TextAndPng { png, .. } => png.len(),
+            Self::BlobRef { reference, .. } => reference.encode_json().map_or(0, |s| s.len()),
+            Self::Files(offer) => offer.encode_json().map_or(0, |s| s.len()),
+            Self::FileChunkRequest(req) => req.encode_json().map_or(0, |s| s.len()),
         }
     }
 
@@ -51,6 +72,12 @@ impl ClipboardItem {
                 a == b
                     || (a.contains('\r') || b.contains('\r'))
                         && a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+            }
+            (Self::TextAndPng { text: ta, png: pa }, Self::TextAndPng { text: tb, png: pb }) => {
+                pa == pb && content_hash_text(ta) == content_hash_text(tb)
+            }
+            (Self::Files(a), Self::Files(b)) => {
+                content_hash_file_offer(a) == content_hash_file_offer(b)
             }
             _ => self == other,
         }
@@ -116,10 +143,12 @@ pub enum Received {
 pub enum Refused {
     /// A PNG while this client syncs only text.
     Images,
-    /// V+'s reference to a blob on its HTTPS routes, which Rubylight does not serve.
+    /// A malformed or unsupported `KIND_REF` blob reference.
     Reference,
     /// Text that is not UTF-8 or holds a NUL.
     Text,
+    /// A file offer while file clipboard sync is disabled or invalid.
+    Files,
     /// A kind V+ does not define.
     Kind(u8),
 }
@@ -129,8 +158,9 @@ impl Refused {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Images => "images are not synced on this device",
-            Self::Reference => "blob references are not supported",
+            Self::Reference => "blob references are not supported or malformed",
             Self::Text => "the text is not UTF-8 or holds a NUL",
+            Self::Files => "clipboard file sync is off or the offer is invalid",
             Self::Kind(_) => "the kind is unknown",
         }
     }
@@ -141,23 +171,138 @@ impl Refused {
 pub struct ClipboardSync {
     /// Whether PNG images go both ways, or only text.
     images: bool,
+    /// Whether client -> host OS clipboard file sync (`Feature::FileUpload`) is enabled.
+    files_upload: bool,
+    /// Whether host -> client OS clipboard file sync (`Feature::FileDownload`) is enabled.
+    files_download: bool,
     /// Tokens of the device's copies sent, with when.
     sent: VecDeque<(u32, Instant)>,
+    /// Canonical content/pixel hashes recorded to suppress platform re-encode echoes.
+    recent_hashes: VecDeque<(u64, Instant)>,
+    /// Most recent inbound text frame sharing a non-zero token for compound text+image bursts.
+    pending_compound: Option<(u32, String, Instant)>,
     /// The item last synced either way.
     last: Option<ClipboardItem>,
 }
 
 impl ClipboardSync {
     pub fn new(images: bool) -> Self {
+        Self::with_capabilities(images, false)
+    }
+
+    pub fn with_capabilities(images: bool, files: bool) -> Self {
+        Self::with_file_directions(images, files, files)
+    }
+
+    pub fn with_file_directions(
+        images: bool,
+        files_upload: bool,
+        files_download: bool,
+    ) -> Self {
         Self {
             images,
+            files_upload,
+            files_download,
             sent: VecDeque::new(),
+            recent_hashes: VecDeque::new(),
+            pending_compound: None,
             last: None,
         }
     }
 
     pub fn images(&self) -> bool {
         self.images
+    }
+
+    pub fn files(&self) -> bool {
+        self.files_upload || self.files_download
+    }
+
+    pub fn files_upload(&self) -> bool {
+        self.files_upload
+    }
+
+    pub fn files_download(&self) -> bool {
+        self.files_download
+    }
+
+    /// Records a canonical content/pixel hash (e.g. `content_hash_rgba` of an inbound image
+    /// written to the OS clipboard) so lossless OS re-encodes do not bounce back.
+    pub fn record_content_hash(&mut self, hash: u64, now: Instant) {
+        self.prune(now);
+        if self.recent_hashes.iter().any(|(h, _)| *h == hash) {
+            return;
+        }
+        if self.recent_hashes.len() >= ECHO_TOKENS {
+            self.recent_hashes.pop_front();
+        }
+        self.recent_hashes.push_back((hash, now));
+    }
+
+    /// Whether `hash` was recently recorded within the [`ECHO`] window.
+    pub fn is_recent_hash(&mut self, hash: u64, now: Instant) -> bool {
+        self.prune(now);
+        self.recent_hashes.iter().any(|(h, _)| *h == hash)
+    }
+
+    fn fresh_token(&mut self, now: Instant) -> u32 {
+        self.prune(now);
+        loop {
+            // Never 0 (0 stays standalone in compound bursts) and never collide with recent sent tokens.
+            let token = OsRng.next_u32();
+            if token != 0 && !self.sent.iter().any(|(sent, _)| *sent == token) {
+                break token;
+            }
+        }
+    }
+
+    /// Prepares a 2-frame token-grouped compound burst (inline text first, image/ref second)
+    /// sharing one fresh non-zero token. Returns `(text_pending, image_pending)`.
+    pub fn prepare_local_compound(
+        &mut self,
+        text: String,
+        image_item: ClipboardItem,
+        now: Instant,
+    ) -> Option<(PendingLocal, PendingLocal)> {
+        if !self.images || text.is_empty() || text.contains('\0') || text.len() > MAX_PAYLOAD_BYTES
+        {
+            return None;
+        }
+        let (img_kind, img_payload) = match &image_item {
+            ClipboardItem::Png(png) if !png.is_empty() && png.len() <= MAX_PAYLOAD_BYTES => {
+                (KIND_PNG, png.clone())
+            }
+            ClipboardItem::BlobRef { reference, .. } => {
+                let json = reference.encode_json()?;
+                if json.len() > MAX_PAYLOAD_BYTES {
+                    return None;
+                }
+                (KIND_REF, json.into_bytes())
+            }
+            _ => return None,
+        };
+        let token = self.fresh_token(now);
+        let text_pending = PendingLocal {
+            item: ClipboardItem::Text(text.clone()),
+            token,
+            now,
+            message: ClientMessage::ClipboardSync(Frame {
+                kind: KIND_TEXT,
+                token,
+                payload: text.into_bytes(),
+            }),
+        };
+        let img_pending = PendingLocal {
+            item: image_item,
+            token,
+            now,
+            message: ClientMessage::ClipboardSync(Frame {
+                kind: img_kind,
+                token,
+                payload: img_payload,
+            }),
+        };
+        Some((text_pending, img_pending))
     }
 
     /// The empty text frame that starts the host's copies; nothing is copied.
@@ -178,24 +323,49 @@ impl ClipboardSync {
         let empty = match &item {
             ClipboardItem::Text(text) => text.is_empty() || text.contains('\0'),
             ClipboardItem::Png(png) => png.is_empty() || !self.images,
+            ClipboardItem::BlobRef { reference, .. } => {
+                !reference.is_valid()
+                    || (reference.mime == MIME_PNG && !self.images)
+                    || (reference.mime == MIME_FILE_OFFER && !self.files_upload)
+            }
+            ClipboardItem::Files(offer) => !self.files_upload || !offer.validate(),
+            ClipboardItem::TextAndPng { .. } | ClipboardItem::FileChunkRequest(_) => true,
         };
         if empty || item.is_last(&self.last) {
+            return PreparedLocal::Skip;
+        }
+        if let ClipboardItem::Text(text) = &item
+            && self.is_recent_hash(content_hash_text(text), now)
+        {
+            return PreparedLocal::Skip;
+        }
+        if let ClipboardItem::Files(offer) = &item
+            && self.is_recent_hash(content_hash_file_offer(offer), now)
+        {
             return PreparedLocal::Skip;
         }
         if item.len() > MAX_PAYLOAD_BYTES {
             return PreparedLocal::TooLarge(item.len());
         }
-        self.prune(now);
-        let token = loop {
-            // A token still kept would make the host's copy with it look like an echo.
-            let token = OsRng.next_u32();
-            if !self.sent.iter().any(|(sent, _)| *sent == token) {
-                break token;
-            }
-        };
+        let token = self.fresh_token(now);
         let (kind, payload) = match item.clone() {
             ClipboardItem::Text(text) => (KIND_TEXT, text.into_bytes()),
             ClipboardItem::Png(png) => (KIND_PNG, png),
+            ClipboardItem::BlobRef { reference, .. } => {
+                let Some(json) = reference.encode_json() else {
+                    return PreparedLocal::Skip;
+                };
+                (KIND_REF, json.into_bytes())
+            }
+            ClipboardItem::Files(offer) => {
+                let Some(json) = offer.encode_json() else {
+                    return PreparedLocal::Skip;
+                };
+                (KIND_FILES, json.into_bytes())
+            }
+            ClipboardItem::TextAndPng { .. } | ClipboardItem::FileChunkRequest(_) => {
+                return PreparedLocal::Skip;
+            }
         };
         PreparedLocal::Send(PendingLocal {
             item,
@@ -212,10 +382,12 @@ impl ClipboardSync {
     /// Commits a frame prepared by [`Self::prepare_local`] after transport delivery succeeds.
     pub fn confirm_local(&mut self, pending: &PendingLocal) {
         self.prune(pending.now);
-        if self.sent.len() == ECHO_TOKENS {
-            self.sent.pop_front();
+        if !self.sent.iter().any(|(t, _)| *t == pending.token) {
+            if self.sent.len() == ECHO_TOKENS {
+                self.sent.pop_front();
+            }
+            self.sent.push_back((pending.token, pending.now));
         }
-        self.sent.push_back((pending.token, pending.now));
         self.last = Some(pending.item.clone());
     }
 
@@ -234,6 +406,15 @@ impl ClipboardSync {
     /// A frame from the host at `now`.
     pub fn received(&mut self, frame: Frame, now: Instant) -> Received {
         self.prune(now);
+        if frame.kind == KIND_FILE_CHUNK_REQ {
+            if !self.files_upload {
+                return Received::Refused(Refused::Files);
+            }
+            return match FileChunkRequest::decode_json(&frame.payload) {
+                Some(req) => Received::Apply(ClipboardItem::FileChunkRequest(req)),
+                None => Received::Refused(Refused::Files),
+            };
+        }
         if let Some(index) = self
             .sent
             .iter()
@@ -245,18 +426,97 @@ impl ClipboardSync {
         if frame.is_hello() {
             return Received::Nothing;
         }
+        if let Some((_, _, at)) = &self.pending_compound
+            && now.saturating_duration_since(*at) >= COMPOUND_WINDOW
+        {
+            self.pending_compound = None;
+        }
+        let token = frame.token;
         let item = match frame.kind {
             KIND_TEXT => match String::from_utf8(frame.payload) {
-                Ok(text) if !text.contains('\0') => ClipboardItem::Text(text),
+                Ok(text) if !text.contains('\0') => {
+                    if token != 0 {
+                        self.pending_compound = Some((token, text.clone(), now));
+                    } else {
+                        self.pending_compound = None;
+                    }
+                    ClipboardItem::Text(text)
+                }
                 _ => return Received::Refused(Refused::Text),
             },
-            KIND_PNG if self.images => ClipboardItem::Png(frame.payload),
+            KIND_PNG if self.images => {
+                if token != 0
+                    && self
+                        .pending_compound
+                        .as_ref()
+                        .is_some_and(|(t, _, _)| *t == token)
+                {
+                    let (_, text, _) = self.pending_compound.take().unwrap();
+                    ClipboardItem::TextAndPng {
+                        text,
+                        png: frame.payload,
+                    }
+                } else {
+                    self.pending_compound = None;
+                    ClipboardItem::Png(frame.payload)
+                }
+            }
             KIND_PNG => return Received::Refused(Refused::Images),
-            KIND_REF => return Received::Refused(Refused::Reference),
+            KIND_REF => {
+                let Some(reference) = BlobRef::decode_json(&frame.payload) else {
+                    return Received::Refused(Refused::Reference);
+                };
+                if reference.mime == MIME_PNG {
+                    if !self.images {
+                        return Received::Refused(Refused::Images);
+                    }
+                    let compound_text = if token != 0
+                        && self
+                            .pending_compound
+                            .as_ref()
+                            .is_some_and(|(t, _, _)| *t == token)
+                    {
+                        self.pending_compound.take().map(|(_, text, _)| text)
+                    } else {
+                        self.pending_compound = None;
+                        None
+                    };
+                    ClipboardItem::BlobRef {
+                        reference,
+                        compound_text,
+                    }
+                } else if reference.mime == MIME_FILE_OFFER {
+                    self.pending_compound = None;
+                    if !self.files_download {
+                        return Received::Refused(Refused::Files);
+                    }
+                    ClipboardItem::BlobRef {
+                        reference,
+                        compound_text: None,
+                    }
+                } else {
+                    return Received::Refused(Refused::Reference);
+                }
+            }
+            KIND_FILES => {
+                self.pending_compound = None;
+                if !self.files_download {
+                    return Received::Refused(Refused::Files);
+                }
+                match FileOffer::decode_json(&frame.payload) {
+                    Some(offer) => ClipboardItem::Files(offer),
+                    None => return Received::Refused(Refused::Files),
+                }
+            }
             kind => return Received::Refused(Refused::Kind(kind)),
         };
         if item.is_last(&self.last) {
             return Received::Nothing;
+        }
+        match &item {
+            ClipboardItem::Text(t) => self.record_content_hash(content_hash_text(t), now),
+            ClipboardItem::Files(o) => self.record_content_hash(content_hash_file_offer(o), now),
+            _ => {}
         }
         self.last = Some(item.clone());
         Received::Apply(item)
@@ -264,6 +524,8 @@ impl ClipboardSync {
 
     fn prune(&mut self, now: Instant) {
         self.sent
+            .retain(|(_, at)| now.saturating_duration_since(*at) < ECHO);
+        self.recent_hashes
             .retain(|(_, at)| now.saturating_duration_since(*at) < ECHO);
     }
 }
@@ -482,6 +744,80 @@ mod tests {
         assert_eq!(
             sync.received(from_host(KIND_TEXT, retry.token, b"echo"), now),
             Received::Nothing
+        );
+    }
+
+    #[test]
+    fn compound_burst_pixel_hash_echo_and_files_work_end_to_end() {
+        let now = Instant::now();
+        let mut sync = ClipboardSync::with_capabilities(true, true);
+
+        // Inbound compound burst (same non-zero token): text then PNG -> TextAndPng.
+        assert_eq!(
+            sync.received(from_host(KIND_TEXT, 77, b"https://example.com"), now),
+            Received::Apply(ClipboardItem::Text("https://example.com".into()))
+        );
+        assert_eq!(
+            sync.received(from_host(KIND_PNG, 77, b"\x89PNG"), now),
+            Received::Apply(ClipboardItem::TextAndPng {
+                text: "https://example.com".into(),
+                png: b"\x89PNG".to_vec(),
+            })
+        );
+
+        // Token 0 stays standalone and never aggregates.
+        assert_eq!(
+            sync.received(from_host(KIND_TEXT, 0, b"standalone"), now),
+            Received::Apply(ClipboardItem::Text("standalone".into()))
+        );
+        assert_eq!(
+            sync.received(from_host(KIND_PNG, 0, b"\x89P2"), now),
+            Received::Apply(ClipboardItem::Png(b"\x89P2".to_vec()))
+        );
+
+        // Outbound compound burst shares one non-zero token.
+        let (t_pend, p_pend) = sync
+            .prepare_local_compound(
+                "caption".into(),
+                ClipboardItem::Png(b"\x89P3".to_vec()),
+                now,
+            )
+            .unwrap();
+        assert_ne!(t_pend.token, 0);
+        assert_eq!(t_pend.token, p_pend.token);
+
+        // Content/pixel hash cache suppresses re-encoded image echo for ECHO duration.
+        sync.record_content_hash(0xDEAD_BEEF, now);
+        assert!(sync.is_recent_hash(0xDEAD_BEEF, now + ECHO / 2));
+        assert!(!sync.is_recent_hash(0xDEAD_BEEF, now + ECHO));
+
+        // Out-of-band KIND_REF for PNG accepted when images=true.
+        let blob = BlobRef {
+            id: "0123456789abcdef".into(),
+            mime: MIME_PNG.into(),
+            size: 100_000,
+        };
+        let blob_bytes = blob.encode_json().unwrap().into_bytes();
+        assert_eq!(
+            sync.received(from_host(KIND_REF, 88, &blob_bytes), now),
+            Received::Apply(ClipboardItem::BlobRef {
+                reference: blob,
+                compound_text: None,
+            })
+        );
+
+        // KIND_FILE_CHUNK_REQ decoded cleanly when files=true.
+        let chunk = FileChunkRequest {
+            ticket: "0123456789abcdef0123456789abcdef".into(),
+            id: "fedcba9876543210fedcba9876543210".into(),
+            index: 0,
+            offset: 0,
+            length: 4096,
+        };
+        let chunk_bytes = chunk.encode_json().unwrap().into_bytes();
+        assert_eq!(
+            sync.received(from_host(KIND_FILE_CHUNK_REQ, 0, &chunk_bytes), now),
+            Received::Apply(ClipboardItem::FileChunkRequest(chunk))
         );
     }
 }

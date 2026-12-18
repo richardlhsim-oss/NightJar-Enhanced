@@ -52,9 +52,16 @@ final class ControllerDeviceClassifier {
     }
 
     static boolean hasJoystickAxes(InputDevice device) {
-        return (device.getSources() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
-                getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_X) != null &&
-                getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_Y) != null;
+        if ((device.getSources() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) {
+            return false;
+        }
+        if (getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_X) != null &&
+                getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_Y) != null) {
+            return true;
+        }
+        return JoyConPairing.sideFor(device.getVendorId(), device.getProductId()) == JoyConPairing.Side.RIGHT &&
+                JoyConMapping.stickAxes(JoyConPairing.Side.RIGHT,
+                        JoyConControllerSupport.availableJoystickAxes(device)) != null;
     }
 
     static boolean hasGamepadButtons(InputDevice device) {
@@ -62,27 +69,72 @@ final class ControllerDeviceClassifier {
     }
 
     /**
-     * Whether the device is a controller at all: gamepad buttons or sticks. A fight stick or an NES-style pad with
-     * only a hat and buttons has no X/Y sticks and still counts.
+     * Whether the device advertises at least one standard gamepad face button (A/B/X/Y) or
+     * generic HID gamepad button (BUTTON_1..BUTTON_4 for fight sticks / DirectInput pads using
+     * {@code Generic.kl}). Distinguishes real button-only controllers from TV remotes and virtual
+     * search/CEC devices whose kernel drivers set {@link InputDevice#SOURCE_GAMEPAD} without
+     * actual gamepad buttons (nightjar#318).
+     */
+    static boolean hasGamepadFaceButtons(InputDevice device) {
+        if (device == null) {
+            return false;
+        }
+        boolean[] keys = device.hasKeys(
+                KeyEvent.KEYCODE_BUTTON_A,
+                KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.KEYCODE_BUTTON_Y,
+                KeyEvent.KEYCODE_BUTTON_1,
+                KeyEvent.KEYCODE_BUTTON_2,
+                KeyEvent.KEYCODE_BUTTON_3,
+                KeyEvent.KEYCODE_BUTTON_4);
+        if (keys == null) {
+            return false;
+        }
+        for (boolean hasKey : keys) {
+            if (hasKey) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the device declares {@link InputDevice#SOURCE_GAMEPAD} and exposes real gamepad face
+     * buttons, rather than a TV remote or system key device that merely sets the source flag.
+     */
+    static boolean hasRealGamepadButtons(InputDevice device) {
+        return device != null && hasGamepadButtons(device) && hasGamepadFaceButtons(device);
+    }
+
+    /**
+     * Whether the device is a controller at all: joystick axes or real gamepad buttons. A fight
+     * stick or NES-style pad with only a hat and face buttons has no X/Y sticks and still counts;
+     * a TV remote that advertises {@code SOURCE_GAMEPAD} without face buttons does not.
      */
     static boolean isGamepadDevice(InputDevice device) {
-        return hasJoystickAxes(device) || hasGamepadButtons(device);
+        return device != null && (hasJoystickAxes(device) || hasRealGamepadButtons(device));
     }
 
     /**
      * Whether this is an ordinary keyboard rather than a pad that also types: its layout is alphabetic and it has
-     * neither gamepad buttons nor the gamepad's A button.
+     * neither real gamepad buttons nor the gamepad's A button.
      */
     static boolean isAlphabeticKeyboard(InputDevice device) {
         return device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
-                !hasGamepadButtons(device) && !device.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0];
+                !hasRealGamepadButtons(device) && !device.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0];
     }
 
-    /** Fire TV and similar remotes have a D-pad, but no gamepad buttons or joystick axes. */
+    /**
+     * Fire TV, Android TV, and similar remotes have a D-pad without an alphabetic keyboard,
+     * joystick axes, or real gamepad face buttons, even if their kernel driver sets
+     * {@link InputDevice#SOURCE_GAMEPAD} (nightjar#318).
+     */
     static boolean isRemoteControlDevice(InputDevice device) {
-        return device != null && device.supportsSource(InputDevice.SOURCE_DPAD) &&
+        return device != null && !device.isVirtual() && device.getId() >= 0 &&
+                device.supportsSource(InputDevice.SOURCE_DPAD) &&
                 device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
-                !hasGamepadButtons(device) && !hasJoystickAxes(device);
+                !hasJoystickAxes(device) && !hasRealGamepadButtons(device);
     }
 
     static boolean isRemoteControlEvent(KeyEvent event) {
@@ -101,9 +153,15 @@ final class ControllerDeviceClassifier {
 
         if (isRemoteControlDevice(device)) return false;
 
-        if (hasJoystickAxes(device) || hasGamepadButtons(device)) {
-            // Has real joystick axes or gamepad buttons
+        if (hasJoystickAxes(device) || hasRealGamepadButtons(device)) {
+            // Has real joystick axes or gamepad face buttons
             return true;
+        }
+
+        if (hasGamepadButtons(device)) {
+            // SOURCE_GAMEPAD without joystick axes or real gamepad buttons (TV remote / CEC /
+            // search device that spuriously sets SOURCE_GAMEPAD, nightjar#318).
+            return false;
         }
 
         // HACK for https://issuetracker.google.com/issues/163120692
@@ -121,14 +179,15 @@ final class ControllerDeviceClassifier {
 
                     // If there are any gamepad devices connected, we'll
                     // report that this virtual device is a gamepad.
-                    if (hasJoystickAxes(dev) || hasGamepadButtons(dev)) {
+                    if (hasJoystickAxes(dev) || hasRealGamepadButtons(dev)) {
                         return true;
                     }
                 }
             }
         }
 
-        // Otherwise, we'll try anything that claims to be a non-alphabetic keyboard
+        // Preserve non-alphabetic controller sub-devices without joystick axes or SOURCE_GAMEPAD
+        // (DS4/DualSense standalone touchpads, built-in handheld gpio-keys / Back-as-Select).
         return device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
@@ -151,23 +210,41 @@ final class ControllerDeviceClassifier {
         short mask = 0;
         short playStation = 0;
 
-        // Count all input devices that are gamepads
-        java.util.HashSet<Long> countedJoystickVidPids = new java.util.HashSet<>();
+        // Count all input devices that are gamepads (combining paired Joy-Con L+R into one slot).
+        java.util.HashMap<Long, Integer> countedJoystickVidPidCounts = new java.util.HashMap<>();
+        java.util.Map<Integer, JoyConPairing.Side> joyCons = new java.util.HashMap<>();
+        java.util.List<InputDevice> joystickDevices = new java.util.ArrayList<>();
         InputManager im = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
         for (int id : im.getInputDeviceIds()) {
             InputDevice dev = im.getInputDevice(id);
             if (dev == null) {
                 continue;
             }
-
             if (hasJoystickAxes(dev)) {
-                LimeLog.info("Counting InputDevice: " + dev.getName());
-                countedJoystickVidPids.add((((long) dev.getVendorId()) << 16) | (dev.getProductId() & 0xFFFFL));
-                if (isPlayStation(dev.getVendorId(), dev.getProductId())) {
-                    playStation |= 1 << count;
+                joystickDevices.add(dev);
+                JoyConPairing.Side joyConSide = JoyConPairing.sideFor(dev.getVendorId(), dev.getProductId());
+                if (joyConSide != null) {
+                    joyCons.put(id, joyConSide);
                 }
-                mask |= 1 << count++;
             }
+        }
+        JoyConPairing joyConPairing = new JoyConPairing();
+        if (!joyCons.isEmpty()) {
+            joyConPairing.update(joyCons);
+        }
+        for (InputDevice dev : joystickDevices) {
+            JoyConPairing.Side joyConSide = JoyConPairing.sideFor(dev.getVendorId(), dev.getProductId());
+            if (joyConSide == JoyConPairing.Side.RIGHT && joyConPairing.isPaired(dev.getId())) {
+                // Combined into its paired Left Joy-Con's slot.
+                continue;
+            }
+            LimeLog.info("Counting InputDevice: " + dev.getName());
+            long vidPidKey = (((long) dev.getVendorId()) << 16) | (dev.getProductId() & 0xFFFFL);
+            countedJoystickVidPidCounts.merge(vidPidKey, 1, Integer::sum);
+            if (isPlayStation(dev.getVendorId(), dev.getProductId())) {
+                playStation |= 1 << count;
+            }
+            mask |= 1 << count++;
         }
 
         // Count all USB devices that match our drivers (including plug-and-play Steam Controller 2026)
@@ -181,14 +258,28 @@ final class ControllerDeviceClassifier {
                         dev.getVendorId(), dev.getProductId())) {
                     continue;
                 }
-                // Skip devices already counted as joystick InputDevices, while letting SC26 count
-                // even when its kernel boot mouse/keyboard InputDevice is present.
-                boolean isSc26 = com.limelight.binding.input.driver.SteamController2026Driver.canClaimDevice(dev);
+                if (!UsbDriverService.shouldClaimDevice(context, dev, config)) {
+                    continue;
+                }
+                // Skip devices already counted as joystick InputDevices, while letting SC26 and
+                // GameSir G7 Pro 8K yellow HID mode count even when a secondary kernel
+                // keyboard/mouse InputDevice is present, consuming one joystick match per dongle.
+                boolean directHid = com.limelight.binding.input.driver.SteamController2026Driver.canClaimDevice(dev)
+                        || com.limelight.binding.input.driver.GameSirHidController.canClaimDevice(dev);
                 long vidPidKey = (((long) dev.getVendorId()) << 16) | (dev.getProductId() & 0xFFFFL);
-                boolean alreadyCounted = isSc26
-                        ? countedJoystickVidPids.contains(vidPidKey)
-                        : UsbDriverService.isRecognizedInputDevice(dev);
-                if (UsbDriverService.shouldClaimDevice(dev, config) && !alreadyCounted) {
+                boolean alreadyCounted;
+                if (directHid) {
+                    Integer remaining = countedJoystickVidPidCounts.get(vidPidKey);
+                    if (remaining != null && remaining > 0) {
+                        countedJoystickVidPidCounts.put(vidPidKey, remaining - 1);
+                        alreadyCounted = true;
+                    } else {
+                        alreadyCounted = false;
+                    }
+                } else {
+                    alreadyCounted = UsbDriverService.isRecognizedInputDevice(dev);
+                }
+                if (!alreadyCounted) {
                     LimeLog.info("Counting UsbDevice: " + dev.getDeviceName());
                     if (isPlayStation(dev.getVendorId(), dev.getProductId())) {
                         playStation |= 1 << count;
@@ -387,7 +478,7 @@ final class ControllerDeviceClassifier {
             internalSelect = internal[1];
         }
         return NightjarInputJni.shouldIgnoreBack(
-                dev.getName(), hasJoystickAxes(dev), hasGamepadButtons(dev),
+                dev.getName(), hasJoystickAxes(dev), hasRealGamepadButtons(dev),
                 external, internalGamepad, internalSelect);
     }
 
@@ -402,7 +493,7 @@ final class ControllerDeviceClassifier {
             if (currentDev == null) {
                 continue;
             }
-            if (!currentDev.isVirtual() && hasGamepadButtons(currentDev)) {
+            if (!currentDev.isVirtual() && hasRealGamepadButtons(currentDev)) {
                 foundGamepad = true;
             }
 
@@ -417,10 +508,10 @@ final class ControllerDeviceClassifier {
                 foundInternalSelect = true;
             }
 
-            // We don't check KEYCODE_BUTTON_A here, since the Shield Android TV has a
-            // virtual mouse device that claims to have KEYCODE_BUTTON_A. Instead, we rely
-            // on the SOURCE_GAMEPAD flag to be set on gamepad devices.
-            if (hasGamepadButtons(currentDev)) {
+            // Require SOURCE_GAMEPAD plus real gamepad buttons (not bare KEYCODE_BUTTON_A alone,
+            // since the Shield Android TV virtual mouse claims KEYCODE_BUTTON_A without SOURCE_GAMEPAD,
+            // and not bare SOURCE_GAMEPAD alone, since TV remotes may set it without face buttons).
+            if (hasRealGamepadButtons(currentDev)) {
                 foundInternalGamepad = true;
             }
         }
@@ -465,6 +556,8 @@ final class ControllerDeviceClassifier {
                 ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
         context.axisMap = ControllerAxisMap.load(handler.activityContext,
                 ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
+        context.stickCalibration = GamepadStickCalibration.load(handler.activityContext,
+                context.vendorId, context.productId, null, null);
         context.gyroMapping = GyroMappingPreferences.transformerForModel(handler.activityContext,
                 ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
 
@@ -492,10 +585,13 @@ final class ControllerDeviceClassifier {
 
         context.vendorId = dev.getVendorId();
         context.productId = dev.getProductId();
+        context.joyCon = JoyConMapping.DeviceState.create(context.vendorId, context.productId, true);
         context.buttonMap = ControllerButtonMap.load(handler.activityContext,
                 ControllerButtonMap.deviceKey(context.vendorId, context.productId, devName));
         context.axisMap = ControllerAxisMap.load(handler.activityContext,
                 ControllerButtonMap.deviceKey(context.vendorId, context.productId, devName));
+        context.stickCalibration = GamepadStickCalibration.load(handler.activityContext,
+                context.vendorId, context.productId, devName, dev.getDescriptor());
 
         // These aren't always present in the Android key layout files, so they won't show up
         // in our normal InputDevice.hasKeys() probing.
@@ -597,9 +693,12 @@ final class ControllerDeviceClassifier {
         // https://cs.android.com/android/_/android/platform/frameworks/base/+/8970010a5e9f3dc5c069f56b4147552accfcbbeb
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || context.vendorId == 0x054c || context.vendorId == 0x057e) && // Sony or Nintendo
-                    handler.prefConfig.gamepadMotionSensors && !ControllerHandler.dropsMotionAndTouchpad(context.buttonMap)) {
-                if (dev.getSensorManager().getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null || dev.getSensorManager().getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null) {
-                    context.sensorManager = dev.getSensorManager();
+                    handler.prefConfig.gamepadMotionSensors && !handler.dropsMotionAndTouchpadFor(context.buttonMap)) {
+                android.hardware.SensorManager devSm = dev.getSensorManager();
+                if (devSm != null
+                        && (devSm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null
+                            || ControllerMotionBridge.findGyroscopeSensor(devSm) != null)) {
+                    context.sensorManager = devSm;
                 }
             }
         }
@@ -708,6 +807,12 @@ final class ControllerDeviceClassifier {
         context.hasSelect = (boolBits & 2) != 0;
         context.hasMode = (boolBits & 4) != 0;
         context.triggerDeadzone = classifyFloat[0];
+
+        if (context.joyCon != null && context.joyCon.combineEnabled) {
+            if (handler.joyCon.configureInput(context, dev)) {
+                handler.hasGameController = true;
+            }
+        }
 
         if (context.leftStickXAxis != -1 && context.leftStickYAxis != -1) {
             context.leftStickDeadzoneRadius = (float) handler.stickDeadzone;

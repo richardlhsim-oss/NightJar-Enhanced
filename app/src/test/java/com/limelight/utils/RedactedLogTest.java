@@ -8,10 +8,17 @@ import static org.junit.Assert.*;
 public class RedactedLogTest {
     @Test public void audioBackendSelectionSurvivesReportFiltering() {
         RedactedLog log = new RedactedLog();
+        log.add("INFO", "Audio output: preference (hdmi) requesting device id 10 (HDMI, type 9)");
         log.add("INFO", "Audio output: AAudio low latency");
         log.add("INFO", "Audio track configuration: 1920 false");
+        log.add("INFO", "Decoder applied direct HDR10+ metadata via PARAMETER_KEY_HDR10_PLUS_INFO (45 bytes)");
         for (int i = 0; i < 500; i++) log.add("INFO", "Too much pending audio data: 45 ms");
-        assertEquals("INFO Audio output: AAudio low latency\nINFO Audio track configuration: 1920 false", log.snapshot());
+        assertEquals(
+                "INFO Audio output: preference (hdmi) requesting device id 10 (HDMI, type 9)\n"
+                        + "INFO Audio output: AAudio low latency\n"
+                        + "INFO Audio track configuration: 1920 false\n"
+                        + "INFO Decoder applied direct HDR10+ metadata via PARAMETER_KEY_HDR10_PLUS_INFO (45 bytes)",
+                log.snapshot());
     }
 
     @Test public void streamingEngineSelectionSurvivesReportFiltering() {

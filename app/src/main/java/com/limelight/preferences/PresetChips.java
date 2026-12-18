@@ -47,8 +47,9 @@ final class PresetChips {
             for (int column = 0; column < columns; column++) {
                 int index = start + column;
                 if (index >= names.length) {
-                    // A last line with fewer chips keeps their width.
-                    LinearLayout.LayoutParams blank = new LinearLayout.LayoutParams(0, 0, 1f);
+                    // A last line with fewer chips keeps their width and preserves MATCH_PARENT
+                    // height matching so LinearLayout does not collapse the sibling chip to 0.
+                    LinearLayout.LayoutParams blank = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
                     blank.setMarginStart(gap);
                     line.addView(new View(context), blank);
                     continue;

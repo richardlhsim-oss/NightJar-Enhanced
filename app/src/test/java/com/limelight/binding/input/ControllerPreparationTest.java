@@ -221,7 +221,7 @@ public class ControllerPreparationTest {
     }
 
     @Test public void aRealPadGoesAheadOfAnExternalButtonOnlyDevice() {
-        // A remote advertising gamepad keys gets a slot after any real pad attached at launch.
+        // A real button-only pad (e.g. fight stick with face buttons) gets a slot after any pad with sticks at launch.
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
             addInputDevice(activity.get(), 5, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD);
@@ -238,14 +238,81 @@ public class ControllerPreparationTest {
         }
     }
 
+    @Test public void androidTvRemoteWithSourceGamepadDoesNotStealPlayerOneFromUsbController() {
+        // nightjar#318: an Android TV remote advertising SOURCE_DPAD | SOURCE_GAMEPAD without sticks
+        // or A/B/X/Y face buttons must not steal Player 1 from a USB X-Input controller or claim a slot.
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addInputDeviceWithKeys(activity.get(), 2, true, InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD,
+                    "Android TV Remote", 0, 0, InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+            InputDevice remote = InputDevice.getDevice(2);
+            assertNotNull(remote);
+            assertTrue(ControllerDeviceClassifier.isRemoteControlDevice(remote));
+            assertFalse(ControllerDeviceClassifier.isGameControllerDevice(remote));
+
+            Connection connection = new Connection(73);
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.multiController = true;
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
+            try {
+                assertFalse("TV remote must not count as an external gamepad", handler.hasExternalControllers());
+                assertEquals("TV remote alone must not reserve any launch slot", "", handler.prepareControllersForLaunch());
+
+                handler.deviceAdded(new Pad(42, (short) MoonBridge.LI_CCAP_RUMBLE));
+                String[] prepared = handler.prepareControllersForLaunch().split(",");
+                assertEquals(1, prepared.length);
+                assertTrue(prepared[0], prepared[0].startsWith("0:"));
+
+                java.util.Map<Integer, ControllerHandler.InputDeviceContext> contexts =
+                        ReflectionHelpers.getField(handler, "inputDeviceContexts");
+                java.util.Map<Integer, ControllerHandler.UsbDeviceContext> usb =
+                        ReflectionHelpers.getField(handler, "usbDeviceContexts");
+                assertEquals("USB controller must get Player 1 (slot 0)", 0, usb.get(42).controllerNumber);
+                assertFalse("TV remote must not claim a controller slot", contexts.containsKey(2));
+
+                handler.resendControllerArrivals();
+                assertEquals(1, connection.activeMask);
+                handler.onInputDeviceAdded(2);
+                assertFalse("Reconnecting TV remote must not claim a controller slot", contexts.containsKey(2));
+                assertEquals(1, connection.activeMask);
+            } finally { handler.destroy(); }
+        }
+    }
+
+    @Test public void usbControllerIsAssignedAheadOfExternalButtonOnlyPad() {
+        // nightjar#318: real USB-driver pads claim slots before external button-only pads (fight sticks / NES pads).
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD,
+                    "Fight Stick", 0x0f0d, 0x00c1);
+            InputDevice fightStick = InputDevice.getDevice(2);
+            assertNotNull(fightStick);
+            assertTrue(ControllerDeviceClassifier.isGameControllerDevice(fightStick));
+            assertFalse(ControllerDeviceClassifier.isRemoteControlDevice(fightStick));
+
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.multiController = true;
+            ControllerHandler handler = new ControllerHandler(activity.get(), new Connection(73), null, prefs);
+            try {
+                handler.deviceAdded(new Pad(42, (short) MoonBridge.LI_CCAP_RUMBLE));
+                String[] prepared = handler.prepareControllersForLaunch().split(",");
+                assertEquals(2, prepared.length);
+                java.util.Map<Integer, ControllerHandler.InputDeviceContext> contexts =
+                        ReflectionHelpers.getField(handler, "inputDeviceContexts");
+                java.util.Map<Integer, ControllerHandler.UsbDeviceContext> usb =
+                        ReflectionHelpers.getField(handler, "usbDeviceContexts");
+                assertEquals("USB controller gets Player 1 (slot 0)", 0, usb.get(42).controllerNumber);
+                assertEquals("External button-only pad gets Player 2 (slot 1)", 1, contexts.get(2).controllerNumber);
+            } finally { handler.destroy(); }
+        }
+    }
+
     @Test public void aPinnedTypeReachesTheLaunchListAndBeatsTheMotionOverrideWithoutAToast() {
         // #53: a Razer Kishi is unknown to SDL and gets motion from the tablet, so Automatic
         // makes the host create a PlayStation pad; the user pins it. Each case loads its pin from storage.
         short motion = MoonBridge.LI_CCAP_ACCEL | MoonBridge.LI_CCAP_GYRO;
 
         PinnedArrival automatic = arriveWithDeviceMotion(null);
-        assertEquals(MoonBridge.LI_CTYPE_UNKNOWN, automatic.type);
-        assertTrue(automatic.launch, automatic.launch.startsWith("0:1:")); // the launch list names unknown as Xbox
+        assertEquals(MoonBridge.LI_CTYPE_PS, automatic.type);
+        assertTrue(automatic.launch, automatic.launch.startsWith("0:2:")); // device-motion override promotes to PlayStation
         assertEquals(motion, automatic.caps & motion);
         assertTrue(automatic.toast);
         assertTrue(automatic.clickpad);
@@ -854,6 +921,103 @@ public class ControllerPreparationTest {
             } finally {
                 pool.shutdownNow();
                 handler.destroy();
+            }
+        }
+    }
+
+    @Test public void emulatedControllerOverridesPerControllerConnectAsWhileAutoPreservesIt() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addInputDevice(activity.get(), 2, true, InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_GAMEPAD,
+                    "DualSense", 0x054c, 0x0ce6);
+            ControllerButtonMap stored = new ControllerButtonMap();
+            stored.setConnectAs(ControllerButtonMap.CONNECT_AS_XBOX);
+            stored.save(activity.get(), ControllerButtonMap.deviceKey(0x054c, 0x0ce6, "DualSense"));
+            try {
+                // With emulatedController = "auto", per-controller Connect as (Xbox) is preserved.
+                Connection autoConn = new Connection(73);
+                PreferenceConfiguration autoPrefs = new PreferenceConfiguration();
+                autoPrefs.multiController = true;
+                autoPrefs.emulatedController = "auto";
+                ControllerHandler autoHandler = new ControllerHandler(activity.get(), autoConn, null, autoPrefs);
+                try {
+                    String prepared = autoHandler.prepareControllersForLaunch();
+                    assertTrue(prepared, prepared.startsWith("0:" + MoonBridge.LI_CTYPE_XBOX + ":"));
+                    assertEquals(MoonBridge.LI_CTYPE_XBOX, autoConn.arrivalType);
+                } finally {
+                    autoHandler.destroy();
+                }
+
+                // With emulatedController = "steam", the session override beats per-controller Connect as (Xbox).
+                Connection steamConn = new Connection(73);
+                PreferenceConfiguration steamPrefs = new PreferenceConfiguration();
+                steamPrefs.multiController = true;
+                steamPrefs.emulatedController = "steam";
+                ControllerHandler steamHandler = new ControllerHandler(activity.get(), steamConn, null, steamPrefs);
+                try {
+                    String prepared = steamHandler.prepareControllersForLaunch();
+                    assertTrue(prepared, prepared.startsWith("0:" + MoonBridge.LI_CTYPE_STEAM + ":"));
+                    assertEquals(MoonBridge.LI_CTYPE_STEAM, steamConn.arrivalType);
+                    assertTrue((steamConn.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC) != 0);
+                } finally {
+                    steamHandler.destroy();
+                }
+
+                // USB pad also follows emulatedController (overriding its stored Connect as Xbox).
+                Connection usbConn = new Connection(73);
+                PreferenceConfiguration usbPrefs = new PreferenceConfiguration();
+                usbPrefs.multiController = true;
+                usbPrefs.emulatedController = "steam";
+                ControllerHandler usbHandler = new ControllerHandler(activity.get(), usbConn, null, usbPrefs);
+                try {
+                    usbHandler.deviceAdded(new Pad());
+                    String prepared = usbHandler.prepareControllersForLaunch();
+                    assertTrue(prepared, prepared.contains("0:" + MoonBridge.LI_CTYPE_STEAM + ":"));
+                    assertTrue(prepared, prepared.contains("1:" + MoonBridge.LI_CTYPE_STEAM + ":"));
+                    assertEquals(Byte.valueOf(MoonBridge.LI_CTYPE_STEAM), usbConn.typeBySlot.get((byte) 0));
+                    assertEquals(Byte.valueOf(MoonBridge.LI_CTYPE_STEAM), usbConn.typeBySlot.get((byte) 1));
+                    assertTrue((usbConn.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC) != 0);
+                } finally {
+                    usbHandler.destroy();
+                }
+            } finally {
+                activity.get().getSharedPreferences("ControllerButtonMaps", Context.MODE_PRIVATE).edit().clear().commit();
+            }
+        }
+    }
+
+    @Test public void emulatedControllerOverridesOnscreenPadArrivalTypeAndCapabilities() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            Connection steamConn = new Connection(73);
+            PreferenceConfiguration steamPrefs = new PreferenceConfiguration();
+            steamPrefs.multiController = true;
+            steamPrefs.onscreenController = true;
+            steamPrefs.emulatedController = "steam";
+            ControllerHandler steamHandler = new ControllerHandler(activity.get(), steamConn, null, steamPrefs);
+            try {
+                String prepared = steamHandler.prepareControllersForLaunch();
+                assertTrue(prepared, prepared.startsWith("0:" + MoonBridge.LI_CTYPE_STEAM + ":"));
+                steamHandler.resendControllerArrivals();
+                assertEquals(MoonBridge.LI_CTYPE_STEAM, steamConn.arrivalType);
+                assertTrue((steamConn.arrivalCaps & SteamControls.LI_CCAP_STEAM_HAPTIC) != 0);
+            } finally {
+                steamHandler.destroy();
+            }
+
+            Connection xboxConn = new Connection(73);
+            PreferenceConfiguration xboxPrefs = new PreferenceConfiguration();
+            xboxPrefs.multiController = true;
+            xboxPrefs.onscreenController = true;
+            xboxPrefs.showTouchpadButton = true;
+            xboxPrefs.emulatedController = "xbox";
+            ControllerHandler xboxHandler = new ControllerHandler(activity.get(), xboxConn, null, xboxPrefs);
+            try {
+                String prepared = xboxHandler.prepareControllersForLaunch();
+                assertTrue(prepared, prepared.startsWith("0:" + MoonBridge.LI_CTYPE_XBOX + ":"));
+                xboxHandler.resendControllerArrivals();
+                assertEquals(MoonBridge.LI_CTYPE_XBOX, xboxConn.arrivalType);
+                assertEquals(0, xboxConn.arrivalCaps & (MoonBridge.LI_CCAP_ACCEL | MoonBridge.LI_CCAP_GYRO | MoonBridge.LI_CCAP_TOUCHPAD));
+            } finally {
+                xboxHandler.destroy();
             }
         }
     }

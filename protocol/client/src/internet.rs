@@ -9,20 +9,20 @@
 
 use crate::http::InternetPlay;
 use rubylight_traverse::{
-    client::{ClientConfig, ClientTunnel, Status, CONNECT_WAIT},
+    client::{CONNECT_WAIT, ClientConfig, ClientTunnel, Status},
     path::{self, Path},
 };
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, Ordering},
         LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
-pub use rubylight_traverse::path::{failure_message, Outcome, Path as InternetPath};
+pub use rubylight_traverse::path::{Outcome, Path as InternetPath, failure_message};
 
 /// How long the punched path may take to come up: as long as the tunnel itself may take (the
 /// DHT lookups, the host's next look for this device's record and the punching), and a little
@@ -55,6 +55,31 @@ pub fn set_enabled(on: bool) {
 /// Whether this device may look up and punch paths.
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+static TEST_ENABLED_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) struct TestEnabledGuard {
+    prev: bool,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestEnabledGuard {
+    fn drop(&mut self) {
+        set_enabled(self.prev);
+    }
+}
+
+/// Serializes tests that toggle the global [`ENABLED`] flag and restores the prior state on drop.
+#[cfg(test)]
+pub(crate) fn test_lock_enabled(on: bool) -> TestEnabledGuard {
+    let lock = TEST_ENABLED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev = enabled();
+    set_enabled(on);
+    TestEnabledGuard { prev, _lock: lock }
 }
 
 const INTERNET_PLAY_OFF: &str = "Play over the internet is off in Nightjar's settings";
@@ -303,9 +328,7 @@ pub fn unreachable(reply: &InternetPlay, tried: Tried, punched: Option<String>) 
         None if !enabled() => {
             Outcome::Failed("Play over the internet is off in Nightjar's settings".into())
         }
-        None if !reply.enabled => {
-            Outcome::Failed("Play over the internet is off on the PC".into())
-        }
+        None if !reply.enabled => Outcome::Failed("Play over the internet is off on the PC".into()),
         None => Outcome::Unknown,
     };
     let mapped = reply.mapped_ports && reply.external_ipv4.is_some();
@@ -359,7 +382,7 @@ pub fn punch_cancellable(
 ///   pairs; `{uniqueId, name, address, port, httpsPort, path, certificate, reply}`.
 pub mod json {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn reply(request: &Value) -> Result<InternetPlay, String> {
         let text = request
@@ -572,7 +595,10 @@ mod tests {
         assert!(words.starts_with("The PC could not be reached."), "{words}");
         assert!(words.contains("a forwarded port: no answer"), "{words}");
         assert!(request(serde_json::json!({"op": "nope"}))["error"].is_string());
-        assert!(serde_json::from_str::<serde_json::Value>(&json::call("not json")).unwrap()["error"].is_string());
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&json::call("not json")).unwrap()["error"]
+                .is_string()
+        );
     }
 
     #[test]
@@ -580,23 +606,27 @@ mod tests {
         let info = InternetPlay::parse(REPLY).unwrap();
         let words = unreachable(
             &info,
-            Tried { lan: true, ipv6: false, mapped: true },
+            Tried {
+                lan: true,
+                ipv6: false,
+                mapped: true,
+            },
             Some("both routers change ports per destination".into()),
         );
         assert!(words.contains("the local network: no answer"), "{words}");
-        assert!(words.contains("IPv6: the PC has no public IPv6 address known"), "{words}");
-        assert!(words.contains("a direct internet path: both routers change ports"), "{words}");
+        assert!(
+            words.contains("IPv6: the PC has no public IPv6 address known"),
+            "{words}"
+        );
+        assert!(
+            words.contains("a direct internet path: both routers change ports"),
+            "{words}"
+        );
     }
 
     #[test]
     fn tunnel_refuses_when_disabled_and_stops_tunnel_if_disabled_during_start() {
-        struct RestoreEnabled(bool);
-        impl Drop for RestoreEnabled {
-            fn drop(&mut self) {
-                set_enabled(self.0);
-            }
-        }
-        let _restore = RestoreEnabled(enabled());
+        let _restore = test_lock_enabled(false);
         let mut info = InternetPlay::parse(REPLY).unwrap();
         info.secret = Some([0x42; 32]);
 
@@ -639,14 +669,7 @@ mod tests {
 
     #[test]
     fn deferred_stop_taken_does_not_kill_newly_inserted_tunnel() {
-        struct RestoreEnabled(bool);
-        impl Drop for RestoreEnabled {
-            fn drop(&mut self) {
-                set_enabled(self.0);
-            }
-        }
-        let _restore = RestoreEnabled(enabled());
-        set_enabled(true);
+        let _restore = test_lock_enabled(true);
 
         let host_id = "toctou-readded-tunnel";
         stop(host_id);
