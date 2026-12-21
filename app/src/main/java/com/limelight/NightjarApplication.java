@@ -47,6 +47,14 @@ public class NightjarApplication extends Application {
             }
             editor.apply();
         }
+        // The local default was 25 Mbps; a stored 25 Mbps is that old default and moves to the new 50 Mbps.
+        if (!prefs.getBoolean("enhanced_local_50mbps", false)) {
+            android.content.SharedPreferences.Editor editor = prefs.edit().putBoolean("enhanced_local_50mbps", true);
+            if (prefs.getInt("seekbar_bitrate_kbps", 0) == 25000) {
+                editor.putInt("seekbar_bitrate_kbps", 50000);
+            }
+            editor.apply();
+        }
         // Picture-in-picture keeps the stream connected while another app is in front.
         if (!prefs.getBoolean("enhanced_pip_default", false)) {
             prefs.edit().putBoolean("enhanced_pip_default", true).putBoolean("checkbox_enable_pip", true).apply();

@@ -152,8 +152,8 @@ final class PreferenceResolution {
         }
     }
 
-    // NightJar Enhanced: a stream on this network starts at 25 Mbps whatever its size and frame rate.
-    static final int LOCAL_DEFAULT_BITRATE_KBPS = 25000;
+    // NightJar Enhanced: a stream on this network starts at 50 Mbps whatever its size and frame rate.
+    static final int LOCAL_DEFAULT_BITRATE_KBPS = 50000;
 
     static int getDefaultBitrate(String resString, String fpsString) {
         if (LOCAL_DEFAULT_BITRATE_KBPS > 0) return LOCAL_DEFAULT_BITRATE_KBPS;
