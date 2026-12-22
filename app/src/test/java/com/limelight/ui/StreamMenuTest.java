@@ -469,6 +469,8 @@ public class StreamMenuTest {
         // The menu adds the Shortcuts card, Return to stream, and the Quick host-update banner itself
         // (see the grid test and HostUpdateUxTest), and asks before Disconnect run from a controller button.
         reachable.addAll(EnumSet.of(SHORTCUTS, CLOSE, StreamMenu.Item.CONFIRM_DISCONNECT, StreamMenu.Item.UPDATE_HOST));
+        // Restart PC needs a host granting power.restart, which no fixture here does.
+        reachable.add(StreamMenu.Item.RESTART_PC);
         assertEquals(EnumSet.allOf(StreamMenu.Item.class), reachable);
     }
 

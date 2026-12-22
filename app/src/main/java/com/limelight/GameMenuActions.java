@@ -423,6 +423,7 @@ final class GameMenuActions {
             case HOST_STATUS: action = hostActions::refreshHostStatus; break;
             case HOST_MENU: action = hostActions::openHostMenu; break;
             case UPDATE_HOST: action = this::confirmUpdateHost; break;
+            case RESTART_PC: action = hostActions::confirmRestartPc; break;
             case SUSPEND_GAME:
             case RESUME_GAME: action = () -> hostActions.quickSuspend.choose(item); break;
             case SAVE_CLIP:
@@ -537,6 +538,8 @@ final class GameMenuActions {
     com.limelight.binding.usb.UsbForwarding usbForwarding() { return hostActions.usbForwarding(); }
 
     void startUsbAutoForwarding() { hostActions.startUsbAutoForwarding(); }
+
+    void confirmRestartPcAfterDrop() { hostActions.confirmRestartPc(true); }
 
     void transferClipboard(boolean send) { hostActions.transferClipboard(send); }
 

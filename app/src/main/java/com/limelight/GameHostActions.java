@@ -451,6 +451,62 @@ final class GameHostActions {
         if (message != null) message.setTextIsSelectable(true);
     }
 
+    /** Restart PC from the stream menu or after the stream dropped: asks first, then the PC restarts and the stream ends. */
+    void confirmRestartPc() { confirmRestartPc(false); }
+
+    /** After a drop the stream is over: Cancel leaves it, as Disconnect would. */
+    void confirmRestartPc(boolean afterDrop) {
+        ComputerDetails details = game.conn != null ? game.conn.getHostDetails() : null;
+        String name = details != null ? details.displayName() : game.getIntent().getStringExtra(Game.EXTRA_PC_NAME);
+        androidx.appcompat.app.AlertDialog dialog = new NavigationDialogBuilder(game).startOnCancel()
+                .setTitle(game.getString(R.string.host_restart_title, name))
+                .setMessage(R.string.host_power_message)
+                .setCancelable(!afterDrop)
+                .setNegativeButton(android.R.string.cancel, afterDrop ? (prompt, which) -> game.finish() : null)
+                .setPositiveButton(R.string.host_restart_action, (prompt, which) -> restartPc(name, afterDrop))
+                .create();
+        if (afterDrop) menu.showTerminalDialog(dialog);
+        else menu.showStreamDialog(dialog);
+    }
+
+    private void restartPc(String name, boolean afterDrop) {
+        com.limelight.nativeapi.NativeApiClient client = game.conn != null ? game.conn.nativeApiClient() : null;
+        if (client == null) {
+            Toast.makeText(game, R.string.host_power_busy, Toast.LENGTH_LONG).show();
+            if (afterDrop) game.finish();
+            return;
+        }
+        android.content.Context app = game.getApplicationContext();
+        new Thread(() -> {
+            try {
+                com.limelight.nativeapi.NativePcPower.Offer offer = client.pcPower();
+                String token = offer.tokenFor(com.limelight.nativeapi.NativePcPower.Action.RESTART);
+                if (token == null) {
+                    String reason = offer.reason(com.limelight.nativeapi.NativePcPower.Action.RESTART);
+                    String text = reason.isEmpty() ? app.getString(R.string.host_power_busy) : reason;
+                    game.runOnUiThread(() -> {
+                        Toast.makeText(app, text, Toast.LENGTH_LONG).show();
+                        if (afterDrop) game.finish();
+                    });
+                    return;
+                }
+                client.powerPc(com.limelight.nativeapi.NativePcPower.Action.RESTART, token);
+                game.runOnUiThread(() -> {
+                    Toast.makeText(app, app.getString(R.string.host_restart_accepted, name), Toast.LENGTH_LONG).show();
+                    game.finish();
+                });
+            } catch (com.limelight.nativeapi.NativeApiException | RuntimeException e) {
+                String text = e.getMessage() != null && !e.getMessage().isEmpty() ? e.getMessage()
+                        : app.getString(R.string.host_power_busy);
+                game.runOnUiThread(() -> {
+                    Toast.makeText(app, app.getString(R.string.host_restart_refused_title, name) + ": " + text,
+                            Toast.LENGTH_LONG).show();
+                    if (afterDrop) game.finish();
+                });
+            }
+        }, "Stream restart PC").start();
+    }
+
     /** The PC's file transfer screen; it opens over the stream, so the menu says it leaves it first. */
     void showFiles() {
         String uuid = game.getIntent().getStringExtra(Game.EXTRA_PC_UUID);

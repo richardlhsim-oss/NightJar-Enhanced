@@ -215,6 +215,10 @@ final class StreamMenuCatalog {
         if (o.webUiAddress && caps.mayHave(HostCapabilities.Feature.WEB_UI)) {
             entries.add(action(Section.HOST, Item.HOST_WEB_UI, R.string.host_administration_menu, R.drawable.ic_web));
         }
+        // NightJar Enhanced: Restart PC without leaving for Home, where the host lets this device restart it.
+        if (caps.has(HostCapabilities.Feature.PC_RESTART)) {
+            entries.add(action(Section.HOST, Item.RESTART_PC, R.string.host_menu_restart, R.drawable.ic_refresh));
+        }
         // Without device permissions or a frame limiter the host has no status to show.
         if (host.permission != -1 || caps.has(HostCapabilities.Feature.FRAME_LIMITER_STATUS)) {
             entries.add(action(Section.HOST, Item.HOST_STATUS, R.string.stream_host_status, R.drawable.ic_info));

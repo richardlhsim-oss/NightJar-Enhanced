@@ -145,6 +145,7 @@ pub const TILES: &[Tile] = &[
     more("files"),
     more("host_web_ui"),
     more("host_status"),
+    more("restart_pc"),
     more("export_statistics"),
     more("help"),
     more("reconnect"),

@@ -763,6 +763,8 @@ final class GameRecovery {
             game.menuActions.showTerminalDialog(new NavigationDialogBuilder(game).setTitle(title).setMessage(message)
                     .setCancelable(false)
                     .setNegativeButton(R.string.stream_disconnect, (dialog, which) -> game.finish())
+                    // NightJar Enhanced: a PC that stopped answering the stream may still take a restart.
+                    .setNeutralButton(R.string.host_menu_restart, (dialog, which) -> game.menuActions.confirmRestartPcAfterDrop())
                     .setPositiveButton(R.string.stream_reconnect, (dialog, which) -> reconnectFromPrompt()).create());
             return;
         }
