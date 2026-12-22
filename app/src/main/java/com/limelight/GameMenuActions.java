@@ -542,16 +542,28 @@ final class GameMenuActions {
 
     private void transferClipboardImage(boolean send) { hostActions.transferClipboardImage(send); }
 
-    /** Send picture: the newest pictures in a grid over the stream; the tapped one goes to the PC's clipboard. */
+    /**
+     * Send picture: a picture on this device's clipboard goes to the PC's at once; without one, the newest pictures
+     * show in a grid over the stream, by folder, and the tapped one goes.
+     */
     void pickPictureToSend() {
         if (!game.foreground || !game.connected) return;
-        String permission = com.limelight.ui.PicturePicker.permission();
-        if (game.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            game.askingPermission = true;
-            game.requestPermissions(new String[] {permission}, Game.PICTURE_PERMISSION_REQUEST);
+        hostActions.sendClipboardPictureOr(this::showPicturePicker);
+    }
+
+    private void askPicturePermission() {
+        game.askingPermission = true;
+        game.requestPermissions(com.limelight.ui.PicturePicker.permissions(), Game.PICTURE_PERMISSION_REQUEST);
+    }
+
+    /** The grid, after a permission answer too; it does not look at the clipboard again. */
+    void showPicturePicker() {
+        if (!game.foreground || !game.connected) return;
+        if (!com.limelight.ui.PicturePicker.canRead(game)) {
+            askPicturePermission();
             return;
         }
-        android.app.Dialog picker = com.limelight.ui.PicturePicker.show(game, hostActions::sendPicture);
+        android.app.Dialog picker = com.limelight.ui.PicturePicker.show(game, hostActions::sendPicture, this::askPicturePermission);
         if (picker == null) game.messages.alert(R.string.picture_picker_empty, Toast.LENGTH_LONG);
         else showStreamDialog(picker);
     }

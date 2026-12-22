@@ -8,6 +8,8 @@
     <string name="stream_tile_send_picture" translatable="false">Send picture</string>
     <string name="stream_tile_get_picture" translatable="false">Get picture</string>
     <string name="picture_picker_title" translatable="false">Send a picture to the PC</string>
+    <string name="picture_picker_all" translatable="false">All pictures</string>
+    <string name="picture_picker_choose_others" translatable="false">Choose other photos</string>
     <string name="picture_picker_empty" translatable="false">No pictures on this device</string>
     <string name="picture_picker_permission" translatable="false">Allow access to photos to pick one to send</string>
     <string name="title_poor_connection" translatable="false">Poor connection handling</string>

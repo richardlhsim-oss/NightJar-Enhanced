@@ -712,6 +712,40 @@ final class GameHostActions {
      * Sends the image on this device's clipboard to the host as a PNG, or puts the host's PNG on this device's
      * clipboard as a content URI. Android 13 and later confirm a copy themselves, so only older ones get a toast.
      */
+    /**
+     * Sends the picture on this device's clipboard to the PC's, as Send picture's first choice; with no picture
+     * there (text, nothing, or one it cannot read), {@code otherwise} runs on the main thread instead.
+     */
+    void sendClipboardPictureOr(Runnable otherwise) {
+        if (game.hostActionInProgress) return;
+        ClipboardManager clipboard = (ClipboardManager) game.getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData current;
+        try {
+            current = clipboard.getPrimaryClip();
+        } catch (RuntimeException e) {
+            current = null;
+        }
+        if (current == null || current.getItemCount() == 0 || current.getItemAt(0).getUri() == null) {
+            otherwise.run();
+            return;
+        }
+        final ClipData outgoing = current;
+        new Thread(() -> {
+            // The image's type comes from its provider, which may block: never asked on the main thread.
+            android.net.Uri image;
+            try {
+                image = ClipboardImages.imageUri(outgoing, game.getContentResolver());
+            } catch (RuntimeException e) {
+                image = null;
+            }
+            android.net.Uri found = image;
+            game.runOnUiThread(() -> {
+                if (found != null) sendPicture(found);
+                else otherwise.run();
+            });
+        }, "Clipboard picture check").start();
+    }
+
     /** Sends one picture from this device to the PC's clipboard, as Send clipboard image does with the clipboard's. */
     void sendPicture(android.net.Uri picture) {
         if (game.hostActionInProgress || !game.foreground || !game.connected) return;

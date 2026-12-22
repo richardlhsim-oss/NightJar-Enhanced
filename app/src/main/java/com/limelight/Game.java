@@ -718,9 +718,8 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
                 && !isDestroyed()) {
             steamControllerBleManager.start();
         }
-        if (requestCode == PICTURE_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&
-                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && connected) {
-            menuActions.pickPictureToSend();
+        if (requestCode == PICTURE_PERMISSION_REQUEST && connected && com.limelight.ui.PicturePicker.canRead(this)) {
+            menuActions.showPicturePicker();
         }
         // The microphone opens with a connection, so the stream joins again to use it.
         if (requestCode == MIC_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&
