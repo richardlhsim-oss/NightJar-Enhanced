@@ -71,6 +71,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="automatic_bitrate"
             android:title="@string/title_automatic_bitrate"
+            android:summary="@string/summary_enh_automatic_bitrate"
             android:dialogMessage="@string/dialog_automatic_bitrate"
             android:persistent="false" />
         <com.limelight.preferences.SeekBarPreference
@@ -209,6 +210,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_thermal_protection"
             android:title="@string/title_thermal_protection"
+            android:summary="@string/summary_enh_thermal_protection"
             android:dialogMessage="@string/dialog_thermal_protection"
             android:defaultValue="false" />
     </PreferenceCategory>
@@ -332,6 +334,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_show_onscreen_controls"
             android:title="@string/title_checkbox_show_onscreen_controls"
+            android:summary="@string/summary_enh_show_onscreen_controls"
             android:dialogMessage="@string/hint_show_onscreen_controls"
             android:defaultValue="false" />
     </PreferenceCategory>
@@ -664,6 +667,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_vibrate_osc"
             android:title="@string/title_checkbox_vibrate_osc"
+            android:summary="@string/summary_enh_vibrate_osc"
             android:dialogMessage="@string/hint_vibrate_osc"
             android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
@@ -684,6 +688,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_show_guide_button"
             android:title="@string/title_show_guide_button"
+            android:summary="@string/summary_enh_show_guide_button"
             android:dialogMessage="@string/hint_show_guide_button"
             android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
@@ -971,6 +976,7 @@
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_host_audio"
             android:title="@string/title_checkbox_host_audio"
+            android:summary="@string/summary_enh_host_audio"
             android:dialogMessage="@string/hint_host_audio"
             android:defaultValue="false" />
         <com.limelight.preferences.MaterialSwitchPreference

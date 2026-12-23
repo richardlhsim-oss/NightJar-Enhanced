@@ -80,4 +80,10 @@
     <string name="title_remote_bitrate" translatable="false">Video bitrate (remote connection)</string>
     <string name="dialog_remote_bitrate" translatable="false">Used instead of the video bitrate when the PC is outside this network: over the internet or a VPN such as Tailscale. Starts at 1 Mbps.</string>
     <string name="remote_connection_bitrate" translatable="false">Remote connection: %1$.1f Mbps</string>
+    <string name="summary_enh_automatic_bitrate" translatable="false">Picks a bitrate to suit your resolution and frame rate</string>
+    <string name="summary_enh_thermal_protection" translatable="false">Lowers quality when this device gets hot</string>
+    <string name="summary_enh_show_onscreen_controls" translatable="false">A touch gamepad over the stream</string>
+    <string name="summary_enh_vibrate_osc" translatable="false">Buzz on touch button presses and game rumble</string>
+    <string name="summary_enh_show_guide_button" translatable="false">Adds a Guide (Home/PS) button to the touch gamepad</string>
+    <string name="summary_enh_host_audio" translatable="false">Plays sound on the PC as well as this device</string>
 </resources>
