@@ -20,12 +20,11 @@ public final class DesktopGestures {
         void moveTo(float x, float y);
         void button(boolean down);
         void click();
-        void doubleClick();
         void scroll(float vertical, float horizontal);
     }
 
     private static final int TWO_UNDECIDED = 0, TWO_ZOOM = 1, TWO_SCROLL = 2;
-    private static final int ONE_IDLE = 0, ONE_PRESS = 1, ONE_SECOND_PRESS = 2, ONE_PAN = 3, ONE_DRAG = 4;
+    private static final int ONE_IDLE = 0, ONE_PRESS = 1, ONE_SECOND_PRESS = 2, ONE_PAN = 3, ONE_DRAG = 4, ONE_DRAG_WAIT = 5;
     private static final float PINCH_SLOP_DP = 24, SCROLL_SLOP_DP = 10, TAP_SLOP_DP = 12, DOUBLE_TAP_SLOP_DP = 40;
     private static final float SCROLL_SPEED = 6, PAN_SPEED = 4;
     // The Two-finger scroll speed setting, 1 at 100%.
@@ -34,7 +33,7 @@ public final class DesktopGestures {
     // The Mouse edge pan speed setting, 1 at 100%.
     private float edgePanScale = 1;
     public void setEdgePanScale(float scale) { edgePanScale = scale; }
-    private static final int DOUBLE_TAP_MS = 350, DOUBLE_CLICK_WAIT_MS = 500, LONG_PRESS_MS = 650;
+    private static final int DOUBLE_TAP_MS = 350, LONG_PRESS_MS = 650;
 
     private final DesktopViewport viewport = new DesktopViewport();
     private static final float EDGE_PAN_DP_PER_S = 3000;
@@ -55,12 +54,12 @@ public final class DesktopGestures {
     private float startSpan, startX, startY, lastSpan, lastX, lastY;
     private float downX, downY, oneLastX, oneLastY, tapX, tapY;
     private static final int HOST_DOUBLE_CLICK_MS = 500;
+    // Past the host's double click time, with room for the network to bunch a click and the next press together.
+    private static final int DRAG_AFTER_CLICK_MS = HOST_DOUBLE_CLICK_MS + 50;
     private long tapTime = Long.MIN_VALUE / 2;
     private boolean longPressed;
-    private final Runnable pendingClick = this::firePendingClick;
-    private boolean clickPending;
-    private final Runnable pendingDoubleClick = this::firePendingDoubleClick;
-    private boolean doubleClickPending;
+    private final Runnable pendingDrag = this::firePendingDrag;
+    private boolean dragLifted;
     private final Runnable longPress = this::fireLongPress;
 
     public DesktopGestures(Context context, StreamView view, Runnable cancelInput, Runnable rightClick) {
@@ -102,7 +101,6 @@ public final class DesktopGestures {
     public void cancelTouch() {
         twoFingerTap.reset(); tapAllowed = false;
         cancelOneFinger();
-        flushClicks();
     }
     public void reset() { viewport.reset(); apply(); }
 
@@ -190,7 +188,6 @@ public final class DesktopGestures {
         float span = (float) Math.hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1));
         if (!consuming) {
             cancelOneFinger();
-            flushClicks();
             cancelInput.run();
             consuming = true;
             twoFingers = TWO_UNDECIDED;
@@ -240,18 +237,15 @@ public final class DesktopGestures {
         float x = event.getX(), y = event.getY();
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                cancelOneFinger();
                 downX = oneLastX = x;
                 downY = oneLastY = y;
                 longPressed = false;
-                if (enabled && clickPending && viewportDistance(x, y) < DOUBLE_TAP_SLOP_DP * density) {
-                    // The first tap's click never went: a lift double clicks, a move drags.
-                    handler.removeCallbacks(pendingClick);
-                    clickPending = false;
+                if (enabled && event.getEventTime() - tapTime < DOUBLE_TAP_MS
+                        && viewportDistance(x, y) < DOUBLE_TAP_SLOP_DP * density) {
+                    // On the click just sent: a lift clicks its pixel again, which the host takes as a double click; a move drags.
                     oneFinger = ONE_SECOND_PRESS;
-                    doubleClickPending = true;
-                    handler.postDelayed(pendingDoubleClick, DOUBLE_CLICK_WAIT_MS);
                 } else {
-                    flushClicks();
                     oneFinger = ONE_PRESS;
                     handler.postDelayed(longPress, LONG_PRESS_MS);
                 }
@@ -262,10 +256,10 @@ public final class DesktopGestures {
                     handler.removeCallbacks(longPress);
                     if (enabled) oneFinger = ONE_PAN;
                     else startDrag(x, y);
-                } else if (oneFinger == ONE_SECOND_PRESS && moved && doubleClickPending) {
-                    handler.removeCallbacks(pendingDoubleClick);
-                    doubleClickPending = false;
-                    startDrag(x, y);
+                } else if (oneFinger == ONE_SECOND_PRESS && moved) {
+                    // A press this soon after the click would reach the host as a double click, so the drag waits until it cannot.
+                    oneFinger = ONE_DRAG_WAIT;
+                    handler.postDelayed(pendingDrag, Math.max(0, tapTime + DRAG_AFTER_CLICK_MS - event.getEventTime()));
                 } else if (oneFinger == ONE_PAN) {
                     viewport.pan((x - oneLastX) * PAN_SPEED, (y - oneLastY) * PAN_SPEED);
                     apply();
@@ -277,7 +271,7 @@ public final class DesktopGestures {
                 break;
             case MotionEvent.ACTION_UP:
                 handler.removeCallbacks(longPress);
-                if (oneFinger == ONE_PRESS) {
+                if (oneFinger == ONE_PRESS || oneFinger == ONE_SECOND_PRESS) {
                     // A second tap lands on the first one's pixel, or the host sees two clicks, not a double click.
                     boolean again = event.getEventTime() - tapTime < HOST_DOUBLE_CLICK_MS &&
                             viewportDistance(x, y) < DOUBLE_TAP_SLOP_DP * density;
@@ -285,22 +279,15 @@ public final class DesktopGestures {
                         tapX = viewport.inputX(x);
                         tapY = viewport.inputY(y);
                     }
-                    tapTime = again ? Long.MIN_VALUE / 2 : event.getEventTime();
-                    if (longPressed) {
-                        pointer.moveTo(tapX, tapY);
-                        rightClick.run();
-                    } else if (enabled) {
-                        // Held back until a second tap can no longer come.
-                        clickPending = true;
-                        handler.postDelayed(pendingClick, DOUBLE_TAP_MS);
-                    } else {
-                        pointer.moveTo(tapX, tapY);
-                        pointer.click();
-                    }
-                } else if (oneFinger == ONE_SECOND_PRESS && doubleClickPending) {
-                    // Lifted without moving, so it is not a drag: the double click goes now.
-                    handler.removeCallbacks(pendingDoubleClick);
-                    firePendingDoubleClick();
+                    // A right click starts nothing: the next tap is a click of its own.
+                    tapTime = again || longPressed ? Long.MIN_VALUE / 2 : event.getEventTime();
+                    pointer.moveTo(tapX, tapY);
+                    if (longPressed) rightClick.run();
+                    else pointer.click();
+                } else if (oneFinger == ONE_DRAG_WAIT) {
+                    // Lifted before the drag could press: it still goes, once it can.
+                    dragLifted = true;
+                    break;
                 } else if (oneFinger == ONE_DRAG) {
                     pointer.button(false);
                 }
@@ -328,20 +315,10 @@ public final class DesktopGestures {
 
     private void cancelOneFinger() {
         handler.removeCallbacks(longPress);
+        handler.removeCallbacks(pendingDrag);
         if (oneFinger == ONE_DRAG && pointer != null) pointer.button(false);
         oneFinger = ONE_IDLE;
-    }
-
-    // A tap already finished still reaches the host, before whatever comes next.
-    private void flushClicks() {
-        if (clickPending) {
-            handler.removeCallbacks(pendingClick);
-            firePendingClick();
-        }
-        if (doubleClickPending) {
-            handler.removeCallbacks(pendingDoubleClick);
-            firePendingDoubleClick();
-        }
+        dragLifted = false;
     }
 
     private void fireLongPress() {
@@ -350,17 +327,9 @@ public final class DesktopGestures {
         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
     }
 
-    private void firePendingClick() {
-        clickPending = false;
-        if (pointer == null) return;
-        pointer.moveTo(tapX, tapY);
-        pointer.click();
-    }
-
-    private void firePendingDoubleClick() {
-        doubleClickPending = false;
-        if (pointer == null) return;
-        pointer.moveTo(tapX, tapY);
-        pointer.doubleClick();
+    private void firePendingDrag() {
+        if (oneFinger != ONE_DRAG_WAIT || pointer == null) return;
+        startDrag(oneLastX, oneLastY);
+        if (dragLifted) cancelOneFinger();
     }
 }

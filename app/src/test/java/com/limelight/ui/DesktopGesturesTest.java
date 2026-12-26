@@ -34,7 +34,6 @@ public class DesktopGesturesTest {
             @Override public void moveTo(float x, float y) { log.add("move " + Math.round(x) + "," + Math.round(y)); }
             @Override public void button(boolean down) { log.add(down ? "down" : "up"); }
             @Override public void click() { log.add("click"); }
-            @Override public void doubleClick() { log.add("double"); }
             @Override public void scroll(float v, float h) { log.add("scroll"); scrolled += v; }
         });
     }
@@ -73,12 +72,10 @@ public class DesktopGesturesTest {
     }
 
     @Test
-    public void zoomedTapClicksThePixelUnderTheFinger() {
+    public void zoomedTapClicksThePixelUnderTheFingerAtOnce() {
         gestures.setEnabled(true);
         gestures.viewport().zoom(2, 400, 200);
         tap(500, 250);
-        assertTrue("the click waits for a second tap", log.isEmpty());
-        idle(350);
         assertEquals(List.of("move 450,225", "click"), log);
     }
 
@@ -97,32 +94,43 @@ public class DesktopGesturesTest {
     }
 
     @Test
-    public void doubleTapDoubleClicksAsTheSecondFingerLifts() {
+    public void aSecondTapClicksTheFirstOnesPixelAtOnceSoTheHostSeesADoubleClick() {
         gestures.setEnabled(true);
         tap(100, 100);
         idle(100);
-        tap(100, 100);
-        assertEquals(List.of("move 100,100", "double"), log);
+        tap(110, 105);
+        assertEquals(List.of("move 100,100", "click", "move 100,100", "click"), log);
         idle(1000);
-        assertEquals("only once", List.of("move 100,100", "double"), log);
+        assertEquals("nothing follows", 4, log.size());
     }
 
     @Test
-    public void aHeldSecondPressStillDoubleClicksAfterHalfASecond() {
+    public void aSecondTapAfterTheHostsDoubleClickTimeClicksWhereItLands() {
+        gestures.setEnabled(true);
+        tap(100, 100);
+        idle(600);
+        tap(110, 105);
+        assertEquals(List.of("move 100,100", "click", "move 110,105", "click"), log);
+    }
+
+    @Test
+    public void doubleTapThenMoveDragsOnceTheHostCannotTakeItForADoubleClick() {
         gestures.setEnabled(true);
         tap(100, 100);
         idle(100);
         touch(MotionEvent.ACTION_DOWN, 100, 100);
-        idle(450);
-        assertTrue("not before 0.5 s", log.isEmpty());
+        touch(MotionEvent.ACTION_MOVE, 200, 100);
+        idle(400);
+        assertEquals("no press within 0.55 s of the click", List.of("move 100,100", "click"), log);
         idle(100);
-        assertEquals(List.of("move 100,100", "double"), log);
-        touch(MotionEvent.ACTION_UP, 100, 100);
-        assertEquals("the lift adds nothing", List.of("move 100,100", "double"), log);
+        assertEquals(List.of("move 100,100", "click", "move 100,100", "down", "move 200,100"), log);
+        touch(MotionEvent.ACTION_MOVE, 250, 100);
+        touch(MotionEvent.ACTION_UP, 250, 100);
+        assertEquals(List.of("move 100,100", "click", "move 100,100", "down", "move 200,100", "move 250,100", "up"), log);
     }
 
     @Test
-    public void doubleTapThenMoveDragsWithoutAClick() {
+    public void aQuickDoubleTapDragLiftedBeforeItsPressStillDrags() {
         gestures.setEnabled(true);
         tap(100, 100);
         idle(100);
@@ -130,7 +138,18 @@ public class DesktopGesturesTest {
         touch(MotionEvent.ACTION_MOVE, 200, 100);
         touch(MotionEvent.ACTION_UP, 200, 100);
         idle(1000);
-        assertEquals(List.of("move 100,100", "down", "move 200,100", "up"), log);
+        assertEquals(List.of("move 100,100", "click", "move 100,100", "down", "move 200,100", "up"), log);
+    }
+
+    @Test
+    public void aTapRightAfterARightClickIsAClickOfItsOwn() {
+        gestures.setEnabled(true);
+        touch(MotionEvent.ACTION_DOWN, 100, 100);
+        idle(700);
+        touch(MotionEvent.ACTION_UP, 100, 100);
+        idle(100);
+        tap(110, 105);
+        assertEquals(List.of("move 100,100", "right", "move 110,105", "click"), log);
     }
 
     @Test

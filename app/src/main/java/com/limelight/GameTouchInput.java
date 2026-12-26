@@ -50,7 +50,7 @@ final class GameTouchInput {
     }
 
     private static final float PANEL_SWIPE_DP = 40;
-    private static final int CLICK_HOLD_MS = 40, CLICK_GAP_MS = 60;
+    private static final int CLICK_HOLD_MS = 40;
     private boolean edgeDownRight;
     // What the zone the finger landed in opens (Settings > Touch & keyboard > Edge swipes).
     private String edgeAction;
@@ -440,15 +440,11 @@ final class GameTouchInput {
             if (down) game.conn.sendMouseButtonDown(com.limelight.nvstream.input.MouseButtonPacket.BUTTON_LEFT);
             else game.conn.sendMouseButtonUp(com.limelight.nvstream.input.MouseButtonPacket.BUTTON_LEFT);
         }
-        // Held briefly with a pause between, so a double click selects a word instead of arriving as one burst.
+        // Held briefly, so the down and up do not arrive as one burst.
         @Override public void click() {
             button(true);
             game.bitrateHandler.postDelayed(() -> button(false), CLICK_HOLD_MS);
             game.streamView.onHostClick();
-        }
-        @Override public void doubleClick() {
-            click();
-            game.bitrateHandler.postDelayed(this::click, CLICK_HOLD_MS + CLICK_GAP_MS);
         }
         @Override public void scroll(float vertical, float horizontal) {
             short v = desktopDelta(desktopScrollV, vertical);
