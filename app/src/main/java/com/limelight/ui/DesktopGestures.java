@@ -297,6 +297,10 @@ public final class DesktopGestures {
                         pointer.moveTo(tapX, tapY);
                         pointer.click();
                     }
+                } else if (oneFinger == ONE_SECOND_PRESS && doubleClickPending) {
+                    // Lifted without moving, so it is not a drag: the double click goes now.
+                    handler.removeCallbacks(pendingDoubleClick);
+                    firePendingDoubleClick();
                 } else if (oneFinger == ONE_DRAG) {
                     pointer.button(false);
                 }

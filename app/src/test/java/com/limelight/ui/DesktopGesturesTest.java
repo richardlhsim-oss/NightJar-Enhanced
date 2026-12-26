@@ -97,15 +97,28 @@ public class DesktopGesturesTest {
     }
 
     @Test
-    public void doubleTapWaitsHalfASecondThenDoubleClicks() {
+    public void doubleTapDoubleClicksAsTheSecondFingerLifts() {
         gestures.setEnabled(true);
         tap(100, 100);
         idle(100);
         tap(100, 100);
+        assertEquals(List.of("move 100,100", "double"), log);
+        idle(1000);
+        assertEquals("only once", List.of("move 100,100", "double"), log);
+    }
+
+    @Test
+    public void aHeldSecondPressStillDoubleClicksAfterHalfASecond() {
+        gestures.setEnabled(true);
+        tap(100, 100);
+        idle(100);
+        touch(MotionEvent.ACTION_DOWN, 100, 100);
         idle(450);
         assertTrue("not before 0.5 s", log.isEmpty());
         idle(100);
         assertEquals(List.of("move 100,100", "double"), log);
+        touch(MotionEvent.ACTION_UP, 100, 100);
+        assertEquals("the lift adds nothing", List.of("move 100,100", "double"), log);
     }
 
     @Test
@@ -175,6 +188,22 @@ public class DesktopGesturesTest {
         gestures.pointerAt(400, 200, 40, () -> moved[0]++);
         idle(200);
         assertEquals("away from the edge it stops", frames, moved[0]);
+    }
+
+    @Test
+    public void lockedToTheScreenAPointerAtEachEdgeStillPans() {
+        gestures.setEnabled(true);
+        gestures.viewport().zoom(2, 400, 200);
+        gestures.viewport().lockToScreen(true, 0, 0, 800, 400);
+        float[][] edges = {{0, 200}, {799, 200}, {400, 0}, {400, 399}};
+        for (float[] at : edges) {
+            float x = gestures.viewport().x(), y = gestures.viewport().y();
+            gestures.pointerAt(at[0], at[1], 40, () -> { });
+            idle(200);
+            assertTrue("pans at " + at[0] + "," + at[1], gestures.viewport().x() != x || gestures.viewport().y() != y);
+            gestures.pointerAt(400, 200, 40, () -> { });
+            idle(50);
+        }
     }
 
     @Test
