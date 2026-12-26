@@ -74,6 +74,8 @@ final class StreamSettingsChrome {
         View search = activity.findViewById(R.id.settings_search_button);
         search.setOnClickListener(v -> activity.openSearch());
         GlassForm form = GlassForm.of(activity);
+        // The field is always on screen off a TV; a second search button would only repeat it.
+        if (form != GlassForm.TELEVISION) search.setVisibility(View.GONE);
         if (form == GlassForm.PHONE) {
             android.content.res.Resources res = full.getResources();
             ((ViewGroup) search.getParent()).removeView(search);
@@ -226,8 +228,9 @@ final class StreamSettingsChrome {
      * a section, the search field or its results bring the arrow back. Opened any other way, the arrow always shows.
      */
     void updateNavigation() {
+        showSearchField();
         boolean topLevel = activity.fromShell && activity.searchQuery.isEmpty() && activity.returnSearchQuery == null
-                && activity.searchView.getVisibility() != View.VISIBLE && (activity.section == null || activity.twoPane);
+                && (searchPinned() || activity.searchView.getVisibility() != View.VISIBLE) && (activity.section == null || activity.twoPane);
         // A top-level page needs no bar at all: its tab names it, and a phone's large title stands in its place.
         activity.toolbar.setVisibility(topLevel ? View.GONE : View.VISIBLE);
         if (!activity.twoPane) {
@@ -237,6 +240,17 @@ final class StreamSettingsChrome {
         if (topLevel == (activity.toolbar.getNavigationIcon() == null)) return;
         activity.toolbar.setNavigationIcon(topLevel ? null
                 : androidx.appcompat.content.res.AppCompatResources.getDrawable(activity.toolbar.getContext(), R.drawable.ic_arrow_back));
+    }
+
+    /** Off a TV the search field stays on the list of sections, and beside every section on two panes, so a setting is found by name. */
+    boolean searchPinned() {
+        return !StreamSettings.isTelevision(activity) && (activity.section == null || activity.twoPane);
+    }
+
+    void showSearchField() {
+        boolean show = searchPinned() || !activity.searchQuery.isEmpty();
+        if (!show && activity.searchView.hasFocus()) return;
+        activity.searchView.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     void linkListsToSearch() {
@@ -249,7 +263,7 @@ final class StreamSettingsChrome {
      * nothing was searched (nightjar#7). A field with a query stays; it is the search on screen.
      */
     void closeEmptySearch() {
-        if (!activity.searchQuery.isEmpty() || activity.searchView.getVisibility() != View.VISIBLE || activity.searchView.hasFocus()) {
+        if (searchPinned() || !activity.searchQuery.isEmpty() || activity.searchView.getVisibility() != View.VISIBLE || activity.searchView.hasFocus()) {
             return;
         }
         activity.searchView.setVisibility(View.GONE);

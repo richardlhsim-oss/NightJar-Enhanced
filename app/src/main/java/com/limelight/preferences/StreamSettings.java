@@ -158,7 +158,7 @@ public class StreamSettings extends NightjarActivity {
     String searchQuery = "";
     SearchView searchView;
     String searchResultKey;
-    /** Two panes (sections left, one section right): layout-television and layout-w840dp. */
+    /** Two panes (sections left, one section right): layout-television and layout-w720dp. */
     boolean twoPane;
     /** The row named by searchResultKey takes focus once selected: a deep link, or a search result picked in the content pane. */
     boolean focusRow;

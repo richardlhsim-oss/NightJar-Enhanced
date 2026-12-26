@@ -373,7 +373,7 @@ final class StreamSettingsNavigation {
         activity.searchView.setQuery(query, false);
         changingQuery = false;
         activity.searchView.clearFocus();
-        activity.searchView.setVisibility(query.isEmpty() ? View.GONE : View.VISIBLE);
+        activity.searchView.setVisibility(query.isEmpty() && !activity.ui.searchPinned() ? View.GONE : View.VISIBLE);
         reloadSettings(false);
     }
 
@@ -415,7 +415,7 @@ final class StreamSettingsNavigation {
     }
 
     void bindSearchView(SearchView searchView) {
-        searchView.setVisibility(activity.searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        searchView.setVisibility(activity.searchQuery.isEmpty() && !activity.ui.searchPinned() ? View.GONE : View.VISIBLE);
         searchView.setIconifiedByDefault(false);
         searchView.setQueryHint(activity.getString(R.string.settings_search_hint));
         searchView.setQuery(activity.searchQuery, false);
@@ -491,7 +491,7 @@ final class StreamSettingsNavigation {
     }
 
     void navigateBack() {
-        if (activity.searchQuery.isEmpty() && activity.searchView.getVisibility() == View.VISIBLE) {
+        if (activity.searchQuery.isEmpty() && activity.searchView.getVisibility() == View.VISIBLE && !activity.ui.searchPinned()) {
             activity.searchView.clearFocus();
             activity.searchView.setVisibility(View.GONE);
             activity.ui.updateNavigation();
