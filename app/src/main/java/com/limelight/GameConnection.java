@@ -519,6 +519,7 @@ final class GameConnection {
                 game.menuActions.startUsbAutoForwarding();
                 startStreamGuests();
                 startStreamDvr();
+                game.menuActions.startSendScreenshots();
             }));
             game.getIntent().removeExtra(Game.EXTRA_RECOVERY_MEDIA_FAILURE);
             game.bitrateHandler.removeCallbacks(game.adaptation.sampleStreamHealth);

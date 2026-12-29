@@ -556,6 +556,23 @@ final class GameMenuActions {
         hostActions.sendClipboardPictureOr(this::showPicturePicker);
     }
 
+    /**
+     * Send screenshots is on until the user turns it off. It starts once the PC has said it takes pictures on its
+     * clipboard, asking first for every photo when it may not read them yet.
+     */
+    void startSendScreenshots() {
+        ComputerDetails details = game.conn.getHostDetails();
+        // As the menu offers the tile: where Send picture may write to the PC's clipboard.
+        boolean pcTakesPictures = game.conn.hasImageClipboard() && details != null && details.canWriteClipboard()
+                && game.app.getRole() != com.limelight.nvstream.http.NvApp.Role.REMOTE_MONITOR;
+        if (!game.connected || game.isFinishing() || game.screenshots.running() || !pcTakesPictures
+                || !android.preference.PreferenceManager.getDefaultSharedPreferences(game).getBoolean(ScreenshotSender.PREF, true)) {
+            return;
+        }
+        if (com.limelight.ui.PicturePicker.canReadAll(game)) game.screenshots.start();
+        else if (game.foreground) askScreenshotPermission();
+    }
+
     /** Send screenshots: turning it on asks for every photo first, as new screenshots need; the choice stays for the next stream. */
     private void toggleSendScreenshots() {
         if (game.screenshots.running()) {
@@ -563,15 +580,23 @@ final class GameMenuActions {
         } else if (com.limelight.ui.PicturePicker.canReadAll(game)) {
             setSendScreenshots(true);
         } else {
-            game.askingPermission = true;
-            game.requestPermissions(com.limelight.ui.PicturePicker.permissions(), Game.SCREENSHOT_PERMISSION_REQUEST);
+            askScreenshotPermission();
         }
     }
 
-    /** After Android's photos prompt: on with every photo allowed, else why not. */
+    private void askScreenshotPermission() {
+        game.askingPermission = true;
+        game.requestPermissions(com.limelight.ui.PicturePicker.permissions(), Game.SCREENSHOT_PERMISSION_REQUEST);
+    }
+
+    /** After Android's photos prompt: on with every photo allowed, else off, so the next stream does not ask again. */
     void onScreenshotPermission() {
-        if (com.limelight.ui.PicturePicker.canReadAll(game)) setSendScreenshots(true);
-        else game.messages.alert(R.string.send_screenshots_permission, Toast.LENGTH_LONG);
+        if (com.limelight.ui.PicturePicker.canReadAll(game)) {
+            setSendScreenshots(true);
+        } else {
+            setSendScreenshots(false);
+            game.messages.alert(R.string.send_screenshots_permission, Toast.LENGTH_LONG);
+        }
     }
 
     private void setSendScreenshots(boolean on) {

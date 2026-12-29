@@ -530,9 +530,6 @@ final class GameStreamUiSetup {
         android.content.SharedPreferences enhancedPrefs = PreferenceManager.getDefaultSharedPreferences(game);
         game.desktopGestures.setEnabled(enhancedPrefs.getBoolean(com.limelight.GameVideoOutput.ZOOM_PREF, true));
         game.desktopGestures.setScreenLocked(enhancedPrefs.getBoolean(com.limelight.GameVideoOutput.PAN_LOCK_PREF, false));
-        if (enhancedPrefs.getBoolean(ScreenshotSender.PREF, false) && com.limelight.ui.PicturePicker.canReadAll(game)) {
-            game.screenshots.start();
-        }
         game.desktopGestures.setScrollScale(game.prefConfig.twoFingerScrollSpeed / 100f);
         game.desktopGestures.setEdgePanScale(game.prefConfig.edgePanSpeed / 100f);
         com.limelight.binding.input.touch.AbsoluteTouchContext.twoFingerScrollScale = game.prefConfig.twoFingerScrollSpeed / 100f;

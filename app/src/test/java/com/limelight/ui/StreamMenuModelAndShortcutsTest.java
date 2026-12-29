@@ -158,6 +158,26 @@ public class StreamMenuModelAndShortcutsTest {
     }
 
     @Test
+    public void sendScreenshotsIsAQuickSwitchRightAfterSendPicture() {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            activity.setTheme(R.style.StreamTheme);
+            StreamMenu.Options state = options("rubylight-serverinfo.xml", NvApp.Role.STREAM);
+            state.imageClipboard = true;
+            state.sendScreenshots = true;
+            StreamMenu menu = new StreamMenu(activity, () -> state, item -> { }, null, null);
+            menu.show();
+
+            com.google.android.material.button.MaterialButton picture = menu.reveal(IMAGE_CLIPBOARD_SEND);
+            com.google.android.material.button.MaterialButton screenshots = menu.reveal(SEND_SCREENSHOTS);
+            assertEquals(ControlCenterModel.QUICK, menu.module());
+            assertEquals(menu.grid().indexOfChild(picture) + 1, menu.grid().indexOfChild(screenshots));
+            assertTrue(text(screenshots), text(screenshots).startsWith(activity.getString(R.string.stream_tile_send_screenshots)));
+            assertTrue("a switch, shown on", screenshots.isCheckable() && screenshots.isChecked());
+        }
+    }
+
+    @Test
     public void thePagesAreTheSharedModelsCardsWithItsButtonsTheUsersShortcutsAndAddOverReturnAndTheWaysOut() {
         try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity = controller.get();

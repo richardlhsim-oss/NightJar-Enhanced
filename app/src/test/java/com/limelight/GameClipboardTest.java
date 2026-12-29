@@ -76,6 +76,40 @@ public class GameClipboardTest {
         return files == null ? new File[0] : files;
     }
 
+    /** Send screenshots is on by default: where the PC takes pictures it asks for the photos once, then starts by itself. */
+    @Test
+    public void sendScreenshotsAsksForThePhotosOnceThenStartsByItself() throws Exception {
+        Game game = game(() -> {});
+        ReflectionHelpers.setField(game.conn, "nativeImageClipboard", true);
+        android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(game);
+        game.menuActions.startSendScreenshots();
+        assertFalse(game.screenshots.running());
+        assertEquals(Game.SCREENSHOT_PERMISSION_REQUEST, shadowOf(game).getLastRequestedPermission().requestCode);
+        // Refused: it turns itself off, so the next stream does not ask again.
+        game.menuActions.onScreenshotPermission();
+        assertFalse(prefs.getBoolean(ScreenshotSender.PREF, true));
+        assertEquals(game.getString(R.string.send_screenshots_permission), ShadowToast.getTextOfLatestToast());
+
+        prefs.edit().remove(ScreenshotSender.PREF).commit();
+        shadowOf(game.getApplication()).grantPermissions(com.limelight.ui.PicturePicker.permissions());
+        game.menuActions.startSendScreenshots();
+        assertTrue(game.screenshots.running());
+        game.screenshots.stop();
+    }
+
+    @Test
+    public void sendScreenshotsStaysOffWhereThePcTakesNoPicturesOrItWasTurnedOff() throws Exception {
+        Game game = game(() -> {});
+        shadowOf(game.getApplication()).grantPermissions(com.limelight.ui.PicturePicker.permissions());
+        game.menuActions.startSendScreenshots();
+        assertFalse(game.screenshots.running());
+        ReflectionHelpers.setField(game.conn, "nativeImageClipboard", true);
+        android.preference.PreferenceManager.getDefaultSharedPreferences(game).edit()
+                .putBoolean(ScreenshotSender.PREF, false).commit();
+        game.menuActions.startSendScreenshots();
+        assertFalse(game.screenshots.running());
+    }
+
     @Test
     public void hostTextIsCopiedWhileTheWindowHasNoFocus() throws Exception {
         Game game = game(() -> {});
