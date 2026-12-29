@@ -207,7 +207,7 @@ public final class DesktopGestures {
             } else if (midMoved > SCROLL_SLOP_DP * density) {
                 twoFingers = TWO_SCROLL;
                 // The host scrolls what is under its cursor, so no click is needed to pick the pane.
-                if (pointer != null) pointer.moveTo(viewport.inputX(x), viewport.inputY(y));
+                if (pointer != null) pointer.moveTo(viewport.inputX(x), hostY(y));
             } else {
                 return;
             }
@@ -264,7 +264,7 @@ public final class DesktopGestures {
                     viewport.pan((x - oneLastX) * PAN_SPEED, (y - oneLastY) * PAN_SPEED);
                     apply();
                 } else if (oneFinger == ONE_DRAG) {
-                    pointer.moveTo(viewport.inputX(x), viewport.inputY(y));
+                    pointer.moveTo(viewport.inputX(x), hostY(y));
                 }
                 oneLastX = x;
                 oneLastY = y;
@@ -277,7 +277,7 @@ public final class DesktopGestures {
                             viewportDistance(x, y) < DOUBLE_TAP_SLOP_DP * density;
                     if (!again) {
                         tapX = viewport.inputX(x);
-                        tapY = viewport.inputY(y);
+                        tapY = hostY(y);
                     }
                     // A right click starts nothing: the next tap is a click of its own.
                     tapTime = again || longPressed ? Long.MIN_VALUE / 2 : event.getEventTime();
@@ -302,15 +302,41 @@ public final class DesktopGestures {
     }
 
     private float viewportDistance(float x, float y) {
-        return (float) Math.hypot(viewport.inputX(x) - tapX, viewport.inputY(y) - tapY) * viewport.scale();
+        return (float) Math.hypot(viewport.inputX(x) - tapX, hostY(y) - tapY) * viewport.scale();
     }
 
     // Presses where the finger landed, so the drag takes what was pointed at, then follows it.
     private void startDrag(float x, float y) {
-        pointer.moveTo(viewport.inputX(downX), viewport.inputY(downY));
+        pointer.moveTo(viewport.inputX(downX), hostY(downY));
         pointer.button(true);
-        pointer.moveTo(viewport.inputX(x), viewport.inputY(y));
+        pointer.moveTo(viewport.inputX(x), hostY(y));
         oneFinger = ONE_DRAG;
+    }
+
+    private final int[] location = new int[2];
+
+    /**
+     * Where a finger at {@code y} points on the host. Android keeps a tap on its swipe strip along the screen's bottom
+     * edge for itself, so the picture's rows under it would be out of reach: the band just above the strip reaches them.
+     */
+    private float hostY(float y) {
+        androidx.core.view.WindowInsetsCompat insets = androidx.core.view.ViewCompat.getRootWindowInsets(view);
+        if (insets == null) return viewport.inputY(y);
+        int strip = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.mandatorySystemGestures()).bottom;
+        view.getLocationInWindow(location);
+        float screenBottom = view.getRootView().getHeight() - location[1];
+        float pictureBottom = viewport.y() + viewport.height() * viewport.scale();
+        return viewport.inputY(reach(y, screenBottom - strip, Math.min(screenBottom, pictureBottom)));
+    }
+
+    /**
+     * {@code y} with the band above {@code stripTop}, as tall as the picture the strip hides down to {@code bottom}, stretched
+     * twofold so its lowest point reaches {@code bottom}; a finger lower still, in the strip, gets {@code bottom}.
+     */
+    static float reach(float y, float stripTop, float bottom) {
+        float hidden = bottom - stripTop, start = stripTop - hidden;
+        if (hidden <= 0 || y <= start) return y;
+        return Math.min(bottom, start + (y - start) * 2);
     }
 
     private void cancelOneFinger() {

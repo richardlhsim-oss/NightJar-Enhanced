@@ -105,6 +105,8 @@ pub const TILES: &[Tile] = &[
     grid("pan_lock", None, l("pan_lock", "Lock to screen")),
     // NightJar Enhanced: pictures take the top; text is synced automatically and its tiles wait under More.
     grid("image_clipboard_send", None, l("send_picture", "Send picture")),
+    // On, each screenshot taken during the stream goes to the PC's clipboard.
+    grid("send_screenshots", None, l("send_screenshots", "Send screenshots")),
     grid("image_clipboard_receive", None, l("get_picture", "Get picture")),
     grid("server_commands", None, l("pc_commands", "PC commands")),
     grid("overlay_page", None, l("diagnostics", "Diagnostics")),

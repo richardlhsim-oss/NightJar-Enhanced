@@ -23,7 +23,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Only requested when the user taps Scan QR code in Add PC, to read the PC's pairing code. -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- Only requested when the user taps Send picture during a stream, to list recent pictures. -->
+    <!-- Only requested when the user taps Send picture or Send screenshots during a stream, to read recent pictures. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission

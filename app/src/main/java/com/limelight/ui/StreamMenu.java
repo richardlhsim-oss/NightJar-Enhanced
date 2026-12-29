@@ -37,7 +37,7 @@ public final class StreamMenu {
         TOUCH_MODE, MOUSE_CURSOR, CONTROLLER_MOUSE, ONSCREEN_CONTROLS, CONTROLS_LAYOUT, MIC_BUTTON, MENU_BUTTON, GAME_CONTROLS, KEYBOARD_KEYS,
         PC_AUDIO, VIDEO_SCALING, COLOR_LUT, PICTURE_POSITION, FLIP_SCREEN, ZOOM, ZOOM_RESET, PAN_LOCK, OVERLAY_PAGE, PICTURE_IN_PICTURE, VIDEO_OUTPUT,
         BITRATE, RATE_CHANGE, AUTOMATIC_QUALITY, AUTOMATIC_BITRATE,
-        HOST_MENU, SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE, IMAGE_CLIPBOARD_SEND, IMAGE_CLIPBOARD_RECEIVE,
+        HOST_MENU, SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE, IMAGE_CLIPBOARD_SEND, SEND_SCREENSHOTS, IMAGE_CLIPBOARD_RECEIVE,
         USB_DEVICES, CONTROLLER_SETTINGS, GUESTS, FILES, HOST_WEB_UI, HOST_STATUS, UPDATE_HOST, RESTART_PC,
         RECONNECT, DISCONNECT, CONFIRM_DISCONNECT, QUIT_GAME, END_SESSION, END_HOST_SESSION, CLOSE_GAME,
         NATIVE_PAGE, NATIVE_RESUME, SUSPEND_GAME, RESUME_GAME, SAVE_CLIP, RECORD, SHORTCUTS, CLOSE,
@@ -164,6 +164,8 @@ public final class StreamMenu {
         public boolean clipboardSynced;
         /** Lock to screen is on: zoomed panning stops at the screen's edges. */
         public boolean panLocked;
+        /** Send screenshots is on: each screenshot taken during the stream goes to the PC's clipboard. */
+        public boolean sendScreenshots;
         /** The host offers night mode and headphone surround for this device's stream ({@code audio.*}). */
         public boolean nightModeOffered, headphoneSurroundOffered;
         /** The host offers Couch Party Audio ({@code HostCapabilities.Feature.PARTY_AUDIO}). */

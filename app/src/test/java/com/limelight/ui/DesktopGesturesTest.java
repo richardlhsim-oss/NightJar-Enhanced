@@ -72,6 +72,19 @@ public class DesktopGesturesTest {
     }
 
     @Test
+    public void theBandAboveAndroidsSwipeStripReachesTheRowsUnderIt() {
+        // A 20 px strip over a picture that runs to the screen's bottom at 400: the 20 px above it cover 40.
+        assertEquals(350, DesktopGestures.reach(350, 380, 400), 0);
+        assertEquals(360, DesktopGestures.reach(360, 380, 400), 0);
+        assertEquals(380, DesktopGestures.reach(370, 380, 400), 0);
+        assertEquals(400, DesktopGestures.reach(380, 380, 400), 0);
+        assertEquals(400, DesktopGestures.reach(395, 380, 400), 0);
+        // A picture ending 10 px into the strip needs a band of 10; one ending above the strip needs none.
+        assertEquals(380, DesktopGestures.reach(375, 380, 390), 0);
+        assertEquals(375, DesktopGestures.reach(375, 380, 370), 0);
+    }
+
+    @Test
     public void zoomedTapClicksThePixelUnderTheFingerAtOnce() {
         gestures.setEnabled(true);
         gestures.viewport().zoom(2, 400, 200);

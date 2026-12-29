@@ -192,6 +192,7 @@ final class StreamMenuCatalog {
         // Images ride the same permissions as text, on a host that offers them.
         if (o.imageClipboard && o.role != NvApp.Role.REMOTE_MONITOR && host.canWriteClipboard()) {
             entries.add(action(Section.HOST, Item.IMAGE_CLIPBOARD_SEND, R.string.stream_clipboard_image_send, R.drawable.ic_image_send));
+            entries.add(entry(Section.HOST, Item.SEND_SCREENSHOTS, R.string.stream_send_screenshots, R.drawable.ic_screenshot_send, o.sendScreenshots));
         }
         if (o.imageClipboard && host.canReadClipboard()) {
             entries.add(action(Section.HOST, Item.IMAGE_CLIPBOARD_RECEIVE, R.string.stream_clipboard_image_receive, R.drawable.ic_image_receive));
@@ -389,6 +390,7 @@ final class StreamMenuCatalog {
             case "get_clipboard": return R.string.stream_tile_get_clipboard;
             case "pan_lock": return R.string.stream_tile_pan_lock;
             case "send_picture": return R.string.stream_tile_send_picture;
+            case "send_screenshots": return R.string.stream_tile_send_screenshots;
             case "get_picture": return R.string.stream_tile_get_picture;
             case "pc_commands": return R.string.stream_tile_pc_commands;
             case "diagnostics": return R.string.stream_tile_diagnostics;

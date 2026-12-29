@@ -338,7 +338,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     com.limelight.ui.StreamPresentation externalPresentation;
     com.limelight.ui.DesktopGestures desktopGestures;
     com.limelight.ui.ShortcutPanel shortcutPanel;
-    static final int MIC_PERMISSION_REQUEST = 7301, PICTURE_PERMISSION_REQUEST = 7302;
+    static final int MIC_PERMISSION_REQUEST = 7301, PICTURE_PERMISSION_REQUEST = 7302, SCREENSHOT_PERMISSION_REQUEST = 7303;
     // A permission prompt pauses the stream without leaving it: no picture-in-picture for that pause.
     boolean askingPermission;
     com.limelight.ui.GameTouchControls gameTouchControls;
@@ -372,6 +372,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     TextView streamMenuHint;
     // Every message of the stream goes through here: one at a time, lasting facts once per PC.
     final com.limelight.ui.StreamMessages messages = new com.limelight.ui.StreamMessages(this);
+    final ScreenshotSender screenshots = new ScreenshotSender(this);
     // From the first time the user opens USB devices until the stream stops.
     com.limelight.binding.usb.UsbForwarding usbForwarding;
     /** Join requests and guests of this device's game, on hosts that offer them. */
@@ -721,6 +722,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         if (requestCode == PICTURE_PERMISSION_REQUEST && connected && com.limelight.ui.PicturePicker.canRead(this)) {
             menuActions.showPicturePicker();
         }
+        if (requestCode == SCREENSHOT_PERMISSION_REQUEST) menuActions.onScreenshotPermission();
         // The microphone opens with a connection, so the stream joins again to use it.
         if (requestCode == MIC_PERMISSION_REQUEST && grantResults != null && grantResults.length > 0 &&
                 grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED && connected) {

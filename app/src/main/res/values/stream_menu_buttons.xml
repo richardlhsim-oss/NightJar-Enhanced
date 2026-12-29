@@ -24,6 +24,7 @@
         <item>@string/stream_tile_zoom</item>
         <item>@string/stream_tile_pan_lock</item>
         <item>@string/stream_tile_send_picture</item>
+        <item>@string/stream_tile_send_screenshots</item>
         <item>@string/stream_tile_get_picture</item>
         <item>@string/stream_tile_pc_commands</item>
         <item>@string/stream_tile_diagnostics</item>
@@ -47,6 +48,7 @@
         <item>zoom</item>
         <item>pan_lock</item>
         <item>image_clipboard_send</item>
+        <item>send_screenshots</item>
         <item>image_clipboard_receive</item>
         <item>server_commands</item>
         <item>overlay_page</item>

@@ -165,19 +165,22 @@ public class StreamMenuTest {
     public void imageClipboardRowsNeedTheHostFeatureAndTheTextClipboardPermissions() {
         StreamMenu.Options options = options("rubylight-serverinfo.xml", NvApp.Role.STREAM);
         options.imageClipboard = true;
-        assertEquals(Arrays.asList(SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE, IMAGE_CLIPBOARD_SEND,
+        // Send screenshots writes where Send picture does, so it shows with it.
+        assertEquals(Arrays.asList(SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE, IMAGE_CLIPBOARD_SEND, SEND_SCREENSHOTS,
                 IMAGE_CLIPBOARD_RECEIVE, HOST_WEB_UI, HOST_STATUS), sections(StreamMenu.mainPage(options)).get(StreamMenu.Section.HOST));
         // Remote Monitor never writes to the PC; it reads images where it reads text.
         StreamMenu.Options monitor = options("rubylight-serverinfo.xml", NvApp.Role.REMOTE_MONITOR);
         monitor.imageClipboard = true;
         List<StreamMenu.Item> monitorItems = items(StreamMenu.mainPage(monitor));
         assertFalse(monitorItems.contains(IMAGE_CLIPBOARD_SEND));
+        assertFalse(monitorItems.contains(SEND_SCREENSHOTS));
         assertEquals(monitorItems.contains(CLIPBOARD_RECEIVE), monitorItems.contains(IMAGE_CLIPBOARD_RECEIVE));
         // Without the clipboard permissions the feature alone shows nothing.
         StreamMenu.Options sunshine = options("sunshine-serverinfo.xml", NvApp.Role.STREAM);
         sunshine.imageClipboard = true;
         List<StreamMenu.Item> sunshineItems = items(StreamMenu.mainPage(sunshine));
         assertFalse(sunshineItems.contains(IMAGE_CLIPBOARD_SEND));
+        assertFalse(sunshineItems.contains(SEND_SCREENSHOTS));
         assertFalse(sunshineItems.contains(IMAGE_CLIPBOARD_RECEIVE));
     }
 

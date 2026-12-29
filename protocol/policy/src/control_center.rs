@@ -138,7 +138,7 @@ pub fn module_of(tile: &str) -> Option<Module> {
     Some(match tile {
         "keyboard" | "pc_keyboard" | "controller_mouse" | "overlay" | "shortcuts" | "touch_mode" | "zoom" | "clipboard_send"
         | "clipboard_receive" | "mouse_cursor" | "keyboard_keys" | "zoom_reset" | "pan_lock" | "picture_in_picture" | "image_clipboard_send"
-        | "image_clipboard_receive" | "help" => Module::Quick,
+        | "send_screenshots" | "image_clipboard_receive" | "help" => Module::Quick,
         "bitrate" | "rate_change" | "video_output" | "overlay_page" | "picture" | "color_lut" | "video_scaling" | "automatic_quality"
         | "automatic_bitrate" | "stream_size" | "stream_health" | "export_statistics" | "picture_position"
         | "flip_screen" => Module::Picture,

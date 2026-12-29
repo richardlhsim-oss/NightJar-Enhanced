@@ -598,6 +598,7 @@ final class GameLifecycle {
         game.stagedExitController.onDestroy();
         // A message still waiting for its turn would show over the screen after the stream.
         game.messages.dropWaiting();
+        game.screenshots.stop();
         game.streamConnection.stopConnection();
         stopCallAudioWatch(true);
         applyAudioFrontState(true);

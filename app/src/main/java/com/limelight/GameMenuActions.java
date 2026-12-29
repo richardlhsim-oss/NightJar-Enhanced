@@ -318,6 +318,7 @@ final class GameMenuActions {
         options.flipAvailable = game.safeArea.canFlip();
         options.zoomEnabled = game.desktopGestures != null && game.desktopGestures.enabled();
         options.panLocked = game.desktopGestures != null && game.desktopGestures.screenLocked();
+        options.sendScreenshots = game.screenshots.running();
         options.zoomed = game.desktopGestures != null && game.desktopGestures.viewport().isTransformed();
         options.pictureInPicture = game.videoOutput.canEnterPictureInPicture();
         options.externalDisplays = game.videoOutput.hasPresentationDisplays();
@@ -417,6 +418,7 @@ final class GameMenuActions {
             case CONTROLLER_SETTINGS: action = hostActions::showControllerSettings; break;
             case GUESTS: action = () -> { if (game.streamGuests != null) game.streamGuests.showGuests(); }; break;
             case IMAGE_CLIPBOARD_SEND: action = this::pickPictureToSend; break;
+            case SEND_SCREENSHOTS: action = this::toggleSendScreenshots; break;
             case IMAGE_CLIPBOARD_RECEIVE: action = () -> transferClipboardImage(false); break;
             case FILES: action = hostActions::showFiles; break;
             case HOST_WEB_UI: action = hostActions::showHostWebUi; break;
@@ -552,6 +554,34 @@ final class GameMenuActions {
     void pickPictureToSend() {
         if (!game.foreground || !game.connected) return;
         hostActions.sendClipboardPictureOr(this::showPicturePicker);
+    }
+
+    /** Send screenshots: turning it on asks for every photo first, as new screenshots need; the choice stays for the next stream. */
+    private void toggleSendScreenshots() {
+        if (game.screenshots.running()) {
+            setSendScreenshots(false);
+        } else if (com.limelight.ui.PicturePicker.canReadAll(game)) {
+            setSendScreenshots(true);
+        } else {
+            game.askingPermission = true;
+            game.requestPermissions(com.limelight.ui.PicturePicker.permissions(), Game.SCREENSHOT_PERMISSION_REQUEST);
+        }
+    }
+
+    /** After Android's photos prompt: on with every photo allowed, else why not. */
+    void onScreenshotPermission() {
+        if (com.limelight.ui.PicturePicker.canReadAll(game)) setSendScreenshots(true);
+        else game.messages.alert(R.string.send_screenshots_permission, Toast.LENGTH_LONG);
+    }
+
+    private void setSendScreenshots(boolean on) {
+        if (on) {
+            game.screenshots.start();
+            game.messages.alert(R.string.send_screenshots_on, Toast.LENGTH_LONG);
+        } else {
+            game.screenshots.stop();
+        }
+        DualScreen.saveSettings(game, editor -> editor.putBoolean(ScreenshotSender.PREF, on));
     }
 
     private void askPicturePermission() {

@@ -52,6 +52,12 @@ public final class PicturePicker {
         return false;
     }
 
+    /** Whether every picture may be read, so new screenshots too, as Send screenshots needs. */
+    public static boolean canReadAll(Activity activity) {
+        return granted(activity, Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ? android.Manifest.permission.READ_MEDIA_IMAGES : android.Manifest.permission.READ_EXTERNAL_STORAGE);
+    }
+
     /** Only the pictures chosen in Android's "Select photos" may be read: the grid offers to choose others. */
     static boolean limited(Activity activity) {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
