@@ -35,6 +35,28 @@ public class GameClipboardTest {
     private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13,
             'I', 'H', 'D', 'R', 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0};
 
+    // Sizes of the screenshots the PC got; one being sent waits while upload is closed.
+    private final java.util.List<Long> pictures = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile java.util.concurrent.CountDownLatch upload = new java.util.concurrent.CountDownLatch(0);
+
+    /** Android's pictures as MediaStore lists the Screenshots folder: {id, added in seconds since 1970}. */
+    public static class Screenshots extends android.content.ContentProvider {
+        static final java.util.List<long[]> rows = new java.util.ArrayList<>();
+        @Override public boolean onCreate() { return true; }
+        @Override public android.database.Cursor query(android.net.Uri uri, String[] projection, String selection,
+                String[] args, String order) {
+            long after = Long.parseLong(args[0]), by = Long.parseLong(args[1]), newest = -1;
+            for (long[] row : rows) if (row[0] > after && row[1] <= by) newest = Math.max(newest, row[0]);
+            android.database.MatrixCursor cursor = new android.database.MatrixCursor(projection);
+            if (newest >= 0) cursor.addRow(new Object[] {newest});
+            return cursor;
+        }
+        @Override public String getType(android.net.Uri uri) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri uri, android.content.ContentValues values) { return null; }
+        @Override public int delete(android.net.Uri uri, String selection, String[] args) { return 0; }
+        @Override public int update(android.net.Uri uri, android.content.ContentValues values, String selection, String[] args) { return 0; }
+    }
+
     private Game game(Runnable onFetch) throws Exception {
         Game game = Robolectric.buildActivity(Game.class).get();
         game.setTheme(R.style.StreamTheme);
@@ -54,6 +76,14 @@ public class GameClipboardTest {
                 out.write(PNG);
                 onFetch.run();
                 return true;
+            }
+            @Override public void sendClipboardImage(File png) throws IOException {
+                try {
+                    upload.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    throw new IOException(e);
+                }
+                pictures.add(png.length());
             }
         };
         ReflectionHelpers.setField(connection, "hostDetails", details);
@@ -95,6 +125,56 @@ public class GameClipboardTest {
         game.menuActions.startSendScreenshots();
         assertTrue(game.screenshots.running());
         game.screenshots.stop();
+    }
+
+    /** Lets the screenshot sender's thread finish what it was given. */
+    private static void idleSender(Game game) throws InterruptedException {
+        android.os.HandlerThread thread = ReflectionHelpers.getField(game.screenshots, "thread");
+        java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(1);
+        new android.os.Handler(thread.getLooper()).post(idle::countDown);
+        assertTrue(idle.await(5, TimeUnit.SECONDS));
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    /**
+     * A screenshot taken just before the stream started goes to the PC, an older one stays, and a stream starting
+     * again does not send it twice. Ctrl+V pressed while it is on its way pastes once the PC has it.
+     */
+    @Test
+    public void aScreenshotTakenJustBeforeTheStreamGoesAndAPasteWaitsForIt() throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        Screenshots.rows.clear();
+        Screenshots.rows.add(new long[] {3, now - 600});
+        Screenshots.rows.add(new long[] {7, now - 30});
+        Robolectric.setupContentProvider(Screenshots.class, android.provider.MediaStore.AUTHORITY);
+        ReflectionHelpers.setStaticField(ScreenshotSender.class, "sent", -1L);
+        Game game = game(() -> {});
+        shadowOf(game.getContentResolver()).registerInputStream(android.content.ContentUris.withAppendedId(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, 7), new java.io.ByteArrayInputStream(PNG));
+        upload = new java.util.concurrent.CountDownLatch(1);
+        boolean[] pasted = {false};
+        try {
+            game.screenshots.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!game.screenshots.holdPaste(() -> pasted[0] = true) && System.nanoTime() < deadline) Thread.sleep(5);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertFalse("the paste waits while the PC is still taking it", pasted[0]);
+
+            upload.countDown();
+            idleSender(game);
+            assertEquals("only the one taken just before", java.util.Collections.singletonList((long) PNG.length), pictures);
+            assertTrue("then pastes", pasted[0]);
+            assertEquals(game.getString(R.string.screenshot_sent), ShadowToast.getTextOfLatestToast());
+            assertFalse("with nothing on its way, a paste goes at once", game.screenshots.holdPaste(() -> {}));
+
+            game.screenshots.stop();
+            game.screenshots.start();
+            idleSender(game);
+            assertEquals(1, pictures.size());
+        } finally {
+            upload.countDown();
+            game.screenshots.stop();
+        }
     }
 
     @Test

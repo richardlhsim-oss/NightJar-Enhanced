@@ -1077,6 +1077,11 @@ final class GameKeyboardInput {
 
     private void sendKeyboardInput(short key, byte direction, byte modifiers, byte flags) {
         synchronized (pressedKeys) {
+            // Ctrl+V while a screenshot is on its way to the PC pastes it once it is there.
+            if (direction == KeyboardPacket.KEY_DOWN && isPaste(key, (byte) (modifiers | customModifierState() | onScreenModifierState()))
+                    && game.screenshots.holdPaste(() -> sendKeyboardShortcut(KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_V))) {
+                return;
+            }
             if (direction == KeyboardPacket.KEY_DOWN) {
                 pressedKeys.put(key, flags);
             } else {
@@ -1087,6 +1092,13 @@ final class GameKeyboardInput {
                 game.conn.sendKeyboardInput(key, direction, (byte)(modifiers | customModifierState() | onScreenModifierState()), flags);
             }
         }
+    }
+
+    // V with Ctrl, as the host takes it; not with Alt (AltGr+V types a letter) or Windows.
+    private static boolean isPaste(short key, byte modifiers) {
+        return key == (short) (0x8000 | (KeyboardTranslator.VK_A + 'V' - 'A'))
+                && (modifiers & KeyboardPacket.MODIFIER_CTRL) != 0
+                && (modifiers & (KeyboardPacket.MODIFIER_ALT | KeyboardPacket.MODIFIER_META)) == 0;
     }
 
     byte onScreenModifierState() {

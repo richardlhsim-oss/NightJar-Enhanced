@@ -159,6 +159,53 @@ public class GameKeyboardOverlayTest {
         assertTrue(pressed.isEmpty());
     }
 
+    /**
+     * Ctrl+V, from a keyboard or the Paste key, while a screenshot is on its way to the PC waits for it, then pastes
+     * it; when the screenshot did not get there the paste is dropped, and with none on its way Ctrl+V goes at once.
+     */
+    @Test
+    public void ctrlVWhileAScreenshotIsOnItsWayPastesOnceItIsThere() {
+        RecordingConnection connection = new RecordingConnection();
+        Game game = game(connection);
+        KeyboardTranslator translator = new KeyboardTranslator();
+        int ctrl = translator.translate(KeyEvent.KEYCODE_CTRL_LEFT, -1) & 0xffff;
+        int v = translator.translate(KeyEvent.KEYCODE_V, -1) & 0xffff;
+
+        ReflectionHelpers.setField(game.screenshots, "sending", true);
+        game.handleKeyDown(keyboardKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CTRL_LEFT));
+        assertTrue(game.handleKeyDown(keyboardKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_V)));
+        game.handleKeyUp(keyboardKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_V));
+        game.handleKeyUp(keyboardKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CTRL_LEFT));
+        assertFalse("V waits for the screenshot", wentDown(connection, v));
+        connection.keys.clear();
+        screenshotFinished(game, true);
+        assertArrayEquals(new int[] {ctrl, KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL}, connection.keys.get(0));
+        assertArrayEquals("then pastes it", new int[] {v, KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL},
+                connection.keys.get(1));
+        holdShortcut(GameKeyboardInput.SHORTCUT_HOLD_MS);
+        assertEquals("and lets go", 4, connection.keys.size());
+
+        connection.keys.clear();
+        ReflectionHelpers.setField(game.screenshots, "sending", true);
+        sendShortcut(game, KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_V);
+        holdShortcut(GameKeyboardInput.SHORTCUT_HOLD_MS);
+        screenshotFinished(game, false);
+        assertFalse("a screenshot that did not get there pastes nothing", wentDown(connection, v));
+
+        sendShortcut(game, KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_V);
+        assertTrue(wentDown(connection, v));
+    }
+
+    private static boolean wentDown(RecordingConnection connection, int key) {
+        for (int[] sent : connection.keys) if (sent[0] == key && sent[1] == KeyboardPacket.KEY_DOWN) return true;
+        return false;
+    }
+
+    private static void screenshotFinished(Game game, boolean there) {
+        ReflectionHelpers.callInstanceMethod(game.screenshots, "finished", ReflectionHelpers.ClassParameter.from(boolean.class, there));
+        shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
     /** A shortcut saved with Esc before Ctrl and Shift (tap order, or typed so in Settings) still sends Ctrl + Shift + Esc. */
     @Test
     public void aShortcutSavedEscFirstPressesItsModifiersFirst() {
